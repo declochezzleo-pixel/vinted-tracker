@@ -342,6 +342,14 @@ h1{font-size:27px;font-weight:720;letter-spacing:-.035em}
 .filter-form-grid select{width:100%;font:inherit;font-size:14px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--soft);color:var(--ink);margin-bottom:14px}
 details summary{user-select:none}
 @media(max-width:640px){.filter-form-grid{grid-template-columns:1fr}}
+.topbar{display:flex;align-items:center;gap:24px;height:58px;margin:-34px -42px 32px;padding:0 42px;border-bottom:1px solid #2a2d35;background:#0d0f14;color:#aeb3c0;font-size:15px}
+.topbar a{text-decoration:none}.topbar a:hover{color:#fff}.topbrand{display:flex;align-items:center;gap:9px;color:#fff!important;font-size:18px;font-weight:700}.topbrand .mark{width:28px;height:28px;background:#d7ff38;color:#111; font-size:11px}
+.topsep{color:#444956}.topsearch{margin-left:auto;width:min(360px,32vw);padding:10px 15px;border-radius:11px;background:#1a1d25;color:#757b89;border:1px solid #292d38}.topnew{background:#d7ff38;color:#111!important;border-radius:10px;padding:10px 14px;font-weight:650}
+body{background:#0b0d12;color:#f4f5f7}.app{grid-template-columns:238px 1fr}.app aside{background:#101218;border-right:1px solid #282c35;color:#dfe2e8}.app main{background:#0b0d12}
+.logo{color:#fff!important}.nav{color:#aeb3c0}.nav:hover{background:#1b1e27;border-color:#2a2f3a}.nav.on{background:#242832;color:#fff;border-color:#303642}.nav .n{background:#1b1e27;color:#9da4b2}.nav.on .n{background:#d7ff38;color:#101218}.navh{color:#707787}.newbtn{border-color:#3a404d;color:#aeb3c0;background:#151820}.side-foot{border-color:#2a2e38}.btn{background:#171a22;border-color:#303642;color:#e8eaf0}.btn:hover{border-color:#586171}.btn.pri{background:#d7ff38;border-color:#d7ff38;color:#101218}.btn.pri:hover{background:#e2ff70}
+h1{color:#fff;font-size:29px}.sub{color:#8e96a5}.card,.kpi,.tc,.it,.fc,.lbar,.filter-table{background:#171a22;border-color:#2a2f39;color:#eef0f4;box-shadow:none}.card h2,.kpi b,.tc .l b,.ft,.fp b,.est b{color:#f4f5f7}.kpi span,.kpi small,.tc .l,.meta,.ago,.lstat,.chk,.est{color:#929aaa}.kpi.hl{background:#1b2a25;border-color:#305941}.kpi.hl b{color:#aef34d}.filters select,.filters input,.form input,.filter-form-grid select,.filters-toolbar input{background:#171a22;color:#eef0f4;border-color:#303642}.empty{background:#171a22;border-color:#343b49;color:#929aaa}.lbar{background:#151820}.fimg{background:#20242d}.tags span,.filter-criteria span{background:#222630;border-color:#343b49;color:#b1b8c5}.buy{background:#d7ff38;color:#111}.buy:hover{background:#e2ff70}.chip.d{background:#d7ff38;color:#111}.fc.deal{border-color:#b9e63a;box-shadow:0 0 0 2px #334c20}.filter-head{background:#11141a;color:#858d9d}.filter-row{border-color:#2a2f39}.filter-name a{color:#f4f5f7}.filter-activity{color:#aeb3c0}.filter-activity b{color:#d7ff38}.topbar+.top{margin-top:0}
+@media(max-width:900px){.topbar{margin:-28px -24px 26px;padding:0 24px}.topbar a:not(.topbrand),.topsep{display:none}.topsearch{margin-left:auto;width:42px;font-size:0}.topsearch:first-letter{font-size:20px}.app{grid-template-columns:1fr}}
+@media(max-width:640px){.topbar{margin:-22px -14px 22px;padding:0 14px}.topbrand{font-size:16px}.topnew{font-size:12px;padding:8px}.topsearch{display:none}}
 .filters-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:16px}
 .filters-toolbar input{flex:1;min-width:220px;font:inherit;padding:10px 13px;border:1px solid var(--line);border-radius:10px;background:#fff}
 .filter-table{width:100%;overflow:auto;border:1px solid var(--line);border-radius:14px;background:#fff}
@@ -389,7 +397,7 @@ def layout(con, active, title, body, msg="", kind="ok"):
     <form method="post" action="/run"><button class="btn full" type="submit">Analyser maintenant</button></form>
   </div>
 </aside>
-<main>{banner}{body}</main></div>
+<main><div class="topbar"><a class="topbrand" href="/"><span class="mark">VT</span> Vinted Tracker</a><span class="topsep">|</span><a href="/feed">Flux direct</a><a href="/filters">Filtres</a><div class="topsearch">⌕&nbsp; Rechercher dans tes trackers…</div><a href="/new" class="topnew">+ Nouveau filtre</a></div>{banner}{body}</main></div>
 <script>
 let wasRunning={str(running).lower()};
 async function poll(){{try{{const s=await (await fetch('/api/state')).json();
