@@ -8,17 +8,22 @@ import collections
 import html
 import json
 import os
+import re
+import sqlite3
 import statistics
 import sys
 import threading
 import time
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, urlencode, urlparse
+from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tracker as T  # noqa: E402
 import live as L  # noqa: E402
+import filtres as F  # noqa: E402
+import bots as B  # noqa: E402
+import ui_filtres as UF  # noqa: E402
 
 PORT = 8765
 LOGS = collections.deque(maxlen=300)
@@ -114,6 +119,47 @@ def days_between(a, b):
     return (T.parse_iso(b) - T.parse_iso(a)).total_seconds() / 86400
 
 
+BANDS = (0, 15, 30, 50, 80, 120, 200)
+
+
+def group_rows(groups):
+    out = []
+    for key, rs in groups.items():
+        sold = [r for r in rs if r["status"] == "sold"]
+        out.append({"key": key, "total": len(rs), "sold": len(sold), "rate": len(sold) / len(rs) if rs else 0,
+                    "median_price": med([r["price"] for r in sold]),
+                    "median_days": med([days_between(r["first_seen"], r["sold_at"]) for r in sold if r["sold_at"]])})
+    return out
+
+
+def price_bands(rows):
+    """Taux de vente par tranche de prix affiché : où se trouve le prix qui part vite."""
+    groups = collections.OrderedDict()
+    for lo, hi in zip(BANDS, BANDS[1:] + (None,)):
+        groups[f"{lo}–{hi} €" if hi else f"{lo} € et +"] = []
+    keys = list(groups)
+    for r in rows:
+        if r["price"] is None:
+            continue
+        i = sum(1 for b in BANDS[1:] if r["price"] >= b)
+        groups[keys[i]].append(r)
+    out = [g for g in group_rows(groups) if g["total"]]
+    # Meilleure tranche : meilleur taux parmi celles qui ont assez de ventes pour être crédibles
+    ok = [g for g in out if g["sold"] >= 5]
+    if ok:
+        max(ok, key=lambda g: g["rate"])["best"] = True
+    return out
+
+
+def size_rows(rows, min_n):
+    groups = {}
+    for r in rows:
+        groups.setdefault(r["size"] or "Sans taille", []).append(r)
+    out = [g for g in group_rows(groups) if g["total"] >= min_n]
+    out.sort(key=lambda g: (g["sold"], g["rate"]), reverse=True)
+    return out[:15]
+
+
 def tracker_data(con, name, cfg):
     rows = con.execute("SELECT * FROM items WHERE tracker=?", (name,)).fetchall()
     sold = [r for r in rows if r["status"] == "sold"]
@@ -142,7 +188,13 @@ def tracker_data(con, name, cfg):
             "ago": (now - T.parse_iso(r["sold_at"])).total_seconds() / 86400 if r["sold_at"] else None,
             "in": days_between(r["first_seen"], r["sold_at"]) if r["sold_at"] else None,
         })
+    day_ago, two_days = T.iso(now - timedelta(days=1)), T.iso(now - timedelta(days=2))
+    sold_24 = sum(1 for r in sold if r["sold_at"] and r["sold_at"] >= day_ago)
+    sold_prev = sum(1 for r in sold if r["sold_at"] and two_days <= r["sold_at"] < day_ago)
+    new_24 = sum(1 for r in rows if r["first_seen"] >= day_ago)
     return {
+        "sold_24": sold_24, "sold_prev": sold_prev, "new_24": new_24,
+        "bands": price_bands(rows), "sizes": size_rows(rows, cfg["min_annonces_marque"]),
         "total": len(rows), "sold": len(sold), "active": stats["active"], "gone": stats["gone"],
         "unsold": stats["unsold"], "rate": stats["rate"], "median_price": stats["median_price"],
         "median_listed": stats["median_price_all"], "median_days": med(sell_days),
@@ -153,213 +205,218 @@ def tracker_data(con, name, cfg):
 # ================================================================ styles
 
 CSS = """
-:root{--bg:#f3f4f1;--card:#fff;--line:#e5e7e2;--ink:#151816;--mute:#6d736e;--soft:#f6f7f4;
---g:#43c22b;--g2:#2f9e1c;--gs:#eaf8e3;--blue:#3d5fd8;--bs:#e9eefe;--red:#d64535}
-*{box-sizing:border-box}html,body{margin:0}
+:root{--bg:#0b0d12;--side:#101218;--card:#171a22;--card2:#1b1e27;--line:#2a2f39;--line2:#343b49;
+--ink:#f4f5f7;--ink2:#dfe2e8;--mute:#929aaa;--mute2:#707787;--acc:#d7ff38;--acc2:#e2ff70;--acci:#111;
+--g:#43c22b;--gok:#aef34d;--blue:#8fb0ff;--bs:#1e2740;--red:#ff6b5e;--warn:#f2c14e}
+*{box-sizing:border-box}html,body{margin:0}[hidden]{display:none!important}
 body{font:14px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);
--webkit-font-smoothing:antialiased}
+-webkit-font-smoothing:antialiased;letter-spacing:-.005em}
 a{color:inherit}
-.app{display:grid;grid-template-columns:248px 1fr;min-height:100vh}
-aside{background:var(--card);border-right:1px solid var(--line);padding:18px 14px;display:flex;flex-direction:column;gap:6px;
-position:sticky;top:0;height:100vh;overflow:auto}
-.logo{display:flex;align-items:center;gap:10px;padding:4px 8px 16px;font-weight:700;font-size:15.5px;text-decoration:none}
-.mark{width:30px;height:30px;border-radius:9px;background:var(--g);display:grid;place-items:center;color:#0d2a07;
-font-weight:800;font-size:13px;letter-spacing:-.5px;box-shadow:inset 0 -2px 0 rgba(0,0,0,.12)}
-.navh{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);padding:14px 10px 6px}
-.nav{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:9px;
-text-decoration:none;color:var(--ink);font-weight:500}
-.nav:hover{background:var(--soft)}
-.nav.on{background:var(--g);color:#0d2a07;font-weight:600}
-.nav .n{font-size:11.5px;background:var(--soft);color:var(--mute);border-radius:20px;padding:1px 8px;font-weight:600}
-.nav.on .n{background:rgba(255,255,255,.45);color:#0d2a07}
+
+/* --- structure --- */
+.app{display:grid;grid-template-columns:238px 1fr;min-height:100vh}
+body>.app>aside{background:var(--side);border-right:1px solid var(--line);padding:22px 14px;display:flex;flex-direction:column;gap:4px;
+position:sticky;top:0;height:100vh;overflow:auto;color:var(--ink2)}
+main{padding:34px 42px 72px;min-width:0;max-width:1540px;width:100%}
+.logo{display:flex;align-items:center;gap:10px;padding:2px 9px 20px;font-weight:700;font-size:16px;text-decoration:none;color:#fff}
+.mark{width:30px;height:30px;border-radius:9px;background:var(--acc);color:var(--acci);display:grid;place-items:center;
+font-weight:800;font-size:12px;letter-spacing:-.5px}
+.navh{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute2);padding:16px 10px 6px}
+.nav{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border-radius:9px;
+border:1px solid transparent;text-decoration:none;color:#aeb3c0;font-weight:500}
+.nav:hover{background:var(--card2);border-color:var(--line)}
+.nav.on{background:#242832;color:#fff;border-color:#303642;font-weight:600}
+.nav .n{font-size:11.5px;background:var(--card2);color:#9da4b2;border-radius:20px;padding:1px 8px;font-weight:600}
+.nav.on .n{background:var(--acc);color:var(--acci)}
 .nav span.t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.newbtn{margin:8px 2px 0;display:block;text-align:center;border:1px dashed #cfd3cc;border-radius:9px;padding:8px;
-text-decoration:none;color:var(--mute);font-weight:500}
-.newbtn:hover{border-color:var(--g);color:var(--g2)}
+.newbtn{margin:10px 2px 0;display:block;text-align:center;border:1px dashed #3a404d;border-radius:9px;padding:9px;
+text-decoration:none;color:#aeb3c0;background:#151820;font-weight:500}
+.newbtn:hover{border-color:var(--acc);color:var(--acc)}
 .side-foot{margin-top:auto;border-top:1px solid var(--line);padding:14px 8px 2px;font-size:12.5px;color:var(--mute)}
-.dot{width:8px;height:8px;border-radius:50%;background:#b9bdb7;display:inline-block;margin-right:7px}
-.dot.on{background:var(--g);box-shadow:0 0 0 4px var(--gs);animation:p 1.2s infinite}
-@keyframes p{50%{opacity:.35}}
 .side-foot form{margin-top:10px}
-main{padding:28px 34px 60px;min-width:0}
-.top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:22px}
-h1{font-size:24px;margin:0;letter-spacing:-.02em}
-.sub{color:var(--mute);margin:4px 0 0;font-size:13.5px}
-.sub a{color:var(--g2);text-decoration:none;font-weight:500}
-.btn{font:inherit;font-size:13px;font-weight:500;border:1px solid var(--line);background:var(--card);color:var(--ink);
-padding:8px 14px;border-radius:9px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
-.btn:hover{border-color:#cfd3cc}
-.btn.pri{background:var(--g);border-color:var(--g);color:#0d2a07;font-weight:600}
-.btn.pri:hover{background:#4fd136}
+.dot,.livedot{width:8px;height:8px;border-radius:50%;background:#59606e;display:inline-block;margin-right:7px}
+.dot.on,.livedot{background:var(--g);box-shadow:0 0 0 3px #1d3a17;animation:p 1.3s infinite}
+.livedot{margin:0}
+@keyframes p{50%{opacity:.35}}
+
+/* --- éléments communs --- */
+.top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:26px}
+h1{font-size:28px;margin:0;font-weight:720;letter-spacing:-.035em;color:#fff}
+.sub{color:#8e96a5;margin:4px 0 0;font-size:14px}
+.sub a{color:var(--acc);text-decoration:none;font-weight:500}
+.btn{font:inherit;font-size:13px;font-weight:500;border:1px solid #303642;background:var(--card);color:#e8eaf0;
+padding:9px 14px;border-radius:10px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+.btn:hover{border-color:#586171}
+.btn.pri{background:var(--acc);border-color:var(--acc);color:var(--acci);font-weight:600}
+.btn.pri:hover{background:var(--acc2)}
 .btn.dan{color:var(--red)}
 .btn.full{width:100%;justify-content:center}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px 22px;margin-bottom:18px}
-.card h2{font-size:15px;margin:0 0 2px}
+.card,.kpi,.tc,.lbar,.filter-table{background:var(--card);border:1px solid var(--line);border-radius:16px}
+.card{padding:22px 24px;margin-bottom:20px}
+.card h2{font-size:15px;margin:0 0 2px;color:#fff}
 .card .h2s{color:var(--mute);font-size:12.5px;margin:0 0 14px}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:18px}
-.kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
-.kpi b{display:block;font-size:24px;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:6px}
-.kpi span{font-size:12.5px;color:var(--mute)}
-.kpi small{display:block;font-size:11.5px;color:var(--mute);margin-top:2px}
-.kpi.hl b{color:var(--g2)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:20px}.two .card{margin-bottom:20px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px;margin-bottom:20px}
+.kpi{padding:18px 20px}
+.kpi b{display:block;font-size:26px;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:6px;color:#fff}
+.kpi span,.kpi small{font-size:12.5px;color:var(--mute)}
+.kpi small{display:block;font-size:11.5px;margin-top:2px}
+.kpi.hl{background:#1b2a25;border-color:#305941}.kpi.hl b{color:var(--gok)}
 .msg{border-radius:10px;padding:11px 14px;margin-bottom:18px;font-size:13.5px}
-.msg.ok{background:var(--gs);color:#1f6b12}.msg.err{background:#fdecea;color:#9b2a1f}
-.warn{background:#fff6e0;color:#7a5a00;border-radius:10px;padding:10px 14px;font-size:13px;margin-bottom:18px}
+.msg.ok{background:#1b2a25;color:var(--gok)}.msg.err{background:#3a1d1b;color:#ffb3aa}
+.warn{background:#2e2714;color:var(--warn);border-radius:10px;padding:10px 14px;font-size:13px;margin-bottom:18px}
+.empty{color:var(--mute);text-align:center;padding:36px 10px;background:var(--card);border:1px dashed var(--line2);border-radius:14px}
+.foot{color:var(--mute);font-size:12px;margin-top:6px}
+
+/* --- graphique et tableaux --- */
 .chart{display:flex;align-items:flex-end;gap:6px;height:150px;padding-top:10px}
 .bar{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;height:100%;justify-content:flex-end}
-.bar i{display:block;width:100%;max-width:38px;border-radius:7px 7px 3px 3px;background:linear-gradient(180deg,#5fd645,#43c22b);
-min-height:3px;position:relative}
-.bar i.z{background:#e9ebe6}
+.bar i{display:block;width:100%;max-width:38px;border-radius:7px 7px 3px 3px;background:linear-gradient(180deg,#5fd645,#43c22b);min-height:3px}
+.bar i.z{background:#2a2f39}
 .bar em{font-style:normal;font-size:11px;color:var(--mute)}
-.bar b{font-size:11px;font-weight:600;color:var(--ink)}
+.bar b{font-size:11px;font-weight:600}
 table{width:100%;border-collapse:collapse}
 th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);font-size:13.5px}
 th{font-size:12px;color:var(--mute);font-weight:500}
 td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 tr:last-child td{border-bottom:0}
+tr.best td{color:var(--gok)}
 .sc{display:flex;align-items:center;gap:8px;justify-content:flex-end}
-.sc .tr{width:70px;height:6px;border-radius:6px;background:#eceee9;overflow:hidden}
+.sc .tr{width:70px;height:6px;border-radius:6px;background:#2a2f39;overflow:hidden}
 .sc .tr i{display:block;height:100%;background:var(--g);border-radius:6px}
+
+/* --- cartes de ventes --- */
 .filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;align-items:center}
-.filters select,.filters input{font:inherit;font-size:13px;border:1px solid var(--line);border-radius:9px;padding:7px 10px;
-background:var(--card);color:var(--ink)}
-.filters input{width:92px}
 .filters .count{margin-left:auto;color:var(--mute);font-size:12.5px}
+.filters input{width:92px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(400px,1fr));gap:12px}
-.it{display:grid;grid-template-columns:auto 1fr auto;gap:14px;border:1px solid var(--line);border-radius:13px;padding:11px;
-background:var(--card);transition:box-shadow .2s,border-color .2s}
-.it:hover{border-color:#cfd6cb;box-shadow:0 4px 18px rgba(20,30,15,.06)}
-.it.fresh{border-color:var(--g);box-shadow:0 0 0 3px var(--gs),0 6px 24px rgba(67,194,43,.18)}
+.it{display:grid;grid-template-columns:auto 1fr auto;gap:14px;border:1px solid var(--line);border-radius:13px;padding:11px;background:var(--card2)}
+.it:hover{border-color:var(--line2)}
+.it.fresh{border-color:var(--g)}
 .ph{display:grid;grid-template-columns:78px 40px;grid-template-rows:1fr 1fr;gap:4px;height:106px;position:relative}
-.ph img{width:100%;height:100%;object-fit:cover;border-radius:8px;background:#eef0ec;display:block}
+.ph img{width:100%;height:100%;object-fit:cover;border-radius:8px;background:#20242d;display:block}
 .ph img:first-child{grid-row:1/3}
 .ph.one{grid-template-columns:78px}
-.fav{position:absolute;top:5px;left:5px;background:rgba(255,255,255,.92);border-radius:20px;font-size:10.5px;font-weight:600;
-padding:1px 6px;color:#d0344a}
+.fav{position:absolute;top:5px;left:5px;background:rgba(0,0,0,.7);border-radius:20px;font-size:10.5px;font-weight:600;padding:1px 6px;color:#ff8fa3}
 .inf{min-width:0;display:flex;flex-direction:column;gap:3px}
 .row1{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .brand{font-weight:700;font-size:13.5px}
-.pill{font-size:11px;background:var(--soft);border:1px solid var(--line);color:var(--mute);border-radius:20px;padding:0 7px}
-.ttl{font-size:12.5px;color:#3c423d;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.meta{font-size:11.5px;color:var(--mute)}
+.pill,.tags span,.filter-criteria span{font-size:11px;background:#222630;border:1px solid var(--line2);color:#b1b8c5;border-radius:20px;padding:1px 8px}
+.ttl{font-size:12.5px;color:#c3c8d2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meta,.ago{font-size:11.5px;color:var(--mute)}
 .pr{font-weight:700;font-size:15px;margin-top:auto}
-.lk{font-size:12px;color:var(--blue);text-decoration:none;font-weight:500}
-.lk:hover{text-decoration:underline}
+.lk{font-size:12px;color:var(--blue);text-decoration:none;font-weight:500}.lk:hover{text-decoration:underline}
 .rt{display:flex;flex-direction:column;align-items:flex-end;justify-content:space-between;gap:6px;text-align:right}
-.ago{font-size:11.5px;color:var(--mute);white-space:nowrap}
+.ago{white-space:nowrap}
 .in{font-size:11.5px;background:var(--bs);color:var(--blue);border-radius:20px;padding:2px 9px;font-weight:600;white-space:nowrap}
-.new{font-size:10px;font-weight:700;background:var(--g);color:#0d2a07;border-radius:6px;padding:1px 6px;letter-spacing:.04em}
-.empty{color:var(--mute);text-align:center;padding:36px 10px}
+.new{font-size:10px;font-weight:700;background:var(--acc);color:var(--acci);border-radius:6px;padding:1px 6px;letter-spacing:.04em}
+
+/* --- vue d'ensemble --- */
 .tg{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
-.tc{display:block;text-decoration:none;border:1px solid var(--line);border-radius:13px;padding:16px;background:var(--card)}
-.tc:hover{border-color:var(--g)}
+.tc{display:block;text-decoration:none;padding:16px;background:var(--card2)}
+.tc:hover{border-color:var(--acc)}
 .tc h3{margin:0 0 10px;font-size:14.5px}
 .tc .l{display:flex;justify-content:space-between;font-size:12.5px;color:var(--mute);padding:3px 0}
 .tc .l b{color:var(--ink);font-variant-numeric:tabular-nums}
+
+/* --- formulaires --- */
+input,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid #303642;border-radius:9px;padding:7px 10px;font-size:13px}
+input:focus,select:focus{outline:2px solid #3b4a1a;border-color:var(--acc)}
 .form label{display:block;font-size:12.5px;color:var(--mute);margin:0 0 5px;font-weight:500}
-.form input{width:100%;font:inherit;font-size:14px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;
-background:var(--soft);margin-bottom:14px}
-.form input:focus{outline:2px solid var(--gs);border-color:var(--g);background:#fff}
+.form input,.form select{width:100%;font-size:14px;padding:10px 12px;border-radius:10px;margin-bottom:14px}
+.filter-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
+.picks{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}
+.form label.pick{display:inline-flex;align-items:center;gap:6px;margin:0;padding:6px 11px;border:1px solid #303642;border-radius:20px;
+color:#c3c8d2;cursor:pointer;font-size:12.5px}
+.form label.pick:has(input:checked){background:var(--acc);border-color:var(--acc);color:var(--acci)}
+.form .pick input{width:auto;margin:0;accent-color:#111}
+details summary{user-select:none}
 .steps{margin:0 0 18px;padding-left:18px;color:var(--mute);font-size:13px}
 .steps li{margin:3px 0}
 .logs{font:11.5px/1.6 ui-monospace,Menlo,monospace;color:var(--mute);max-height:220px;overflow:auto;white-space:pre-wrap;margin:0}
-.foot{color:var(--mute);font-size:12px;margin-top:6px}
-.livedot{width:8px;height:8px;border-radius:50%;background:var(--g);box-shadow:0 0 0 3px var(--gs);animation:p 1.4s infinite}
-.nav.on .livedot{background:#0d2a07;box-shadow:none}
-.lbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px}
-.lstat{font-size:13px;color:var(--mute);display:flex;align-items:center;gap:8px}
-.chk{font-size:13px;color:var(--mute);display:flex;align-items:center;gap:6px;cursor:pointer}
-.fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:12px}
-.fc{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;animation:in .35s ease}
-@keyframes in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
-.fc.deal{border-color:var(--g);box-shadow:0 0 0 3px var(--gs),0 8px 26px rgba(67,194,43,.2)}
-.fimg{position:relative;aspect-ratio:4/5;background:#e9ebe6}
-.fimg img{width:100%;height:100%;object-fit:cover;display:block}
-.chip{position:absolute;top:9px;font-size:11.5px;font-weight:600;background:rgba(20,22,20,.72);color:#fff;border-radius:20px;
-padding:3px 9px;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.chip.l{left:9px}.chip.r{right:9px}
-.chip.d{top:auto;bottom:9px;left:9px;background:var(--g);color:#0d2a07}
-.fb{padding:11px 12px 12px;display:flex;flex-direction:column;gap:6px;flex:1}
-.ft{font-weight:600;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fp{display:flex;align-items:baseline;gap:7px}.fp b{font-size:17px}.fp span{font-size:12px;color:var(--mute)}
-.tags{display:flex;flex-wrap:wrap;gap:5px}
-.tags span{font-size:11px;background:var(--soft);border:1px solid var(--line);border-radius:20px;padding:1px 8px;color:#4a514b}
-.est{font-size:12px;color:var(--mute);border-top:1px dashed var(--line);padding-top:7px;margin-top:auto}
-.est b{color:var(--ink)}.est .pos{color:var(--g2);font-weight:700}.est .neg{color:var(--red);font-weight:600}
-.buy{display:block;text-align:center;background:var(--g);color:#0d2a07;font-weight:700;text-decoration:none;padding:10px;font-size:13.5px}
-.buy:hover{background:#4fd136}
-@media(max-width:900px){.app{grid-template-columns:1fr}aside{position:static;height:auto}.grid{grid-template-columns:1fr}}
 
-/* Product UI polish: neutral surfaces, clear hierarchy, restrained accent. */
-:root{--bg:#f7f8fa;--card:#fff;--line:#e4e7eb;--ink:#17201b;--mute:#68736d;--soft:#f1f4f2;
---g:#2fae4a;--g2:#22843a;--gs:#e8f6ec;--blue:#3567b8;--bs:#edf3ff;--red:#c53b38}
-body{letter-spacing:-.005em}
-.app{grid-template-columns:264px 1fr}
-aside{padding:22px 16px;background:#fbfcfb;box-shadow:8px 0 24px rgba(24,35,28,.025)}
-.logo{padding:3px 9px 22px;font-size:16px;letter-spacing:-.02em}
-.mark{width:32px;height:32px;border-radius:10px;background:#193b29;color:#fff;box-shadow:none}
-.nav{padding:10px 11px;border:1px solid transparent;color:#344039}
-.nav:hover{background:#f0f4f1;border-color:#e4ebe5}
-.nav.on{background:#e5f4e9;color:#1d6f34;border-color:#cfe8d5}
-.nav.on .n{background:#c9e8d0;color:#1d6f34}
-.newbtn{margin:12px 2px 0;padding:9px;border-color:#cbd6ce;background:#fff}
-main{max-width:1540px;width:100%;padding:34px 42px 72px}
-.top{margin-bottom:26px}
-h1{font-size:27px;font-weight:720;letter-spacing:-.035em}
-.sub{font-size:14px;color:#718078}
-.btn{border-radius:10px;padding:9px 14px;box-shadow:0 1px 1px rgba(20,30,22,.03)}
-.btn.pri{background:#193b29;border-color:#193b29;color:#fff}
-.btn.pri:hover{background:#245239;border-color:#245239}
-.card,.kpi,.tc,.it{box-shadow:0 1px 2px rgba(22,35,27,.025)}
-.card{border-radius:16px;padding:22px 24px;margin-bottom:20px}
-.kpis{gap:14px;margin-bottom:20px}
-.kpi{border-radius:16px;padding:18px 20px}
-.kpi b{font-size:26px}
-.kpi.hl{background:#f0f8f2;border-color:#d6ebda}
-.kpi.hl b{color:#22843a}
-.lbar{background:#fff;border:1px solid var(--line);border-radius:14px;padding:11px 13px;margin-bottom:20px;box-shadow:0 1px 2px rgba(22,35,27,.025)}
-.lstat{font-weight:600;color:#33433a;margin-right:auto}
-.lstat .dot{margin-right:1px}
-.chk{padding:7px 9px;border-radius:8px;color:#56635a}
-.chk:hover{background:var(--soft)}
-.chk input{accent-color:var(--g2)}
-.fgrid{grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:16px}
-.fc{border-radius:16px;border-color:#e1e6e2;box-shadow:0 2px 6px rgba(23,36,28,.035);transition:transform .18s,box-shadow .18s,border-color .18s}
-.fc:hover{transform:translateY(-2px);border-color:#b9d8c0;box-shadow:0 10px 26px rgba(23,36,28,.10)}
-.fc.deal{border-color:#58b56b;box-shadow:0 0 0 3px #e8f6ec,0 10px 26px rgba(47,174,74,.14)}
-.fimg{background:#eef1ef}
-.chip{background:rgba(22,31,26,.76);font-size:11px;padding:4px 9px}
-.chip.d{background:#dff3e3;color:#216b34}
-.fb{padding:13px 14px 14px;gap:7px}
-.ft{font-size:14px;line-height:1.3}
-.fp b{font-size:18px}
-.tags span{background:#f4f6f5;border-color:#e1e6e2;color:#56635a}
-.buy{background:#193b29;color:#fff;padding:11px;font-size:13px;letter-spacing:.005em}
-.buy:hover{background:#245239}
-.empty{background:#fff;border:1px dashed #d4ddd6;border-radius:14px}
-@media(max-width:1100px){main{padding:28px 24px}.fgrid{grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}}
-@media(max-width:640px){main{padding:22px 14px 48px}.top{align-items:stretch;flex-direction:column}.top .btn{align-self:flex-start}.lbar{align-items:stretch}.lstat{width:100%}.fgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.fc{border-radius:13px}.fb{padding:10px}.ft{font-size:12.5px}.fp b{font-size:16px}.fp span{font-size:10.5px}.tags span{font-size:10px;padding:1px 6px}.buy{font-size:12px;padding:9px 5px}}
-.filter-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
-.filter-form-grid select{width:100%;font:inherit;font-size:14px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--soft);color:var(--ink);margin-bottom:14px}
-details summary{user-select:none}
-@media(max-width:640px){.filter-form-grid{grid-template-columns:1fr}}
-.topbar{display:flex;align-items:center;gap:24px;height:58px;margin:-34px -42px 32px;padding:0 42px;border-bottom:1px solid #2a2d35;background:#0d0f14;color:#aeb3c0;font-size:15px}
-.topbar a{text-decoration:none}.topbar a:hover{color:#fff}.topbrand{display:flex;align-items:center;gap:9px;color:#fff!important;font-size:18px;font-weight:700}.topbrand .mark{width:28px;height:28px;background:#d7ff38;color:#111; font-size:11px}
-.topsep{color:#444956}.topsearch{margin-left:auto;width:min(360px,32vw);padding:10px 15px;border-radius:11px;background:#1a1d25;color:#757b89;border:1px solid #292d38}.topnew{background:#d7ff38;color:#111!important;border-radius:10px;padding:10px 14px;font-weight:650}
-body{background:#0b0d12;color:#f4f5f7}.app{grid-template-columns:238px 1fr}.app aside{background:#101218;border-right:1px solid #282c35;color:#dfe2e8}.app main{background:#0b0d12}
-.logo{color:#fff!important}.nav{color:#aeb3c0}.nav:hover{background:#1b1e27;border-color:#2a2f3a}.nav.on{background:#242832;color:#fff;border-color:#303642}.nav .n{background:#1b1e27;color:#9da4b2}.nav.on .n{background:#d7ff38;color:#101218}.navh{color:#707787}.newbtn{border-color:#3a404d;color:#aeb3c0;background:#151820}.side-foot{border-color:#2a2e38}.btn{background:#171a22;border-color:#303642;color:#e8eaf0}.btn:hover{border-color:#586171}.btn.pri{background:#d7ff38;border-color:#d7ff38;color:#101218}.btn.pri:hover{background:#e2ff70}
-h1{color:#fff;font-size:29px}.sub{color:#8e96a5}.card,.kpi,.tc,.it,.fc,.lbar,.filter-table{background:#171a22;border-color:#2a2f39;color:#eef0f4;box-shadow:none}.card h2,.kpi b,.tc .l b,.ft,.fp b,.est b{color:#f4f5f7}.kpi span,.kpi small,.tc .l,.meta,.ago,.lstat,.chk,.est{color:#929aaa}.kpi.hl{background:#1b2a25;border-color:#305941}.kpi.hl b{color:#aef34d}.filters select,.filters input,.form input,.filter-form-grid select,.filters-toolbar input{background:#171a22;color:#eef0f4;border-color:#303642}.empty{background:#171a22;border-color:#343b49;color:#929aaa}.lbar{background:#151820}.fimg{background:#20242d}.tags span,.filter-criteria span{background:#222630;border-color:#343b49;color:#b1b8c5}.buy{background:#d7ff38;color:#111}.buy:hover{background:#e2ff70}.chip.d{background:#d7ff38;color:#111}.fc.deal{border-color:#b9e63a;box-shadow:0 0 0 2px #334c20}.filter-head{background:#11141a;color:#858d9d}.filter-row{border-color:#2a2f39}.filter-name a{color:#f4f5f7}.filter-activity{color:#aeb3c0}.filter-activity b{color:#d7ff38}.topbar+.top{margin-top:0}
-@media(max-width:900px){.topbar{margin:-28px -24px 26px;padding:0 24px}.topbar a:not(.topbrand),.topsep{display:none}.topsearch{margin-left:auto;width:42px;font-size:0}.topsearch:first-letter{font-size:20px}.app{grid-template-columns:1fr}}
-@media(max-width:640px){.topbar{margin:-22px -14px 22px;padding:0 14px}.topbrand{font-size:16px}.topnew{font-size:12px;padding:8px}.topsearch{display:none}}
+/* --- flux direct --- */
+.lbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:20px;padding:11px 13px;background:#151820}
+.lstat{font-size:13px;font-weight:600;color:#c3c8d2;display:flex;align-items:center;gap:8px;margin-right:auto}
+.chk{font-size:13px;color:var(--mute);display:flex;align-items:center;gap:6px;cursor:pointer;padding:7px 9px;border-radius:8px}
+.chk:hover{background:var(--card2)}
+.chk input{accent-color:var(--acc)}
+.fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:16px}
+.fc{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;display:flex;flex-direction:column;
+animation:in .35s ease;transition:transform .18s,border-color .18s}
+.fc:hover{transform:translateY(-2px);border-color:var(--line2)}
+@keyframes in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+.fc.deal{border-color:#b9e63a;box-shadow:0 0 0 2px #334c20}
+.fimg{position:relative;aspect-ratio:4/5;background:#20242d}
+.fimg img{width:100%;height:100%;object-fit:cover;display:block}
+.chip{position:absolute;top:9px;font-size:11px;font-weight:600;background:rgba(22,24,30,.8);color:#fff;border-radius:20px;
+padding:4px 9px;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip.l{left:9px}.chip.r{right:9px}
+.chip.d{top:auto;bottom:9px;left:9px;background:var(--acc);color:var(--acci)}
+.fb{padding:13px 14px 14px;display:flex;flex-direction:column;gap:7px;flex:1}
+.ft{font-weight:600;font-size:14px;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fp{display:flex;align-items:baseline;gap:7px}.fp b{font-size:18px}.fp span{font-size:12px;color:var(--mute)}
+.tags{display:flex;flex-wrap:wrap;gap:5px}
+.est{font-size:12px;color:var(--mute);border-top:1px dashed var(--line2);padding-top:7px;margin-top:auto}
+.est b{color:var(--ink)}.est .pos{color:var(--gok);font-weight:700}.est .neg{color:var(--red);font-weight:600}
+.buy{display:block;text-align:center;background:var(--acc);color:var(--acci);font-weight:700;text-decoration:none;padding:11px;font-size:13px}
+.buy:hover{background:var(--acc2)}
+
+/* --- page Filtres --- */
 .filters-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:16px}
-.filters-toolbar input{flex:1;min-width:220px;font:inherit;padding:10px 13px;border:1px solid var(--line);border-radius:10px;background:#fff}
-.filter-table{width:100%;overflow:auto;border:1px solid var(--line);border-radius:14px;background:#fff}
-.filter-row{display:grid;grid-template-columns:minmax(180px,1.3fr) minmax(230px,2fr) 120px 130px 100px 82px;align-items:center;gap:14px;padding:14px 16px;border-bottom:1px solid var(--line);min-width:900px}
-.filter-row:last-child{border-bottom:0}.filter-head{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--mute);background:#fafbfa;padding-top:11px;padding-bottom:11px}
-.filter-name{font-weight:650}.filter-criteria{display:flex;gap:6px;flex-wrap:wrap}.filter-criteria span{font-size:11px;padding:4px 8px;border-radius:7px;background:var(--soft);border:1px solid var(--line);color:#55635a;white-space:nowrap;max-width:150px;overflow:hidden;text-overflow:ellipsis}
-.filter-activity{color:var(--mute);font-variant-numeric:tabular-nums}.filter-activity b{color:var(--ink)}
-.switch{position:relative;width:42px;height:24px;display:inline-block}.switch input{opacity:0;width:0;height:0}.slider{position:absolute;inset:0;border-radius:20px;background:#dfe4e0;cursor:pointer}.slider:before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;border-radius:50%;background:#fff;transition:.18s;box-shadow:0 1px 3px #0002}.switch input:checked+.slider{background:#baff35}.switch input:checked+.slider:before{transform:translateX(18px);background:#17201b}
+.filters-toolbar input{flex:1;min-width:220px;padding:10px 13px;font-size:14px}
+.filter-table{width:100%;overflow:auto}
+.filter-row{display:grid;grid-template-columns:minmax(180px,1.3fr) minmax(230px,2fr) 120px 130px 100px 82px;align-items:center;
+gap:14px;padding:14px 16px;border-bottom:1px solid var(--line);min-width:900px}
+.filter-row:last-child{border-bottom:0}
+.filter-head{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#858d9d;background:#11141a;padding-top:11px;padding-bottom:11px}
+.filter-name{font-weight:650}.filter-name a{color:#fff}
+.filter-criteria{display:flex;gap:6px;flex-wrap:wrap}
+.filter-criteria span{border-radius:7px;padding:4px 8px;white-space:nowrap;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.filter-activity{color:#aeb3c0;font-variant-numeric:tabular-nums}.filter-activity b{color:var(--acc)}
+.switch{position:relative;width:42px;height:24px;display:inline-block}.switch input{opacity:0;width:0;height:0}
+.slider{position:absolute;inset:0;border-radius:20px;background:#3a404d;cursor:pointer}
+.slider:before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;border-radius:50%;background:#fff;transition:.18s}
+.switch input:checked+.slider{background:var(--acc)}.switch input:checked+.slider:before{transform:translateX(18px);background:#17201b}
+
+/* --- finitions marché : tendances, santé, aperçu --- */
+.kpi b,.tcm b{font-feature-settings:"tnum"}
+.dl{font-size:11.5px;font-weight:650;border-radius:6px;padding:1px 6px;margin-right:4px;font-variant-numeric:tabular-nums}
+.dl.up{color:#9ef01a;background:#1d2b12}.dl.down{color:#ff8a7a;background:#33191a}.dl.flat{color:var(--mute);background:#20242d}
+.kpi{position:relative;overflow:hidden}
+.kpi.hl:after{content:"";position:absolute;inset:auto -30px -40px auto;width:120px;height:120px;border-radius:50%;
+background:radial-gradient(closest-side,rgba(215,255,56,.16),transparent)}
+.tch{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.tcm{display:flex;align-items:baseline;gap:6px;margin:4px 0 10px}.tcm b{font-size:22px;color:#fff}.tcm span{color:var(--mute);font-size:12.5px;margin-right:auto}
+.spark{flex:none}.spark .sl{fill:none;stroke:var(--acc);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
+.spark .sa{fill:rgba(215,255,56,.08)}.spark .sd{fill:var(--acc)}
+tbody tr:hover td{background:#1b1f28}
+.hdot{width:9px;height:9px;border-radius:50%;background:#59606e;flex:none}
+.hdot.ok{background:var(--g);box-shadow:0 0 0 3px #1d3a17;animation:p 1.3s infinite}
+.hdot.degrade,.hdot.demarrage{background:var(--warn)}.hdot.pause{background:var(--red)}
+.hpill{font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;border-radius:6px;padding:3px 7px;background:#20242d;color:var(--mute)}
+.hpill.ok{background:#1d2b12;color:#9ef01a}.hpill.degrade,.hpill.demarrage{background:#2e2714;color:var(--warn)}.hpill.pause{background:#33191a;color:#ff8a7a}
+.hint{font-size:12.5px;color:var(--mute);margin:-8px 0 16px}
+.newgrid{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:20px;align-items:start;max-width:1180px}
+.preview{position:sticky;top:24px}.preview .filter-criteria{margin-bottom:12px}
+.perr{color:#ffb3aa;font-size:13px;padding-left:18px;margin:8px 0}.pok{color:var(--gok);font-size:13px;margin:8px 0}
+.msg ul{margin:6px 0 0;padding-left:18px}
+.step{display:flex;align-items:center;gap:9px;font-weight:650;color:#fff;margin:8px 0 4px}
+.step span{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;background:var(--acc);color:var(--acci);font-size:12px}
+.step em,.form label em{font-style:normal;color:var(--mute);font-weight:400}
+.prices{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+@media(max-width:1100px){main{padding:28px 24px}.two{grid-template-columns:1fr}.newgrid{grid-template-columns:1fr}.preview{position:static}}
+@media(max-width:900px){.app{grid-template-columns:1fr}.grid{grid-template-columns:1fr}
+body>.app>aside{position:sticky;top:0;z-index:30;height:auto;flex-direction:row;align-items:center;gap:4px;padding:10px 12px;
+overflow-x:auto;border-right:0;border-bottom:1px solid var(--line)}
+body>.app>aside .logo{padding:0 8px 0 0;font-size:0;gap:0}body>.app>aside .logo .mark{font-size:12px}
+body>.app>aside .navh,body>.app>aside .side-foot,body>.app>aside a.nav[href^="/t?"]{display:none}
+body>.app>aside .nav{white-space:nowrap;padding:7px 10px;flex:none}body>.app>aside .newbtn{margin:0;flex:none;padding:7px 10px;white-space:nowrap}}
+@media(max-width:640px){main{padding:22px 14px 48px}.top{flex-direction:column}.filter-form-grid{grid-template-columns:1fr}
+.fgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.fb{padding:10px}.ft{font-size:12.5px}.fp b{font-size:16px}}
 """
+CSS += UF.CSS
+
 
 
 # ================================================================ gabarit
@@ -387,23 +444,24 @@ def layout(con, active, title, body, msg="", kind="ok"):
 <style>{CSS}</style></head><body><div class="app">
 <aside>
   <a class="logo" href="/"><span class="mark">VT</span>Vinted Tracker</a>
-  <a class="nav {'on' if active == '__feed' else ''}" href="/feed"><span class="t">Flux direct</span><span class="livedot"></span></a>
-  <a class="nav {'on' if active == '__filters' else ''}" href="/filters"><span class="t">Filtres</span></a>
+  <a class="nav {'on' if active == '__feed' else ''}" href="/feed"><span class="t">Flux direct</span><span class="hdot {L.health()[0]}" id="hdot" title="{esc(L.health()[1])}"></span></a>
+  <a class="nav {'on' if active == '__filters' else ''}" href="/filters"><span class="t">Filtres d'achat</span></a>
   <a class="nav {'on' if active == '__home' else ''}" href="/"><span class="t">Vue d'ensemble</span></a>
   <div class="navh">Trackers</div>
   {nav or '<div class="sub" style="padding:0 10px">Aucun tracker</div>'}
-  <a class="newbtn" href="/new">+ Nouveau tracker</a>
+  <a class="newbtn" href="/filters/new">+ Nouveau filtre</a>
   <div class="side-foot">
     <div><span class="dot {'on' if running else ''}" id="dot"></span><span id="stxt">{esc(stxt)}</span></div>
     <form method="post" action="/run"><button class="btn full" type="submit">Analyser maintenant</button></form>
   </div>
 </aside>
-<main><div class="topbar"><a class="topbrand" href="/"><span class="mark">VT</span> Vinted Tracker</a><span class="topsep">|</span><a href="/feed">Flux direct</a><a href="/filters">Filtres</a><div class="topsearch">⌕&nbsp; Rechercher dans tes trackers…</div><a href="/new" class="topnew">+ Nouveau filtre</a></div>{banner}{body}</main></div>
+<main>{banner}{body}</main></div>
 <script>
 let wasRunning={str(running).lower()};
 async function poll(){{try{{const s=await (await fetch('/api/state')).json();
 document.getElementById('stxt').textContent=s.text;
 document.getElementById('dot').className='dot'+(s.running?' on':'');
+const hd=document.getElementById('hdot');if(hd&&s.health){{hd.className='hdot '+s.health[0];hd.title=s.health[1];}}
 const lg=document.getElementById('logs');if(lg){{const b=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-10;
 lg.textContent=s.logs.join('\\n');if(b)lg.scrollTop=lg.scrollHeight;}}
 const typing=[...document.querySelectorAll('input')].some(i=>i===document.activeElement||(i.type!=='hidden'&&i.value));
@@ -411,6 +469,29 @@ if(wasRunning&&!s.running&&!typing)location.reload();wasRunning=s.running;}}catc
 setInterval(poll,5000);
 const lg=document.getElementById('logs');if(lg)lg.scrollTop=lg.scrollHeight;
 </script></body></html>"""
+
+
+def sparkline(values, w=120, h=32):
+    """Petite courbe SVG (aucune dépendance) : tendance des ventes sur la période."""
+    vals = list(values) or [0]
+    mx = max(vals) or 1
+    step = w / max(1, len(vals) - 1)
+    pts = [(round(i * step, 1), round(h - 3 - v / mx * (h - 6), 1)) for i, v in enumerate(vals)]
+    line = " ".join(f"{x},{y}" for x, y in pts)
+    area = f"0,{h} {line} {w},{h}"
+    return (f'<svg class="spark" viewBox="0 0 {w} {h}" width="{w}" height="{h}" aria-hidden="true">'
+            f'<polygon points="{area}" class="sa"/><polyline points="{line}" class="sl"/>'
+            f'<circle cx="{pts[-1][0]}" cy="{pts[-1][1]}" r="2.6" class="sd"/></svg>')
+
+
+def delta(cur, prev):
+    """Variation sur 24 h, prête à afficher : ▲ +3 / ▼ −2 / = ."""
+    d = cur - prev
+    if d > 0:
+        return f'<span class="dl up">▲ +{d}</span>'
+    if d < 0:
+        return f'<span class="dl down">▼ −{-d}</span>'
+    return '<span class="dl flat">= 0</span>'
 
 
 def chart(per_day):
@@ -429,12 +510,12 @@ def chart(per_day):
 def page_home(con, cfg):
     trackers = [r["name"] for r in con.execute("SELECT name FROM trackers ORDER BY name")]
     if not trackers:
-        body = """<div class="top"><div><h1>Bienvenue</h1>
+        body = f"""<div class="top"><div><h1>Bienvenue</h1>
         <p class="sub">Crée ton premier tracker pour voir ce qui se vend vraiment sur Vinted.</p></div></div>
         <div class="card"><h2>Comment ça marche</h2><ol class="steps">
         <li>Sur vinted.fr, règle une recherche : marque, catégorie, prix, état…</li>
         <li>Copie l'adresse de la page de résultats et colle-la dans un nouveau tracker.</li>
-        <li>L'outil relève les nouvelles annonces toutes les 30 min et repère celles qui se vendent.</li>
+        <li>L'outil relit tes recherches toutes les {cfg['intervalle_cycle_minutes']} min et repère les annonces qui se vendent.</li>
         <li>Après quelques jours, tu vois les marques qui partent, à quel prix et en combien de temps.</li></ol>
         <a class="btn pri" href="/new">+ Créer un tracker</a></div>"""
         return layout(con, "__home", "Vue d'ensemble", body + logs_card())
@@ -447,8 +528,12 @@ def page_home(con, cfg):
             per_day[k] = per_day.get(k, 0) + v
     all_cards = sorted((c for d in datas.values() for c in d["cards"]), key=lambda c: c["ago"] if c["ago"] is not None else 1e9)
     prices = [c["price"] for c in all_cards]
-    tcards = "".join(f"""<a class="tc" href="/t?name={quote(n)}"><h3>{esc(n)}</h3>
-      <div class="l">Ventes détectées<b>{d['sold']}</b></div>
+    sold_24 = sum(d["sold_24"] for d in datas.values())
+    sold_prev = sum(d["sold_prev"] for d in datas.values())
+    new_24 = sum(d["new_24"] for d in datas.values())
+    tcards = "".join(f"""<a class="tc" href="/t?name={quote(n)}">
+      <div class="tch"><h3>{esc(n)}</h3>{sparkline(d['per_day'].values())}</div>
+      <div class="tcm"><b>{d['sold']}</b><span>ventes</span>{delta(d['sold_24'], d['sold_prev'])}</div>
       <div class="l">Taux de vente<b>{pct(d['rate'])}</b></div>
       <div class="l">Prix médian vendu<b>{eur(d['median_price'])}</b></div>
       <div class="l">Délai médian<b>{duration(d['median_days'])}</b></div>
@@ -458,13 +543,14 @@ def page_home(con, cfg):
       <p class="sub">{len(trackers)} tracker(s) · mis à jour en continu</p></div>
       <a class="btn pri" href="/new">+ Nouveau tracker</a></div>
     <div class="kpis">
-      <div class="kpi"><span>Annonces suivies</span><b>{tot}</b></div>
-      <div class="kpi hl"><span>Ventes détectées</span><b>{sold}</b></div>
-      <div class="kpi"><span>Taux de vente</span><b>{pct(sold / tot if tot else None)}</b></div>
-      <div class="kpi"><span>Prix médian vendu</span><b>{eur(med(prices))}</b></div>
+      <div class="kpi hl"><span>Ventes 24 h</span><b>{sold_24}</b><small>{delta(sold_24, sold_prev)} vs 24 h précédentes</small></div>
+      <div class="kpi"><span>Nouvelles annonces 24 h</span><b>{new_24}</b><small>sur tous les filtres</small></div>
+      <div class="kpi"><span>Ventes détectées</span><b>{sold}</b><small>{tot} annonces suivies</small></div>
+      <div class="kpi"><span>Taux de vente</span><b>{pct(sold / tot if tot else None)}</b><small>vendues / suivies</small></div>
+      <div class="kpi"><span>Prix médian vendu</span><b>{eur(med(prices))}</b><small>tous trackers</small></div>
     </div>
     <div class="card"><h2>Ventes détectées</h2><p class="h2s">14 derniers jours, tous trackers</p>{chart(per_day)}</div>
-    <div class="card"><h2>Tes trackers</h2><p class="h2s">Clique pour le détail</p><div class="tg">{tcards}</div></div>
+    <div class="card"><h2>Tes trackers</h2><p class="h2s">Tendance 14 jours · variation des ventes sur 24 h</p><div class="tg">{tcards}</div></div>
     <div class="card"><h2>Dernières ventes</h2><p class="h2s">Tous trackers confondus</p>
       {cards_block(all_cards[:12], with_filters=False)}</div>
     {logs_card()}"""
@@ -512,9 +598,47 @@ def page_tracker(con, cfg, name):
       <p class="h2s">Score 0-100 : taux de vente pondéré par le nombre de ventes</p>
       <table><thead><tr><th>Marque</th><th class="n">Score</th><th class="n">Vendues / suivies</th><th class="n">Taux</th>
       <th class="n">Prix médian vendu</th><th class="n">Délai médian</th></tr></thead><tbody>{brands}</tbody></table></div>
-    <div class="card"><h2>Dernières ventes</h2><p class="h2s">Annonces vendues récemment sur ce tracker ({d['sold']} au total)</p>
+    <div class="two">
+    <div class="card"><h2>Prix qui se vendent</h2>
+      <p class="h2s">Taux de vente par tranche de prix affiché · en vert, la meilleure tranche (5 ventes min.)</p>
+      <table><thead><tr><th>Prix</th><th class="n">Vendues / suivies</th><th class="n">Taux</th><th class="n">Délai médian</th></tr></thead>
+      <tbody>{group_table(d['bands'], 4)}</tbody></table></div>
+    <div class="card"><h2>Tailles qui se vendent</h2>
+      <p class="h2s">Tailles avec au moins {cfg['min_annonces_marque']} annonces suivies</p>
+      <table><thead><tr><th>Taille</th><th class="n">Vendues / suivies</th><th class="n">Taux</th><th class="n">Prix médian vendu</th></tr></thead>
+      <tbody>{group_table(d['sizes'], 4, price=True)}</tbody></table></div>
+    </div>
+    <div class="card"><h2>Dernières ventes</h2><p class="h2s">Annonces vendues récemment sur ce tracker ({d['sold']} au total)
+      · <a class="lk" href="/export?name={quote(name)}">Exporter en CSV</a></p>
       {cards_block(d['cards'], with_filters=True)}</div>"""
     return layout(con, name, name, body)
+
+
+def group_table(groups, cols, price=False):
+    if not groups:
+        return f"<tr><td colspan='{cols}' class='empty'>Pas encore assez de données.</td></tr>"
+    return "".join(
+        f"<tr class='{'best' if g.get('best') else ''}'><td>{esc(g['key'])}</td><td class='n'>{g['sold']} / {g['total']}</td>"
+        f"<td class='n'>{pct(g['rate'])}</td>"
+        f"<td class='n'>{eur(g['median_price']) if price else duration(g['median_days'])}</td></tr>" for g in groups)
+
+
+def export_csv(con, name):
+    """Toutes les annonces vendues d'un tracker, pour un tableur (séparateur ; et virgule décimale)."""
+    import csv
+    import io
+    buf = io.StringIO()
+    buf.write("\ufeff")  # BOM : Excel lit les accents correctement
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["Titre", "Marque", "Taille", "État", "Prix (€)", "Vu le", "Vendu le", "Vendu en (h)", "Favoris", "Lien"])
+    rows = con.execute("SELECT * FROM items WHERE tracker=? AND status='sold' ORDER BY sold_at DESC", (name,)).fetchall()
+    num = lambda x: "" if x is None else f"{x:.2f}".replace(".", ",")
+    local = lambda x: T.parse_iso(x).astimezone().strftime("%d/%m/%Y %H:%M") if x else ""
+    for r in rows:
+        hours = days_between(r["first_seen"], r["sold_at"]) * 24 if r["sold_at"] else None
+        w.writerow([r["title"], r["brand"], r["size"], r["condition"], num(r["price"]), local(r["first_seen"]),
+                    local(r["sold_at"]), num(hours), r["favs"] if r["favs"] is not None else "", r["url"]])
+    return buf.getvalue().encode("utf-8")
 
 
 def cards_block(cards, with_filters):
@@ -562,10 +686,14 @@ M.onclick=()=>{{lim+=24;draw();}};draw();}})();</script>"""
 
 def feed_rows(con, cfg, after=0, limit=80):
     rows = con.execute(
-        """SELECT i.rowid AS rid, i.* FROM items i JOIN trackers t ON t.name=i.tracker
-           WHERE i.live_seen=1 AND i.rowid>? ORDER BY i.rowid DESC LIMIT ?""", (after, limit)).fetchall()
+        """SELECT i.live_seq AS rid, i.* FROM items i JOIN trackers t ON t.name=i.tracker
+           WHERE i.live_seen=1 AND i.live_seq>? ORDER BY i.live_seq DESC LIMIT ?""", (after, limit)).fetchall()
+    seen_ids = set()
     out = []
     for r in rows:
+        if r["id"] in seen_ids:  # anciennes bases : une même annonce publiée par deux filtres
+            continue
+        seen_ids.add(r["id"])
         try:
             photos = json.loads(r["photos"] or "[]")
         except ValueError:
@@ -574,51 +702,58 @@ def feed_rows(con, cfg, after=0, limit=80):
         out.append({"id": r["id"], "rid": r["rid"], "tracker": r["tracker"], "title": r["title"], "brand": r["brand"],
                     "size": r["size"], "cond": r["condition"], "price": r["price"], "total": r["total"],
                     "url": r["url"], "photo": (photos[0] if photos else r["photo"]), "favs": r["favs"],
-                    "seen": T.parse_iso(r["first_seen"]).timestamp(), "status": r["status"],
+                    "seen": T.parse_iso(r["live_at"] or r["first_seen"]).timestamp(), "status": r["status"],
                     "est": est, "n": n, "scope": scope, "margin": margin, "deal": deal})
     return out
 
 
 def live_status():
+    code, txt = L.health()
     S = L.STATE
-    if not S["on"]:
-        return "Aucun filtre en direct"
-    cyc = S.get("cycle_s") or (S["filters"] * (S["delay"] or 1.0))
-    txt = f"En direct · {S['filters']} filtre(s) · chaque filtre relu toutes les ~{cyc:.0f} s"
-    if S.get("last_new"):
+    if code == "ok" and S.get("last_new"):
         sec = int(time.time() - S["last_new"])
         txt += f" · dernière nouveauté il y a {sec // 60} min {sec % 60:02d} s" if sec >= 60 else f" · dernière nouveauté il y a {sec} s"
-    if S["last"] and time.time() - S["last"] > 30:
-        txt = "En pause : Vinted freine, reprise automatique…"
-    if S.get("last_error") and S.get("last_status") not in (None, 200):
-        txt += f" · dernière erreur {S['last_error']}"
-    return txt.replace(".", ",")
+    return txt
 
 
 def page_feed(con, cfg):
     data = json.dumps(feed_rows(con, cfg), ensure_ascii=False).replace("</", "<\\/")
+    notif_on = "true" if cfg.get("notifications", True) else "false"
+    mode = json.dumps(cfg.get("notif_mac", "toutes"))
     body = f"""<div class="top"><div><h1>Flux direct</h1>
       <p class="sub">Les nouvelles annonces de tous tes filtres, dès qu'elles sont mises en ligne.</p></div></div>
     <div class="lbar">
-      <span class="lstat"><span class="dot on" id="ldot"></span><span id="lstat">Connexion…</span></span>
+      <span class="lstat"><span class="hpill" id="hpill">…</span><span id="lstat">Connexion…</span></span>
       <label class="chk"><input type="checkbox" id="onlydeal"> Bonnes affaires seulement</label>
       <label class="chk"><input type="checkbox" id="snd" checked> Son</label>
-      <button class="btn" id="notif">Activer les notifications du navigateur</button>
-      <button class="btn" id="notifToggle" type="button">Notifications : activées</button>
+      <button class="btn" id="perm" type="button" hidden>Autoriser les notifications du navigateur</button>
+      <button class="btn" id="notifToggle" type="button" aria-pressed="true">Notifications : activées</button>
     </div>
+    <p class="hint" id="nhint"></p>
     <div class="fgrid" id="feed"></div>
     <div class="empty" id="fempty" style="display:none">Rien pour l'instant. Les nouvelles annonces de tes filtres apparaîtront ici en direct.</div>
 <script>(()=>{{
 let D={data};let last=D.length?Math.max(...D.map(x=>x.rid)):0;
-const F=document.getElementById('feed'),E=document.getElementById('fempty'),OD=document.getElementById('onlydeal');
+let notificationsOn={notif_on};const MODE={mode};
+const $=id=>document.getElementById(id);
+const F=$('feed'),E=$('fempty'),OD=$('onlydeal'),NT=$('notifToggle'),PB=$('perm'),NH=$('nhint');
 const Q=[];let draining=false;
 const seenIds=new Set();D=D.filter(c=>{{if(seenIds.has(c.id))return false;seenIds.add(c.id);return true;}});
-let notificationsOn=true;try{{notificationsOn=localStorage.getItem('notifications')!=='0';}}catch(_){{}}
-const NT=document.getElementById('notifToggle');
-function paintNotifications(){{NT.textContent='Notifications : '+(notificationsOn?'activées':'coupées');NT.classList.toggle('pri',notificationsOn);}}
-paintNotifications();
-NT.onclick=async()=>{{notificationsOn=!notificationsOn;try{{localStorage.setItem('notifications',notificationsOn?'1':'0');}}catch(_){{}}
- await fetch('/notifications',{{method:'POST',headers:{{'Content-Type':'application/x-www-form-urlencoded'}},body:'enabled='+(notificationsOn?'1':'0')}});paintNotifications();}};
+const hasN='Notification' in window;
+const browserReady=()=>notificationsOn&&hasN&&Notification.permission==='granted';
+function paint(){{
+ NT.textContent='Notifications : '+(notificationsOn?'activées':'coupées');NT.classList.toggle('pri',notificationsOn);
+ NT.setAttribute('aria-pressed',notificationsOn);
+ PB.hidden=!hasN||Notification.permission!=='default';
+ NH.textContent=!notificationsOn?'Aucune notification (navigateur ni macOS). Les annonces restent visibles ici.'
+  :browserReady()?'Notifications du navigateur actives tant que cette page est ouverte · un clic ouvre l’annonce sur Vinted.'
+  :'Notifications macOS (cette page ne peut pas notifier : '+(hasN?(Notification.permission==='denied'?'permission refusée':'permission non accordée'):'navigateur incompatible')+').';
+}}
+paint();
+NT.onclick=async()=>{{const want=!notificationsOn;
+ try{{const r=await fetch('/notifications',{{method:'POST',headers:{{'Content-Type':'application/x-www-form-urlencoded'}},body:'enabled='+(want?'1':'0')}});
+  if(r.ok){{notificationsOn=(await r.json()).notifications;}}}}catch(_){{}}paint();}};
+PB.onclick=async()=>{{if(hasN)await Notification.requestPermission();if(AC)AC.resume();paint();}};
 const e=s=>(s??'').toString().replace(/[&<>"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[c]);
 const eur=x=>x==null?'—':(Math.round(x*100)/100).toFixed(2).replace('.',',')+' €';
 const ago=t=>{{const s=Math.max(0,Date.now()/1000-t);if(s<60)return'il y a '+Math.round(s)+' s';if(s<3600)return'il y a '+Math.round(s/60)+' min';
@@ -638,24 +773,32 @@ function card(c){{
 function draw(){{const Lst=OD.checked?D.filter(c=>c.deal):D;F.innerHTML=Lst.slice(0,150).map(card).join('');E.style.display=Lst.length?'none':'';}}
 OD.onchange=()=>{{try{{localStorage.setItem('od',OD.checked?'1':'0');}}catch(_){{}}draw();}};
 const AC=window.AudioContext?new AudioContext():null;
-function beep(deal){{if(!document.getElementById('snd').checked||!AC)return;try{{const o=AC.createOscillator(),g=AC.createGain();
+function beep(deal){{if(!$('snd').checked||!AC)return;try{{const o=AC.createOscillator(),g=AC.createGain();
 o.frequency.value=deal?1046:660;g.gain.setValueAtTime(.12,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+.35);
 o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+.35);}}catch(_){{}}}}
-document.getElementById('notif').onclick=()=>{{if('Notification' in window)Notification.requestPermission();if(AC)AC.resume();}};
+// Une notification par annonce (tag = identifiant Vinted : jamais deux fois la même), clic = URL exacte.
+const notified=new Set();
 function browserNotify(c){{
- if(!notificationsOn||!('Notification' in window)||Notification.permission!=='granted')return;
- const n=new Notification((c.deal?'Bonne affaire · ':'Nouvelle annonce · ')+c.brand+' · '+eur(c.price),{{body:c.title+(c.est?' — revente ~'+eur(c.est):''),icon:c.photo||undefined,tag:'vinted-'+c.rid,renotify:true}});
- n.onclick=()=>{{window.focus();window.open(c.url,'_blank','noopener,noreferrer');n.close();}};
+ if(!browserReady()||notified.has(c.id))return;
+ if(!(MODE==='toutes'||(MODE==='affaires'&&c.deal)))return;
+ notified.add(c.id);
+ const n=new Notification((c.deal?'Bonne affaire · ':'')+c.brand+' · '+eur(c.price),
+  {{body:c.title+' · '+c.tracker+(c.est?' — revente ~'+eur(c.est):''),icon:c.photo||undefined,tag:'vinted-'+c.id}});
+ n.onclick=ev=>{{ev.preventDefault();const w=window.open(c.url,'_blank');if(w)w.opener=null;else location.href=c.url;n.close();}};
 }}
+window.__vt={{browserNotify,notified}};
 function drain(){{if(draining||!Q.length)return;draining=true;const c=Q.shift();
- const show=!OD.checked||c.deal;if(show){{D=[c].concat(D).slice(0,500);draw();beep(c.deal);browserNotify(c);}}
+ const show=!OD.checked||c.deal;if(show){{D=[c].concat(D).slice(0,500);draw();beep(c.deal);}}browserNotify(c);
  setTimeout(()=>{{draining=false;drain();}},350);
 }}
-async function tick(){{try{{const r=await(await fetch('/api/feed?after='+last+'&_='+Date.now(),{{cache:'no-store'}})).json();
- document.getElementById('lstat').textContent=r.status;
- document.getElementById('ldot').className='dot'+(r.on?' on':'');
+async function tick(){{try{{
+ // bn=1 : cette page se charge des notifications ; le serveur évite alors le doublon macOS.
+ const r=await(await fetch('/api/feed?after='+last+'&bn='+(browserReady()?1:0)+'&_='+Date.now(),{{cache:'no-store'}})).json();
+ $('lstat').textContent=r.status;
+ $('hpill').className='hpill '+r.health;$('hpill').textContent={{ok:'OK',degrade:'Dégradé',pause:'Pause',demarrage:'Démarrage',inactif:'Inactif'}}[r.health]||r.health;
+ if(typeof r.notifications==='boolean'&&r.notifications!==notificationsOn){{notificationsOn=r.notifications;paint();}}
  if(r.items.length){{last=Math.max(last,...r.items.map(x=>x.rid));r.items.sort((a,b)=>a.rid-b.rid).forEach(c=>{{if(!seenIds.has(c.id)){{seenIds.add(c.id);Q.push(c);}}}});drain();}}
-}}catch(_){{}}}}
+}}catch(_){{$('hpill').className='hpill pause';$('hpill').textContent='Hors ligne';$('lstat').textContent='Serveur local injoignable';}}}}
 setInterval(tick,1000);tick();
 setInterval(()=>document.querySelectorAll('[data-t]').forEach(x=>x.textContent=ago(+x.dataset.t)),1000);
 draw();}})();</script>"""
@@ -667,88 +810,188 @@ def logs_card():
 <pre class="logs" id="logs">{esc(chr(10).join(list(LOGS)[-60:]))}</pre></div>"""
 
 
-def build_filter_url(f):
-    """Construit une recherche Vinted depuis le formulaire sans effacer l'option URL avancée."""
-    terms = [f.get(k, "") for k in ("keywords", "brand", "category", "gender", "size", "condition", "color", "material", "style") if f.get(k, "")]
-    params = {"order": f.get("order") or "newest_first", "per_page": "96"}
-    if terms:
-        params["search_text"] = " ".join(terms)
-    if f.get("price_from"):
-        params["price_from"] = f["price_from"]
-    if f.get("price_to"):
-        params["price_to"] = f["price_to"]
-    return "https://www.vinted.fr/catalog?" + urlencode(params)
+# Identifiants des filtres Vinted (ceux des URL /catalog?...).
+GENRES = (("1904", "Femmes"), ("5", "Hommes"), ("1193", "Enfants"), ("1918", "Maison"))
+ETATS = (("6", "Neuf avec étiquette"), ("1", "Neuf sans étiquette"), ("2", "Très bon état"),
+         ("3", "Bon état"), ("4", "Satisfaisant"))
+COULEURS = (("1", "Noir"), ("3", "Gris"), ("12", "Blanc"), ("4", "Beige"), ("2", "Marron"), ("9", "Bleu"),
+            ("10", "Vert"), ("7", "Rouge"), ("5", "Rose"), ("6", "Violet"), ("8", "Jaune"), ("11", "Orange"),
+            ("15", "Multicolore"))
+LABELS = {"catalog": dict(GENRES), "status": dict(ETATS), "color": dict(COULEURS)}
 
 
-def page_new(con):
-    brands = sorted({r[0] for r in con.execute("SELECT DISTINCT brand FROM items WHERE brand IS NOT NULL AND brand!='' ORDER BY brand").fetchall()})
-    sizes = sorted({r[0] for r in con.execute("SELECT DISTINCT size FROM items WHERE size IS NOT NULL AND size!='' ORDER BY size").fetchall()})
-    conditions = sorted({r[0] for r in con.execute("SELECT DISTINCT condition FROM items WHERE condition IS NOT NULL AND condition!='' ORDER BY condition").fetchall()})
+def _num(x):
+    try:
+        v = float(str(x).replace(",", ".").replace("€", "").strip())
+    except (TypeError, ValueError):
+        return None
+    return v if v >= 0 else None
+
+
+def build_filter_url(f, multi=None):
+    """Recherche Vinted à partir du formulaire.
+
+    Base = l'URL collée (si fournie) : ses critères avancés (sous-catégorie, taille, marque par identifiant…)
+    sont conservés tels quels. Les champs du formulaire s'ajoutent par-dessus : mots-clés et marque dans
+    search_text, rayon/état/couleur dans leurs vrais paramètres, prix en remplacement.
+    """
+    multi = multi or {}
+    params = []
+    base = (f.get("url") or "").strip()
+    if base:
+        if not base.lower().startswith("http"):
+            base = "https://" + base.lstrip("/")
+        u = urlparse(base)
+        params = [(k, v) for k, v in parse_qsl(u.query, keep_blank_values=False)
+                  if k not in ("order", "page", "time", "search_id", "per_page")]
+        # /catalog/1904-women ou /brand/362-carhartt : critère porté par le chemin
+        m = re.match(r"/(catalog|brand)/(\d+)", u.path)
+        if m:
+            params.append(("catalog[]" if m.group(1) == "catalog" else "brand_ids[]", m.group(2)))
+    have = {(k, v) for k, v in params}
+    text = [v for k, v in params if k == "search_text"]
+    params = [(k, v) for k, v in params if k != "search_text"]
+    words = " ".join(x for x in [*text, f.get("keywords", ""), f.get("brand", "")] if x.strip())
+    if words:
+        params.append(("search_text", " ".join(dict.fromkeys(words.split()))))
+    if f.get("gender") and ("catalog[]", f["gender"]) not in have:
+        params.append(("catalog[]", f["gender"]))
+    for key, name in (("condition", "status_ids[]"), ("color", "color_ids[]")):
+        for v in multi.get(key, []):
+            if v and (name, v) not in have:
+                params.append((name, v))
+    for key in ("price_from", "price_to"):
+        v = _num(f.get(key))
+        if v is not None:
+            params = [(k, x) for k, x in params if k != key] + [(key, f"{v:g}")]
+    params.append(("order", "newest_first"))
+    host = "www.vinted.fr"
+    if base:
+        net = urlparse(base).netloc.lower()
+        host = net if net.startswith("www.") else "www." + net
+    return f"https://{host}/catalog?" + urlencode(params)
+
+
+def validate_filter(con, f, multi):
+    """(url, erreurs, critères lisibles). Aucune erreur = le filtre peut être créé."""
+    errors = []
+    name = f.get("name", "").strip()
+    if not name:
+        errors.append("Donne un nom au filtre.")
+    elif len(name) > 60:
+        errors.append("Nom trop long (60 caractères max).")
+    elif con.execute("SELECT 1 FROM trackers WHERE name=? COLLATE NOCASE", (name,)).fetchone():
+        errors.append(f"Un filtre « {name} » existe déjà : choisis un autre nom (ou supprime l'ancien).")
+    for key, label in (("price_from", "Prix minimum"), ("price_to", "Prix maximum")):
+        if f.get(key) and _num(f[key]) is None:
+            errors.append(f"{label} : nombre positif attendu.")
+    lo, hi = _num(f.get("price_from")), _num(f.get("price_to"))
+    if lo is not None and hi is not None and lo > hi:
+        errors.append("Le prix minimum dépasse le prix maximum.")
+    url = None
+    try:
+        if f.get("url"):
+            T.url_to_params(f["url"])  # message clair si ce n'est pas une recherche Vinted
+        url = build_filter_url(f, multi)
+        params = T.url_to_params(url)[1]
+        if not (params.get("search_text") or any(k.startswith("attribute_ids[") for k in params)):
+            errors.append("Filtre trop large : ajoute au moins un mot-clé, une marque, un rayon, un état, une couleur "
+                          "ou une URL Vinted.")
+    except ValueError as e:
+        errors.append(str(e))
+    return url, errors, (criteria_labels(url) if url else [])
+
+
+def brand_names(con, tracker, limit=3):
+    """Noms des marques réellement renvoyées pour ce filtre (l'URL ne contient que des identifiants)."""
+    rows = con.execute("""SELECT brand, COUNT(*) n FROM items WHERE tracker=? AND brand IS NOT NULL
+                          GROUP BY brand ORDER BY n DESC LIMIT ?""", (tracker, limit + 1)).fetchall()
+    names = [r["brand"] for r in rows]
+    return names[:limit], len(names) > limit
+
+
+def criteria_labels(url, brands=None):
+    """Critères lisibles d'un filtre, à partir des paramètres envoyés à l'API.
+    `brands` = (noms, tronqué) appris des annonces collectées, pour afficher les marques par leur nom."""
+    try:
+        params = T.url_to_params(url)[1]
+    except ValueError:
+        return ["URL invalide"]
+    out = []
+    if params.get("search_text"):
+        out.append(f"Recherche : {params['search_text']}")
+    names = {"brand": "Marque", "catalog": "Catégorie", "size": "Taille", "status": "État",
+             "color": "Couleur", "material": "Matière"}
+    for key, value in params.items():
+        if not key.startswith("attribute_ids["):
+            continue
+        attr = key[len("attribute_ids["):-1]
+        ids = value.split(",")
+        known = [LABELS.get(attr, {}).get(i) for i in ids]
+        label = names.get(attr, attr.capitalize())
+        if all(known):
+            out.append(f"{label} : {', '.join(known)}")
+        elif attr == "brand" and brands and brands[0]:
+            out.append(f"{label} : {', '.join(brands[0])}{'…' if brands[1] else ''}")
+        else:
+            out.append(f"{label} : {len(ids)} choix")
+    if params.get("price_from") or params.get("price_to"):
+        out.append(f"Prix : {params.get('price_from', '0')}–{params.get('price_to', '∞')} €")
+    return out or ["Toutes les annonces"]
+
+
+def page_new(con, values=None, multi=None, errors=None):
+    v = values or {}
+    multi = multi or {}
+    brands = [r[0] for r in con.execute(
+        "SELECT DISTINCT brand FROM items WHERE brand IS NOT NULL AND brand!='' ORDER BY brand COLLATE NOCASE LIMIT 2000")]
     brand_options = ''.join(f'<option value="{esc(b)}">' for b in brands)
-    size_options = ''.join(f'<option value="{esc(s)}">{esc(s)}</option>' for s in sizes)
-    condition_options = ''.join(f'<option value="{esc(c)}">{esc(c)}</option>' for c in conditions)
-    categories = ('Vêtements', 'Vestes et manteaux', 'Pulls et sweats', 'Chemises', 'Pantalons',
-                  'Chaussures', 'Sacs', 'Accessoires', 'Enfants', 'Maison')
-    category_options = ''.join(f'<option value="{esc(c)}">{esc(c)}</option>' for c in categories)
+    gender_options = ''.join(
+        f'<option value="{i}" {"selected" if v.get("gender") == i else ""}>{esc(n)}</option>' for i, n in GENRES)
+    checks = lambda name, opts: ''.join(
+        f'<label class="pick"><input type="checkbox" name="{name}" value="{i}" '
+        f'{"checked" if i in multi.get(name, []) else ""}>{esc(n)}</label>' for i, n in opts)
+    val = lambda k: esc(v.get(k, ""))
+    err = ""
+    if errors:
+        err = '<div class="msg err" role="alert"><b>Le filtre n\'a pas été créé :</b><ul>' + "".join(
+            f"<li>{esc(e)}</li>" for e in errors) + "</ul></div>"
     body = f"""<div class="top"><div><h1>Nouveau tracker</h1>
       <p class="sub">Construis ton filtre et reçois chaque nouvelle annonce dans le flux direct.</p></div></div>
-    <div class="card form" style="max-width:820px"><h2>Créer un filtre</h2><p class="h2s">Les champs sont combinés dans une recherche Vinted actualisée automatiquement.</p>
-      <form method="post" action="/add">
-        <label>Nom du filtre</label><input name="name" placeholder="ex. Barbour homme" required autofocus>
+    {err}
+    <div class="newgrid">
+    <div class="card form"><form method="post" action="/add" id="nf" novalidate>
+        <label for="f-name">Nom du filtre</label>
+        <input id="f-name" name="name" value="{val('name')}" placeholder="ex. Barbour homme" required maxlength="60" autofocus>
+        <div class="step"><span>1</span>Partir d'une recherche Vinted <em>(recommandé)</em></div>
+        <p class="h2s">Sur vinted.fr, règle sous-catégorie, tailles, marques… puis colle l'URL de la page de résultats.
+        Tous ses critères sont conservés à l'identique.</p>
+        <input name="url" value="{val('url')}" placeholder="https://www.vinted.fr/catalog?…" inputmode="url">
+        <div class="step"><span>2</span>Ajouter ou affiner</div>
         <div class="filter-form-grid">
-          <div><label>Mots-clés</label><input name="keywords" placeholder="ex. wax, veste, vintage"></div>
-          <div><label>Marque</label><input name="brand" list="brand-list" placeholder="Toutes les marques ou saisir une marque"><datalist id="brand-list">{brand_options}</datalist></div>
-          <div><label>Catégorie</label><select name="category"><option value="">Toutes les catégories</option>{category_options}</select></div>
-          <div><label>Sexe</label><select name="gender"><option value="">Tous</option><option>Femme</option><option>Homme</option><option>Enfant</option><option>Unisexe</option></select></div>
-          <div><label>Taille</label><select name="size"><option value="">Toutes les tailles</option>{size_options}</select></div>
-          <div><label>État</label><select name="condition"><option value="">Tous les états</option>{condition_options}</select></div>
-          <div><label>Couleur</label><select name="color"><option value="">Toutes les couleurs</option><option>Noir</option><option>Bleu</option><option>Marron</option><option>Beige</option><option>Gris</option><option>Blanc</option><option>Vert</option><option>Rouge</option><option>Rose</option><option>Violet</option><option>Jaune</option><option>Orange</option><option>Multicolore</option></select></div>
-          <div><label>Matière</label><select name="material"><option value="">Toutes les matières</option><option>Cuir</option><option>Coton</option><option>Laine</option><option>Cachemire</option><option>Lin</option><option>Polyester</option><option>Jean</option><option>Velours</option><option>Fourrure</option><option>Similicuir</option></select></div>
-          <div><label>Style / coupe</label><input name="style" placeholder="ex. vintage, oversize, workwear"></div>
-          <div><label>Vendeur</label><select name="seller"><option value="">Tous les vendeurs</option><option>Particulier</option><option>Professionnel</option></select></div>
-          <div><label>Prix maximum (€)</label><input name="price_to" type="number" min="0" step="0.01" placeholder="ex. 80"></div>
-          <div><label>Prix minimum (€)</label><input name="price_from" type="number" min="0" step="0.01" placeholder="ex. 10"></div>
-          <div><label>Ordre</label><select name="order"><option value="newest_first">Plus récentes d'abord</option><option value="price_low_to_high">Prix croissant</option><option value="price_high_to_low">Prix décroissant</option></select></div>
+          <div><label>Mots-clés</label><input name="keywords" value="{val('keywords')}" placeholder="ex. veste wax"></div>
+          <div><label>Marque <em>(cherchée dans le texte)</em></label><input name="brand" value="{val('brand')}" list="brand-list" placeholder="ex. Barbour"><datalist id="brand-list">{brand_options}</datalist></div>
+          <div><label>Rayon</label><select name="gender"><option value="">Tous les rayons</option>{gender_options}</select></div>
+          <div class="prices"><div><label>Prix min (€)</label><input name="price_from" value="{val('price_from')}" inputmode="decimal" placeholder="10"></div>
+          <div><label>Prix max (€)</label><input name="price_to" value="{val('price_to')}" inputmode="decimal" placeholder="80"></div></div>
         </div>
-        <details style="margin:8px 0 16px"><summary style="cursor:pointer;color:var(--mute);font-size:13px">Recherche Vinted avancée (optionnel)</summary>
-          <label style="margin-top:12px">URL complète</label><input name="url" placeholder="Colle une URL Vinted si tu veux conserver des filtres avancés">
-        </details>
+        <label>État <em>(aucun coché = tous)</em></label><div class="picks">{checks("condition", ETATS)}</div>
+        <label>Couleur <em>(aucune cochée = toutes)</em></label><div class="picks">{checks("color", COULEURS)}</div>
         <button class="btn pri" type="submit">Créer le filtre et activer le direct</button>
-      </form></div>"""
+    </form></div>
+    <div class="card preview" aria-live="polite"><h2>Ce filtre suivra</h2>
+      <div id="pv"><p class="h2s">Remplis le formulaire : l'aperçu se met à jour.</p></div>
+      <p class="foot">Une marque tapée ici est cherchée dans le titre et la description : des annonces qui la citent
+      peuvent apparaître. Pour un filtre strict par marque, sélectionne-la sur vinted.fr et colle l'URL.</p>
+    </div></div>
+<script>(()=>{{const f=document.getElementById('nf'),pv=document.getElementById('pv');let t;
+const e=s=>(s??'').toString().replace(/[&<>"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[c]);
+async function up(){{try{{const r=await(await fetch('/api/preview',{{method:'POST',body:new URLSearchParams(new FormData(f))}})).json();
+pv.innerHTML=(r.criteria.length?'<div class="filter-criteria">'+r.criteria.map(c=>`<span>${{e(c)}}</span>`).join('')+'</div>':'')
++(r.errors.length?'<ul class="perr">'+r.errors.map(x=>`<li>${{e(x)}}</li>`).join('')+'</ul>':'<p class="pok">Prêt à être créé.</p>')
++(r.url?`<a class="lk" href="${{e(r.url)}}" target="_blank" rel="noopener">Vérifier les résultats sur Vinted ↗</a>`:'');}}catch(_){{}}}}
+f.addEventListener('input',()=>{{clearTimeout(t);t=setTimeout(up,250);}});up();}})();</script>"""
     return layout(con, "__new", "Nouveau tracker", body)
-
-
-def page_filters(con):
-    rows = con.execute("SELECT * FROM trackers ORDER BY name COLLATE NOCASE").fetchall()
-    items = []
-    for t in rows:
-        count = con.execute("SELECT COUNT(*) FROM items WHERE tracker=?", (t["name"],)).fetchone()[0]
-        recent = con.execute("SELECT COUNT(*) FROM items WHERE tracker=? AND live_seen=1 AND first_seen >= datetime('now','-24 hours')", (t["name"],)).fetchone()[0]
-        live = (t["live"] if "live" in t.keys() else 1) != 0
-        params = T.url_to_params(t["url"])[1]
-        criteria = []
-        for key, label in (("search_text", "Recherche"), ("brand_ids[]", "Marque"), ("catalog_ids[]", "Catégorie"),
-                           ("size_ids[]", "Taille"), ("status_ids[]", "État"), ("color_ids[]", "Couleur"),
-                           ("material_ids[]", "Matière")):
-            value = params.get(key) or params.get(key.replace("[]", ""))
-            if value: criteria.append(f"{label} : {value}")
-        if params.get("price_from") or params.get("price_to"):
-            criteria.append(f"Prix : {params.get('price_from','0')}–{params.get('price_to','∞')} €")
-        if not criteria: criteria.append("URL personnalisée")
-        items.append(f"""<div class="filter-row" data-name="{esc(t['name'].lower())}">
-          <div class="filter-name"><a href="/t?name={quote(t['name'])}">{esc(t['name'])}</a></div>
-          <div class="filter-criteria">{''.join(f'<span title="{esc(c)}">{esc(c)}</span>' for c in criteria[:6])}</div>
-          <div class="filter-activity"><b>{recent}</b> nouvelles<br><small>{count} suivies</small></div>
-          <div class="filter-activity">{esc(t['created_at'][:10])}</div>
-          <div><form method="post" action="/live"><input type="hidden" name="name" value="{esc(t['name'])}"><label class="switch" title="Activer ou désactiver le direct"><input type="checkbox" onchange="this.form.submit()" {'checked' if live else ''}><span class="slider"></span></label></form></div>
-          <div><a class="btn" href="/t?name={quote(t['name'])}">Ouvrir</a></div>
-        </div>""")
-    body = f"""<div class="top"><div><h1>Filtres</h1><p class="sub">Gère tes recherches, leur activité et leur flux direct.</p></div><a class="btn pri" href="/new">+ Nouveau filtre</a></div>
-    <div class="filters-toolbar"><input id="filterSearch" placeholder="Rechercher un filtre…"><span class="sub">{len(rows)} filtre(s)</span></div>
-    <div class="filter-table"><div class="filter-row filter-head"><div>Nom</div><div>Critères</div><div>Activité</div><div>Créé le</div><div>Direct</div><div></div></div>
-    {''.join(items) or '<div class="empty">Aucun filtre. Crée ton premier filtre pour commencer.</div>'}</div>
-    <script>(()=>{{const q=document.getElementById('filterSearch');q.oninput=()=>document.querySelectorAll('.filter-row[data-name]').forEach(r=>r.style.display=r.dataset.name.includes(q.value.toLowerCase())?'':'none')}})();</script>"""
-    return layout(con, "__filters", "Filtres", body)
 
 
 # ================================================================ serveur
@@ -771,9 +1014,192 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Location", to + (f"{sep}msg={quote(msg)}&kind={kind}" if msg else ""))
         self.end_headers()
 
+    def send_json(self, obj, code=200, extra_headers=None):
+        data = B.dumps(obj)
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def send_download(self, data, ctype, filename):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    # -- pont local des bots (extension V-Tools / Kops) ---------------------------------
+    def bot_route(self, method):
+        """/api/bots/<bot>/<action>. Jeton obligatoire ; ouvert aux origines d'extension (CORS)."""
+        parts = urlparse(self.path).path.strip("/").split("/")
+        if len(parts) != 4 or parts[:2] != ["api", "bots"]:
+            return False
+        bot, action = parts[2], parts[3]
+        origin = self.headers.get("Origin") or ""
+        cors = {"Access-Control-Allow-Origin": origin} if origin.startswith(
+            ("chrome-extension://", "moz-extension://", "safari-web-extension://", "http://localhost", "http://127.0.0.1")) else {}
+        if method == "OPTIONS":
+            self.send_response(204)
+            for k, v in dict(cors, **{"Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                                      "Access-Control-Allow-Headers": "Content-Type, X-VT-Token"}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            return True
+        adapter = B.ADAPTERS.get(bot)
+        if not adapter:
+            return self.send_json({"error": f"bot inconnu : {bot}"}, 404, cors) or True
+        if not B.check_token(self.headers.get("X-VT-Token")):
+            return self.send_json({"error": "jeton manquant ou invalide (X-VT-Token)"}, 401, cors) or True
+        payload = {}
+        if method == "POST":
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                payload = json.loads(self.rfile.read(n).decode("utf-8") or "{}") if n else {}
+                if not isinstance(payload, dict):
+                    raise ValueError("objet JSON attendu")
+            except ValueError as e:
+                return self.send_json({"error": f"JSON invalide : {e}"}, 400, cors) or True
+        con = T.db()
+        try:
+            if method == "GET" and action == "filters":
+                return self.send_json(adapter.filters(con), 200, cors) or True
+            if method == "POST" and action == "hello":
+                adapter.hello(con, payload)
+                return self.send_json({"ok": True, "status": adapter.status(con)}, 200, cors) or True
+            if method == "POST" and action == "ack":
+                adapter.ack(con, payload)
+                return self.send_json({"ok": True}, 200, cors) or True
+            if method == "POST" and action == "hits":
+                res = adapter.hits(con, payload)
+                if res["saved"]:
+                    log(f"{adapter.label} : {res['saved']} annonce(s) remontée(s)")
+                return self.send_json(dict(res, ok=True), 200, cors) or True
+            return self.send_json({"error": "action inconnue"}, 404, cors) or True
+        except ValueError as e:
+            return self.send_json({"error": str(e)}, 400, cors) or True
+        finally:
+            con.close()
+
+    def filters_post(self, f):
+        cfg = T.load_config()
+        con = T.db()
+        path = urlparse(self.path).path
+        name = f.get("name", "")
+        try:
+            if path in ("/api/filters/preview", "/filters/save"):
+                editing = f.get("editing") or None
+                if editing and not F.get(con, editing):
+                    return self.redirect("/filters", "Filtre introuvable.", "err")
+                data, errors, warnings = F.from_form(con, f, self.multi)
+                errors += F.validate(con, data, editing)
+                if path == "/api/filters/preview":
+                    if not f.get("name"):
+                        errors = [e for e in errors if e != "Donne un nom au filtre."]
+                    c = data["criteria"]
+                    return self.send_json({"url": F.url_from_criteria(c), "errors": errors, "warnings": warnings,
+                                           "pills": [t for _, t in F.pills(con, c, data["meta"])],
+                                           "niche": F.niche_preview(con, cfg, c, editing)})
+                if errors:
+                    body = UF.page_form(con, cfg, data, editing, errors, warnings)
+                    return self.send_html(layout(con, "__filters", "Filtre", body), 400)
+                saved = F.save(con, data, editing)
+                log(f"Filtre « {saved} » {'modifié' if editing else 'créé'}")
+                WAKE.set()
+                note = (" " + " ".join(warnings)) if warnings else ""
+                return self.redirect("/filters", f"Filtre « {saved} » {'enregistré' if editing else 'créé'}.{note}")
+            if path == "/api/filters/parse":
+                try:
+                    c = F.criteria_from_url(f.get("url", ""))
+                except ValueError as e:
+                    return self.send_json({"error": str(e)})
+                lab = {k: {i: F.labels(con, k).get(i) for i in c[k] if F.labels(con, k).get(i)} for k in ("brand", "size", "catalog")}
+                return self.send_json({"criteria": c, "url": F.url_from_criteria(c), "labels": lab,
+                                       "name": F.default_name(c)})
+            if path == "/filters/import":
+                try:
+                    entries = F.parse_import(f.get("text", ""))
+                except ValueError as e:
+                    return self.redirect("/filters", str(e), "err")
+                folder = f.get("folder", "").strip() or None
+                rep = F.run_import(con, entries, f.get("conflict", "rename"), folder, source="import")
+                log(f"Import : {len(rep['created'])} créé(s), {len(rep['skipped'])} ignoré(s), {len(rep['errors'])} refusé(s)")
+                WAKE.set()
+                return self.send_html(layout(con, "__filters", "Import", UF.page_import_report(rep)))
+            if path == "/filters/import/undo":
+                try:
+                    names = F.undo_import(con, f.get("batch", ""))
+                except ValueError as e:
+                    return self.redirect("/filters", str(e), "err")
+                log(f"Import annulé : {len(names)} filtre(s) retiré(s)")
+                return self.redirect("/filters", f"Import annulé : {len(names)} filtre(s) retiré(s).")
+            row = F.get(con, name)
+            if not row:
+                if path == "/filters/toggle":
+                    return self.send_json({"error": "filtre introuvable"}, 404)
+                return self.redirect("/filters", "Filtre introuvable.", "err")
+            if path == "/filters/toggle":
+                try:
+                    F.toggle(con, name, f.get("field", ""))
+                except ValueError:
+                    return self.send_json({"error": "champ inconnu"}, 400)
+                row = F.get(con, name)
+                return self.send_json({"name": name, "active": bool(row["active"]), "live": bool(row["live"]),
+                                       "bot_vtools": bool(row["bot_vtools"]), "bot_kops": bool(row["bot_kops"])})
+            if path == "/filters/delete":
+                F.delete(con, name)
+                log(f"Filtre « {name} » supprimé")
+                return self.redirect("/filters", f"« {name} » supprimé.")
+            if path == "/filters/duplicate":
+                c = F.criteria_from_url(row["url"])
+                new = F._free_name(con, f"{name} (copie)"[:60], set())
+                F.save(con, {"name": new, "folder": row["folder"] or "", "criteria": c, "active": False,
+                             "live": bool(row["live"]), "bot_vtools": bool(row["bot_vtools"]),
+                             "bot_kops": bool(row["bot_kops"]), "meta": F.meta_of(row)})
+                return self.redirect(f"/filters/edit?name={quote(new)}", "Copie créée (inactive) : ajuste-la puis active-la.")
+            if path == "/filters/apply-reco":
+                r = F.recommend(con, cfg, row)
+                if not r["ok"]:
+                    return self.redirect("/filters", r["reason"], "err")
+                F.set_price_max(con, name, r["price"])
+                row = F.get(con, name)
+                notes = []
+                for k, a in B.ADAPTERS.items():
+                    if row[a.column] and row["active"]:
+                        st = a.status(con)
+                        notes.append(f"{a.label} : " + ("nouvelle révision disponible pour l'extension." if st["connected"]
+                                                         else "non connecté, la mise à jour partira à sa prochaine connexion."))
+                log(f"Filtre « {name} » : prix max → {r['price']} € (recommandation)")
+                return self.redirect("/filters", f"« {name} » : prix max mis à {r['price']} €. " + " ".join(notes))
+            if path == "/filters/sync":
+                con.execute("UPDATE trackers SET rev=COALESCE(rev,1)+1 WHERE name=?", (name,))
+                con.commit()
+                parts = []
+                for k, a in B.ADAPTERS.items():
+                    if not row[a.column]:
+                        continue
+                    st = a.status(con)
+                    parts.append(f"{a.label} : " + ("révision envoyée à l'extension." if st["connected"]
+                                                     else "non connecté, rien n'est envoyé pour l'instant."))
+                return self.redirect("/filters", " ".join(parts) or "Aucun bot activé pour ce filtre.",
+                                     "ok" if parts else "err")
+            return self.send_html("Introuvable", 404)
+        finally:
+            con.close()
+
+    def do_OPTIONS(self):
+        if not self.bot_route("OPTIONS"):
+            self.send_response(404)
+            self.end_headers()
+
     def form(self):
         n = int(self.headers.get("Content-Length") or 0)
         q = parse_qs(self.rfile.read(n).decode("utf-8"))
+        self.multi = {k: [x.strip() for x in v] for k, v in q.items()}  # cases à cocher multiples
         return {k: v[0].strip() for k, v in q.items()}
 
     def do_GET(self):
@@ -786,16 +1212,25 @@ class Handler(BaseHTTPRequestHandler):
                 active = con.execute("SELECT COUNT(*) FROM trackers WHERE COALESCE(live,1)=1").fetchone()[0]
                 items = con.execute("SELECT COUNT(*) FROM items").fetchone()[0]
                 sold = con.execute("SELECT COUNT(*) FROM items WHERE status='sold'").fetchone()[0]
+                bots_status = {k: {x: v[x] for x in ("state", "connected", "text")} for k, v in B.statuses(con).items()}
             finally:
                 con.close()
             live_state = L.STATE
+            code, text = L.health()
+            cfg = T.load_config()
             data = json.dumps({
-                "ok": bool(live_state["on"] and live_state["last_status"] in (None, 200)),
+                "ok": code in ("ok", "inactif", "demarrage"),
+                "status": code, "status_text": text,
+                "notifications": {"enabled": bool(cfg.get("notifications", True)), "mode": cfg.get("notif_mac"),
+                                  "mac": "terminal-notifier" if L._notifier_path() else cfg.get("mac_secours")},
                 "uptime_s": round(time.time() - STARTED_AT),
                 "server": {"running": True, "analysis_running": STATE["running"]},
                 "trackers": {"total": trackers, "direct": active},
+                "bots": bots_status,
                 "items": {"total": items, "sold": sold},
-                "live": {k: live_state.get(k) for k in ("on", "filters", "requests", "new_items", "errors", "last_status", "last_error", "last_new", "cycle_s")},
+                "live": {k: live_state.get(k) for k in ("on", "filters", "primed", "requests", "new_items", "notified", "dupes",
+                                                         "errors", "fail_streak", "reconnects", "backoff_until", "last_ok",
+                                                         "last_status", "last_error", "last_new", "cycle_s", "delay")},
             }, ensure_ascii=False, default=str).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -805,22 +1240,40 @@ class Handler(BaseHTTPRequestHandler):
             return
         if u.path == "/api/state":
             running, text = status_text()
-            data = json.dumps({"running": running, "text": text, "logs": list(LOGS)[-60:]}).encode()
+            data = json.dumps({"running": running, "text": text, "logs": list(LOGS)[-60:],
+                               "health": list(L.health())}, ensure_ascii=False).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(data)
             return
+        if u.path.startswith("/api/bots/"):
+            if not self.bot_route("GET"):
+                self.send_json({"error": "introuvable"}, 404)
+            return
         cfg = T.load_config()
         con = T.db()
         try:
+            if u.path in ("/filters/export.json", "/filters/export.txt"):
+                names = [q["name"]] if q.get("name") else None
+                if u.path.endswith(".json"):
+                    data = json.dumps(F.export_all(con, names), ensure_ascii=False, indent=2).encode("utf-8")
+                    fname = ("filtre_" + "".join(c if c.isalnum() else "_" for c in q["name"])) if names else "filtres"
+                    return self.send_download(data, "application/json; charset=utf-8", f"{fname}.json")
+                rows = F.export_all(con, names)["filters"]
+                data = ("".join(f"# {r['name']}{' · ' + r['folder'] if r['folder'] else ''}\n{r['url']}\n" for r in rows)).encode("utf-8")
+                return self.send_download(data, "text/plain; charset=utf-8", "filtres_vinted.txt")
             if u.path == "/api/feed":
                 try:
                     after = int(q.get("after", "0"))
                 except ValueError:
                     after = 0
+                if q.get("bn") == "1":
+                    L.STATE["browser_notif_at"] = time.time()
                 data = json.dumps({"items": feed_rows(con, cfg, after, 60), "status": live_status(),
-                                   "on": L.STATE["on"], "debug": L.STATE}, ensure_ascii=False, default=str).encode()
+                                   "health": L.health()[0], "on": L.STATE["on"],
+                                   "notifications": bool(cfg.get("notifications", True)),
+                                   "debug": L.STATE}, ensure_ascii=False, default=str).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
@@ -828,14 +1281,29 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(data)
                 return
+            if u.path == "/export":
+                name = q.get("name", "")
+                data = export_csv(con, name)
+                fname = "".join(c if c.isalnum() else "_" for c in name) or "tracker"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/csv; charset=utf-8")
+                self.send_header("Content-Disposition", f'attachment; filename="ventes_{fname}.csv"')
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if u.path == "/feed":
                 html_ = page_feed(con, cfg)
             elif u.path == "/":
                 html_ = page_home(con, cfg)
-            elif u.path == "/new":
-                html_ = page_new(con)
+            elif u.path in ("/new", "/filters/new"):
+                html_ = layout(con, "__new", "Nouveau filtre", UF.page_form(con, cfg))
+            elif u.path == "/filters/edit":
+                if not F.get(con, q.get("name", "")):
+                    return self.redirect("/filters", "Filtre introuvable.", "err")
+                html_ = layout(con, "__filters", "Modifier un filtre", UF.page_form(con, cfg, editing=q["name"]))
             elif u.path == "/filters":
-                html_ = page_filters(con)
+                html_ = layout(con, "__filters", "Filtres d'achat", UF.page_list(con, cfg))
             elif u.path == "/t":
                 html_ = page_tracker(con, cfg, q.get("name", ""))
                 if html_ is None:
@@ -849,39 +1317,56 @@ class Handler(BaseHTTPRequestHandler):
             con.close()
 
     def do_POST(self):
+        if self.path.startswith("/api/bots/"):  # pont des extensions : protégé par jeton, pas par l'origine
+            if not self.bot_route("POST"):
+                self.send_json({"error": "introuvable"}, 404)
+            return
         origin = self.headers.get("Origin") or ""
         if origin and not origin.startswith(("http://localhost", "http://127.0.0.1")):
             return self.send_html("Refusé", 403)
         f = self.form()
+        if self.path.startswith("/filters/") or self.path.startswith("/api/filters/"):
+            return self.filters_post(f)
         if self.path == "/notifications":
-            cfg = T.load_config()
-            cfg["notif_mac"] = "toutes" if f.get("enabled") == "1" else "aucune"
-            with open(T.CONFIG_PATH, "w", encoding="utf-8") as out:
-                json.dump(cfg, out, indent=2, ensure_ascii=False)
-            self.send_response(204)
+            # Interrupteur général : ne touche pas au mode (toutes / affaires) choisi dans config.json
+            on = f.get("enabled") == "1"
+            T.save_config({"notifications": on})
+            log("Notifications " + ("réactivées" if on else "coupées"))
+            data = json.dumps({"notifications": on}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
             self.end_headers()
+            self.wfile.write(data)
+            return
+        if self.path == "/api/preview":
+            con = T.db()
+            try:
+                url, errors, labels = validate_filter(con, f, self.multi)
+            finally:
+                con.close()
+            if not f.get("name"):  # l'aperçu ne réclame pas le nom tant qu'on remplit les critères
+                errors = [e for e in errors if e != "Donne un nom au filtre."]
+            data = json.dumps({"url": url, "errors": errors, "criteria": labels}, ensure_ascii=False).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(data)
             return
         if self.path == "/add":
-            name, url = f.get("name", ""), f.get("url", "")
-            # URL complète prioritaire si elle est renseignée ; sinon le
-            # constructeur de filtres produit une recherche Vinted valide.
-            if not url:
-                url = build_filter_url(f)
-            if not name:
-                return self.redirect("/new", "Donne un nom au tracker.", "err")
+            con = T.db()
             try:
-                T.url_to_params(url)
-            except ValueError as e:
-                return self.redirect("/new", str(e), "err")
-            try:
-                con = T.db()
-                con.execute("INSERT OR REPLACE INTO trackers (name, url, created_at) VALUES (?,?,?)",
+                url, errors, _ = validate_filter(con, f, self.multi)
+                if errors:
+                    return self.send_html(page_new(con, f, self.multi, errors), 400)
+                name = f["name"].strip()
+                con.execute("INSERT INTO trackers (name, url, created_at, live) VALUES (?,?,?,1)",
                             (name, url, T.iso(T.now())))
                 con.commit()
-                con.close()
-            except Exception as e:
+            except sqlite3.Error as e:
                 log(f"Création impossible : {e}")
                 return self.redirect("/new", "Base occupée, réessaie dans quelques secondes.", "err")
+            finally:
+                con.close()
             log(f"Tracker « {name} » créé")
             WAKE.set()
             return self.redirect(f"/t?name={quote(name)}", "Tracker créé : suivi des ventes lancé et ajouté au flux direct.")
@@ -907,7 +1392,10 @@ class Handler(BaseHTTPRequestHandler):
                 con.close()
             except Exception:
                 return self.redirect(f"/t?name={quote(name)}", "Base occupée, réessaie.", "err")
-            return self.redirect(f"/t?name={quote(name)}")
+            # Reste sur la page d'où vient le clic (liste des filtres ou fiche du tracker)
+            ref = urlparse(self.headers.get("Referer") or "")
+            back = "/filters" if ref.path == "/filters" else f"/t?name={quote(name)}"
+            return self.redirect(back)
         if self.path == "/run":
             if not STATE["running"]:
                 WAKE.set()

@@ -11,3 +11,4 @@ __pycache__/
 
 # Configuration locale : utiliser config.example.json comme modèle.
 config.json
+config.json.tmp

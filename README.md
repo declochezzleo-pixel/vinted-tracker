@@ -27,7 +27,7 @@ python3 tracker.py test "https://www.vinted.fr/catalog?search_text=carhartt&pric
 ```
 Tu dois voir `Recherche → HTTP 200`, quelques annonces, puis une ligne `Vérification de statut → active`.
 
-**2. Ajoute tes trackers.** Règle ton filtre sur Vinted (catégorie, marque, prix, état…), copie l'URL de la page de résultats, puis :
+**2. Ajoute tes trackers** (ou depuis le site : « + Nouveau tracker », avec aperçu et validation). Règle ton filtre sur Vinted (catégorie, marque, prix, état…), copie l'URL de la page de résultats, puis :
 ```bash
 python3 tracker.py add "Carhartt homme > 20€" "https://www.vinted.fr/catalog?..."
 python3 tracker.py list
@@ -39,7 +39,7 @@ python3 tracker.py remove "Carhartt homme > 20€" --purge    # efface tout
 ```bash
 python3 tracker.py run
 ```
-Toutes les 30 min, l'outil collecte les nouvelles annonces de chaque filtre, vérifie celles qui se sont vendues et met à jour `rapport.html`. Ouvre ce fichier dans ton navigateur. Arrête la boucle avec Ctrl+C. Les données restent dans `tracker.db`, et tu reprends où tu en étais.
+À chaque cycle (5 min par défaut), l'outil collecte les nouvelles annonces de chaque filtre, vérifie celles qui se sont vendues et met à jour `rapport.html`. Ouvre ce fichier dans ton navigateur. Arrête la boucle avec Ctrl+C. Les données restent dans `tracker.db`, et tu reprends où tu en étais.
 
 Pour la laisser tourner en fond sur Mac sans que l'ordi se mette en veille :
 ```bash
@@ -59,7 +59,62 @@ Commandes à l'unité : `collect`, `check`, `report`, `run --once`.
 
 Prévois **5 à 7 jours** avant que les chiffres soient fiables. En dessous de 10 ventes, le rapport l'indique.
 
+## Fiche d'un tracker
+
+- **Marques, prix et tailles qui se vendent** : taux de vente, prix médian et délai pour chaque marque, tranche de prix et taille. La meilleure tranche de prix (5 ventes minimum) est en vert.
+- **Exporter en CSV** : toutes les ventes du tracker, lisibles dans Excel ou Numbers.
+
+## Filtres d'achat et bots
+
+Page **Filtres d'achat** (`/filters`) : ce que tes bots surveillent et les annonces tombées sur 7 jours.
+
+- **Organisation** : dossiers repliables (repli mémorisé), onglets Tous / Actifs / Inactifs, recherche (nom, dossier, mot-clé), tri par annonces tombées, nom ou dernière modification.
+- **Chaque filtre** : interrupteur Actif (collecte, direct et bots), badge « Nouveau » (48 h), critères en pastilles, prix max, revente (médiane des ventes détectées), icônes ⚡ direct local / V V-Tools / K Kops, compteur 7 jours avec provenance (L = collecte locale, V/K = bots), menu ⋯ (modifier, ouvrir ou copier l'URL Vinted, exporter, appliquer la recommandation, renvoyer aux bots, dupliquer, supprimer).
+- **Création / modification** : import d'une URL Vinted (tous ses critères sont conservés, même ceux que le formulaire n'affiche pas), nom, dossier, actif, direct, V-Tools, Kops, mots-clés, catégories, marques et tailles (suggestions apprises des annonces : « Carhartt #362 » = filtre strict par identifiant), états, couleurs, pays (= site Vinted interrogé), prix min/max, aperçu des ventes de la niche.
+- **Recommandation de prix** : « Tu peux monter à X € » = prix d'achat maximal qui garde ta marge (`alerte_marge_min_eur` et `alerte_marge_min_pct`) après frais de protection acheteur estimés (`frais_protection_pct` + `frais_protection_fixe`), à partir de la revente médiane (5 ventes minimum). Le bouton met le filtre à jour ; l'envoi aux bots se fait seulement si leur connecteur est réellement connecté, sinon l'état l'indique.
+- **Export / import** : JSON (tous ou un filtre) et liste d'URL Vinted. L'import accepte un export JSON ou des URL (une par ligne), renomme ou ignore les noms déjà pris, et peut être annulé (« Annuler cet import »).
+- **Annonces tombées sur 7 jours** = nouveautés de la collecte locale (le premier relevé d'un filtre, qui enregistre les annonces déjà en ligne, est exclu) + annonces remontées par les bots. Une annonce vue par plusieurs sources compte une fois.
+
+### Connexion de V-Tools et Kops
+
+Aucun des deux ne publie d'API de synchronisation de filtres. L'outil **ne simule aucune connexion** : il expose un pont local que l'extension du bot (ou un petit script compagnon) doit appeler avec le jeton affiché dans « Connexions » (`bot_token` dans `config.json`). Sans appel, le statut reste « Non connecté » et rien n'est envoyé.
+
+```
+En-tête : X-VT-Token: <jeton>
+POST /api/bots/<vtools|kops>/hello   {"version": "1.0"}               signe de vie (connecté 90 s)
+GET  /api/bots/<vtools|kops>/filters                                  filtres actifs pour ce bot + révision
+POST /api/bots/<vtools|kops>/ack     {"name": "…", "rev": 3, "ok": true, "error": null}
+POST /api/bots/<vtools|kops>/hits    {"hits": [{"filter": "…", "id": 123, "url": "…", "price": 25, "seen_at": "…"}]}
+```
+
+Chaque modification d'un filtre (critères, activation) augmente sa révision ; le bot est « à jour » quand il a confirmé la dernière. Une erreur renvoyée par `ack` s'affiche sur le filtre et dans l'en-tête. Ajouter un bot = une entrée dans `bots.ADAPTERS`.
+
+## Flux direct
+
+- **Nouveauté** = annonce plus récente que la plus récente déjà vue pour ce filtre. Au lancement (et à l'ajout d'un filtre), une première lecture fixe ce repère sans rien signaler : les annonces déjà en ligne ne déclenchent jamais d'alerte.
+- **Rattrapage** : si toute une page de 96 annonces est nouvelle, les pages suivantes sont lues (2 au plus par défaut).
+- **Doublons** : une annonce trouvée par plusieurs filtres n'apparaît et ne notifie qu'une fois (elle compte quand même dans les statistiques de chaque filtre).
+- **Erreurs** : sur 429, 5xx ou coupure réseau, le flux attend 2 s, 4 s, 8 s… jusqu'à 2 min, puis ouvre une nouvelle session après 3 échecs d'affilée.
+- **Santé** : pastille à côté de « Flux direct » (vert = OK, orange = dégradé, rouge = pause) et détail sur `http://localhost:8765/api/health`.
+
+## Notifications
+
+- **Une notification par annonce**, jamais deux fois la même. **Un clic ouvre l'annonce exacte sur Vinted.**
+- **Page « Flux direct » ouverte** (avec la permission du navigateur) : c'est le navigateur qui notifie. Les notifications macOS sont alors suspendues pour éviter les doublons.
+- **Page fermée** : notifications macOS. Pour qu'un clic ouvre l'annonce, installe une fois `brew install terminal-notifier`. Sans lui, macOS ne sait pas ouvrir un lien depuis une notification : l'annonce s'ouvre alors directement dans le navigateur (`mac_secours`: `ouvrir`), ou rien ne se passe (`aucun`).
+- **Bouton « Notifications : activées / coupées »** : coupe ou réactive tout (navigateur et macOS) sans changer le mode `toutes` / `affaires`. Les annonces continuent d'arriver dans le flux.
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests -p "test_*.py"   # flux direct, filtres, site local (aucune requête Vinted)
+python3 tests/browser_notifications.py                 # scénarios navigateur (nécessitent Playwright + Chromium)
+python3 tests/browser_filters.py
+```
+
 ## Réglages (`config.json`)
+
+`config.json` est créé au premier lancement et n'est jamais écrasé : après une mise à jour, recopie les nouvelles clés depuis `config.example.json` (ou supprime `config.json` pour repartir des valeurs par défaut).
 
 <!-- Les réglages « direct » concernent seulement la boucle de nouveautés ;
      les pauses sont adaptatives pour éviter les réponses HTTP 429. -->
@@ -67,12 +122,23 @@ Prévois **5 à 7 jours** avant que les chiffres soient fiables. En dessous de 1
 | Clé | Défaut | Rôle |
 |---|---|---|
 | `pages_max` | 10 | Pages de 96 annonces relues par tracker à chaque analyse (l'outil s'arrête avant s'il n'y en a pas autant) |
-| `intervalle_cycle_minutes` | 10 | Fréquence des analyses |
+| `intervalle_cycle_minutes` | 5 | Fréquence des analyses |
 | `intervalle_verif_heures` | 12 | Contrôle de fond des annonces trop anciennes pour être dans les pages relues |
 | `max_verifs_par_cycle` | 300 | Plafond de pages d'annonces ouvertes par analyse |
 | `duree_suivi_jours` | 30 | Après ce délai, une annonce est classée invendue |
 | `pause_min_s` / `pause_max_s` | 0,8 / 30 | Bornes du rythme automatique : l'outil accélère quand Vinted répond bien, ralentit dès qu'il freine |
-| `min_annonces_marque` | 5 | Seuil d'affichage d'une marque |
+| `min_annonces_marque` | 5 | Seuil d'affichage d'une marque (et d'une taille) |
+| `direct_pause_s` | 0,5 | Flux direct : pause minimale entre deux requêtes, rallongée automatiquement si Vinted renvoie 429 |
+| `direct_intervalle_filtre_s` | 0 | Flux direct : écart minimal entre deux lectures d'un même filtre (0 = au plus vite) |
+| `direct_pages_rattrapage` | 2 | Flux direct : pages lues en plus quand toute une page est nouvelle (grosse vague) |
+| `direct_backoff_max_s` | 120 | Flux direct : attente maximale après des erreurs répétées (429, 5xx, réseau) |
+| `notifications` | true | Interrupteur général des notifications (bouton du flux direct) |
+| `notif_mac` | toutes | `toutes`, `affaires` (bonnes affaires seulement) ou `aucune` |
+| `notif_max_par_passage` | 5 | Notifications au plus par lecture d'un filtre (les autres restent dans le flux) |
+| `mac_secours` | ouvrir | Sans terminal-notifier : `ouvrir` l'annonce dans le navigateur, ou `aucun` |
+| `reco_ventes_min` | 5 | Ventes détectées minimum avant de recommander un prix max |
+| `reco_ecart_min_eur` | 3 | Écart minimal (ou 5 %) pour proposer de changer le prix max |
+| `frais_protection_pct` / `frais_protection_fixe` | 5 / 0,70 | Frais de protection acheteur estimés, utilisés par la recommandation |
 
 **Comment l'outil limite ses requêtes** : à chaque analyse, il relit tes recherches (96 annonces par requête). Une annonce encore présente est en vente. Il n'ouvre la page d'une annonce que si elle a disparu des résultats, pour savoir si elle a été vendue ou supprimée.
 
