@@ -53,13 +53,15 @@ def worker():
             live_count = con.execute(
                 "SELECT COUNT(*) FROM trackers WHERE COALESCE(live,1)=1"
             ).fetchone()[0]
-            if live_count:
-                # Le flux direct est prioritaire : l'analyse lourde ouvrait
-                # des dizaines de pages et provoquait des 429, ce qui créait
-                # artificiellement des trous de plusieurs minutes.
-                log("Analyse classique reportée : flux direct prioritaire")
-            elif con.execute("SELECT COUNT(*) FROM trackers").fetchone()[0]:
-                log("Analyse démarrée")
+            if con.execute("SELECT COUNT(*) FROM trackers").fetchone()[0]:
+                # Le flux direct reste indépendant, mais l'analyse classique
+                # doit continuer : c'est elle qui vérifie les disparitions et
+                # détecte les ventes. Elle est lancée une fois par cycle afin
+                # de limiter la pression sur Vinted.
+                if live_count:
+                    log("Analyse ventes démarrée en parallèle du flux direct")
+                else:
+                    log("Analyse démarrée")
                 T.collect(con, cfg)
                 T.check(con, cfg)
                 log("Analyse terminée")
@@ -586,6 +588,7 @@ def page_feed(con, cfg):
 <script>(()=>{{
 let D={data};let last=D.length?Math.max(...D.map(x=>x.rid)):0;
 const F=document.getElementById('feed'),E=document.getElementById('fempty'),OD=document.getElementById('onlydeal');
+const Q=[];let draining=false;
 const e=s=>(s??'').toString().replace(/[&<>"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[c]);
 const eur=x=>x==null?'—':(Math.round(x*100)/100).toFixed(2).replace('.',',')+' €';
 const ago=t=>{{const s=Math.max(0,Date.now()/1000-t);if(s<60)return'il y a '+Math.round(s)+' s';if(s<3600)return'il y a '+Math.round(s/60)+' min';
@@ -609,14 +612,19 @@ function beep(deal){{if(!document.getElementById('snd').checked||!AC)return;try{
 o.frequency.value=deal?1046:660;g.gain.setValueAtTime(.12,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+.35);
 o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+.35);}}catch(_){{}}}}
 document.getElementById('notif').onclick=()=>{{if('Notification' in window)Notification.requestPermission();if(AC)AC.resume();}};
-async function tick(){{try{{const r=await(await fetch('/api/feed?after='+last)).json();
+function browserNotify(c){{
+ if(!('Notification' in window)||Notification.permission!=='granted'||!document.hidden)return;
+ const n=new Notification((c.deal?'Bonne affaire · ':'Nouvelle annonce · ')+c.brand+' · '+eur(c.price),{{body:c.title+(c.est?' — revente ~'+eur(c.est):''),icon:c.photo||undefined}});
+ n.onclick=()=>window.open(c.url,'_blank');
+}}
+function drain(){{if(draining||!Q.length)return;draining=true;const c=Q.shift();
+ const show=!OD.checked||c.deal;if(show){{D=[c].concat(D).slice(0,500);draw();beep(c.deal);browserNotify(c);}}
+ setTimeout(()=>{{draining=false;drain();}},350);
+}}
+async function tick(){{try{{const r=await(await fetch('/api/feed?after='+last+'&_='+Date.now(),{{cache:'no-store'}})).json();
  document.getElementById('lstat').textContent=r.status;
  document.getElementById('ldot').className='dot'+(r.on?' on':'');
- if(r.items.length){{last=Math.max(last,...r.items.map(x=>x.rid));D=r.items.concat(D).slice(0,500);draw();
-  const show=OD.checked?r.items.filter(c=>c.deal):r.items;if(show.length)beep(show.some(c=>c.deal));
-  if('Notification' in window&&Notification.permission==='granted'&&document.hidden){{show.slice(0,3).forEach(c=>{{
-   const n=new Notification((c.deal?'Bonne affaire · ':'')+c.brand+' · '+eur(c.price),{{body:c.title+(c.est?' — revente ~'+eur(c.est):''),icon:c.photo||undefined}});
-   n.onclick=()=>window.open(c.url,'_blank');}});}}}}
+ if(r.items.length){{last=Math.max(last,...r.items.map(x=>x.rid));Q.push(...r.items.sort((a,b)=>a.rid-b.rid));drain();}}
 }}catch(_){{}}}}
 setInterval(tick,1000);tick();
 setInterval(()=>document.querySelectorAll('[data-t]').forEach(x=>x.textContent=ago(+x.dataset.t)),1000);
@@ -692,6 +700,8 @@ class Handler(BaseHTTPRequestHandler):
                                    "on": L.STATE["on"], "debug": L.STATE}, ensure_ascii=False, default=str).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                self.send_header("Pragma", "no-cache")
                 self.end_headers()
                 self.wfile.write(data)
                 return
