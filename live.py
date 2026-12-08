@@ -85,13 +85,12 @@ def appraise(con, cfg, tracker, brand, price, total):
 
 
 def mac_notify(title, text, url=None):
-    # Secours macOS : le clic direct est géré par la notification navigateur,
-    # mais ce canal garantit une alerte même si Chrome n'a pas la permission.
-    clean = lambda x: str(x).replace("\\", " ").replace('"', "'")[:220]
+    # Le centre de notifications AppleScript ne sait pas ouvrir l'URL de
+    # l'article : son bouton « Afficher » relance Éditeur de script. En
+    # secours, on ouvre directement l'annonce dès sa détection.
     try:
-        subprocess.Popen(["osascript", "-e",
-                          f'display notification "{clean(text)}" with title "{clean(title)}" sound name "Glass"'],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if url:
+            subprocess.Popen(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception:
         pass
 
