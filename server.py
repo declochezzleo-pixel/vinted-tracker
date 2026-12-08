@@ -251,6 +251,7 @@ padding:9px 14px;border-radius:10px;cursor:pointer;text-decoration:none;display:
 .btn.pri:hover{background:var(--acc2)}
 .btn.dan{color:var(--red)}
 .btn.full{width:100%;justify-content:center}
+.btn.err{border-color:var(--red);color:#ffb3aa}.btn[aria-busy]{opacity:.6;cursor:progress}
 .card,.kpi,.tc,.lbar,.filter-table{background:var(--card);border:1px solid var(--line);border-radius:16px}
 .card{padding:22px 24px;margin-bottom:20px}
 .card h2{font-size:15px;margin:0 0 2px;color:#fff}
@@ -734,7 +735,7 @@ def page_feed(con, cfg):
     <div class="empty" id="fempty" style="display:none">Rien pour l'instant. Les nouvelles annonces de tes filtres apparaîtront ici en direct.</div>
 <script>(()=>{{
 let D={data};let last=D.length?Math.max(...D.map(x=>x.rid)):0;
-let notificationsOn={notif_on};const MODE={mode};
+let notificationsOn={notif_on};let MODE={mode};
 const $=id=>document.getElementById(id);
 const F=$('feed'),E=$('fempty'),OD=$('onlydeal'),NT=$('notifToggle'),PB=$('perm'),NH=$('nhint');
 const Q=[];let draining=false;
@@ -750,9 +751,14 @@ function paint(){{
   :'Notifications macOS (cette page ne peut pas notifier : '+(hasN?(Notification.permission==='denied'?'permission refusée':'permission non accordée'):'navigateur incompatible')+').';
 }}
 paint();
-NT.onclick=async()=>{{const want=!notificationsOn;
+// Bouton : l'état affiché est toujours celui confirmé par le serveur (pas d'état optimiste).
+NT.onclick=async()=>{{if(NT.disabled)return;const want=!notificationsOn;NT.disabled=true;NT.setAttribute('aria-busy','true');
+ let ok=false;
  try{{const r=await fetch('/notifications',{{method:'POST',headers:{{'Content-Type':'application/x-www-form-urlencoded'}},body:'enabled='+(want?'1':'0')}});
-  if(r.ok){{notificationsOn=(await r.json()).notifications;}}}}catch(_){{}}paint();}};
+  if(r.ok){{notificationsOn=(await r.json()).notifications;ok=true;}}}}catch(_){{}}
+ NT.disabled=false;NT.removeAttribute('aria-busy');paint();
+ if(!ok){{NT.classList.add('err');NT.textContent='Échec : notifications toujours '+(notificationsOn?'activées':'coupées');
+  setTimeout(()=>{{NT.classList.remove('err');paint();}},3000);}}}};
 PB.onclick=async()=>{{if(hasN)await Notification.requestPermission();if(AC)AC.resume();paint();}};
 const e=s=>(s??'').toString().replace(/[&<>"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[c]);
 const eur=x=>x==null?'—':(Math.round(x*100)/100).toFixed(2).replace('.',',')+' €';
@@ -777,14 +783,20 @@ function beep(deal){{if(!$('snd').checked||!AC)return;try{{const o=AC.createOsci
 o.frequency.value=deal?1046:660;g.gain.setValueAtTime(.12,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+.35);
 o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+.35);}}catch(_){{}}}}
 // Une notification par annonce (tag = identifiant Vinted : jamais deux fois la même), clic = URL exacte.
-const notified=new Set();
+// Plusieurs onglets ouverts : le registre partagé (localStorage) évite qu'un 2e onglet notifie la même annonce.
+const notified=new Set();const SHARED='vt-notified';
+function sharedSeen(id){{try{{const a=JSON.parse(localStorage.getItem(SHARED)||'[]');if(a.includes(id))return true;
+ a.push(id);localStorage.setItem(SHARED,JSON.stringify(a.slice(-500)));}}catch(_){{}}return false;}}
+const exactUrl=u=>{{try{{const x=new URL(u);return x.protocol==='https:'&&/^(www\\.)?vinted\\.[a-z.]{{2,6}}$/.test(x.hostname)&&/^\\/items\\/\\d+/.test(x.pathname)?x.href:null;}}catch(_){{return null;}}}};
 function browserNotify(c){{
  if(!browserReady()||notified.has(c.id))return;
  if(!(MODE==='toutes'||(MODE==='affaires'&&c.deal)))return;
  notified.add(c.id);
+ if(sharedSeen(c.id))return;
+ const url=exactUrl(c.url);if(!url)return;
  const n=new Notification((c.deal?'Bonne affaire · ':'')+c.brand+' · '+eur(c.price),
   {{body:c.title+' · '+c.tracker+(c.est?' — revente ~'+eur(c.est):''),icon:c.photo||undefined,tag:'vinted-'+c.id}});
- n.onclick=ev=>{{ev.preventDefault();const w=window.open(c.url,'_blank');if(w)w.opener=null;else location.href=c.url;n.close();}};
+ n.onclick=ev=>{{ev.preventDefault();const w=window.open(url,'_blank');if(w)w.opener=null;else location.href=url;n.close();}};
 }}
 window.__vt={{browserNotify,notified}};
 function drain(){{if(draining||!Q.length)return;draining=true;const c=Q.shift();
@@ -796,7 +808,8 @@ async function tick(){{try{{
  const r=await(await fetch('/api/feed?after='+last+'&bn='+(browserReady()?1:0)+'&_='+Date.now(),{{cache:'no-store'}})).json();
  $('lstat').textContent=r.status;
  $('hpill').className='hpill '+r.health;$('hpill').textContent={{ok:'OK',degrade:'Dégradé',pause:'Pause',demarrage:'Démarrage',inactif:'Inactif'}}[r.health]||r.health;
- if(typeof r.notifications==='boolean'&&r.notifications!==notificationsOn){{notificationsOn=r.notifications;paint();}}
+ if(typeof r.notifications==='boolean'&&r.notifications!==notificationsOn&&!NT.disabled){{notificationsOn=r.notifications;paint();}}
+ if(r.mode)MODE=r.mode;
  if(r.items.length){{last=Math.max(last,...r.items.map(x=>x.rid));r.items.sort((a,b)=>a.rid-b.rid).forEach(c=>{{if(!seenIds.has(c.id)){{seenIds.add(c.id);Q.push(c);}}}});drain();}}
 }}catch(_){{$('hpill').className='hpill pause';$('hpill').textContent='Hors ligne';$('lstat').textContent='Serveur local injoignable';}}}}
 setInterval(tick,1000);tick();
@@ -1230,7 +1243,8 @@ class Handler(BaseHTTPRequestHandler):
                 "items": {"total": items, "sold": sold},
                 "live": {k: live_state.get(k) for k in ("on", "filters", "primed", "requests", "new_items", "notified", "dupes",
                                                          "errors", "fail_streak", "reconnects", "backoff_until", "last_ok",
-                                                         "last_status", "last_error", "last_new", "cycle_s", "delay")},
+                                                         "last_status", "last_error", "last_new", "cycle_s", "delay",
+                                                         "outage_since", "last_recovery")},
             }, ensure_ascii=False, default=str).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -1273,6 +1287,7 @@ class Handler(BaseHTTPRequestHandler):
                 data = json.dumps({"items": feed_rows(con, cfg, after, 60), "status": live_status(),
                                    "health": L.health()[0], "on": L.STATE["on"],
                                    "notifications": bool(cfg.get("notifications", True)),
+                                   "mode": cfg.get("notif_mac", "toutes"),
                                    "debug": L.STATE}, ensure_ascii=False, default=str).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
