@@ -170,6 +170,11 @@ class ServerCase(unittest.TestCase):
         self.post("/notifications", {"enabled": "1"})
         self.assertTrue(T.load_config()["notifications"])
         self.assertEqual(T.load_config()["notif_mac"], "affaires")
+        # Réactiver après un mode explicitement silencieux doit restaurer un
+        # canal, sinon le bouton resterait visuellement actif sans notifier.
+        T.save_config({"notif_mac": "aucune"})
+        self.post("/notifications", {"enabled": "1"})
+        self.assertEqual(T.load_config()["notif_mac"], "toutes")
 
     def test_feed_page_notification_contract(self):
         html = self.get("/feed")[1]

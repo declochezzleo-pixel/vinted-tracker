@@ -1440,7 +1440,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/notifications":
             # Interrupteur général : ne touche pas au mode (toutes / affaires) choisi dans config.json
             on = f.get("enabled") == "1"
-            T.save_config({"notifications": on})
+            # Si l'utilisateur réactive le bouton après avoir été en mode
+            # « aucune », restaurer un canal utile : sinon l'interface disait
+            # « activées » mais le filtre should_notify() continuait de tout
+            # bloquer, y compris les notifications du navigateur.
+            cfg_now = T.load_config()
+            updates = {"notifications": on}
+            if on and cfg_now.get("notif_mac") == "aucune":
+                updates["notif_mac"] = "toutes"
+            T.save_config(updates)
             log("Notifications " + ("réactivées" if on else "coupées"))
             data = json.dumps({"notifications": on}).encode()
             self.send_response(200)
