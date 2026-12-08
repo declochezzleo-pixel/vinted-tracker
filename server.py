@@ -286,6 +286,56 @@ padding:3px 9px;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space
 .buy{display:block;text-align:center;background:var(--g);color:#0d2a07;font-weight:700;text-decoration:none;padding:10px;font-size:13.5px}
 .buy:hover{background:#4fd136}
 @media(max-width:900px){.app{grid-template-columns:1fr}aside{position:static;height:auto}.grid{grid-template-columns:1fr}}
+
+/* Product UI polish: neutral surfaces, clear hierarchy, restrained accent. */
+:root{--bg:#f7f8fa;--card:#fff;--line:#e4e7eb;--ink:#17201b;--mute:#68736d;--soft:#f1f4f2;
+--g:#2fae4a;--g2:#22843a;--gs:#e8f6ec;--blue:#3567b8;--bs:#edf3ff;--red:#c53b38}
+body{letter-spacing:-.005em}
+.app{grid-template-columns:264px 1fr}
+aside{padding:22px 16px;background:#fbfcfb;box-shadow:8px 0 24px rgba(24,35,28,.025)}
+.logo{padding:3px 9px 22px;font-size:16px;letter-spacing:-.02em}
+.mark{width:32px;height:32px;border-radius:10px;background:#193b29;color:#fff;box-shadow:none}
+.nav{padding:10px 11px;border:1px solid transparent;color:#344039}
+.nav:hover{background:#f0f4f1;border-color:#e4ebe5}
+.nav.on{background:#e5f4e9;color:#1d6f34;border-color:#cfe8d5}
+.nav.on .n{background:#c9e8d0;color:#1d6f34}
+.newbtn{margin:12px 2px 0;padding:9px;border-color:#cbd6ce;background:#fff}
+main{max-width:1540px;width:100%;padding:34px 42px 72px}
+.top{margin-bottom:26px}
+h1{font-size:27px;font-weight:720;letter-spacing:-.035em}
+.sub{font-size:14px;color:#718078}
+.btn{border-radius:10px;padding:9px 14px;box-shadow:0 1px 1px rgba(20,30,22,.03)}
+.btn.pri{background:#193b29;border-color:#193b29;color:#fff}
+.btn.pri:hover{background:#245239;border-color:#245239}
+.card,.kpi,.tc,.it{box-shadow:0 1px 2px rgba(22,35,27,.025)}
+.card{border-radius:16px;padding:22px 24px;margin-bottom:20px}
+.kpis{gap:14px;margin-bottom:20px}
+.kpi{border-radius:16px;padding:18px 20px}
+.kpi b{font-size:26px}
+.kpi.hl{background:#f0f8f2;border-color:#d6ebda}
+.kpi.hl b{color:#22843a}
+.lbar{background:#fff;border:1px solid var(--line);border-radius:14px;padding:11px 13px;margin-bottom:20px;box-shadow:0 1px 2px rgba(22,35,27,.025)}
+.lstat{font-weight:600;color:#33433a;margin-right:auto}
+.lstat .dot{margin-right:1px}
+.chk{padding:7px 9px;border-radius:8px;color:#56635a}
+.chk:hover{background:var(--soft)}
+.chk input{accent-color:var(--g2)}
+.fgrid{grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:16px}
+.fc{border-radius:16px;border-color:#e1e6e2;box-shadow:0 2px 6px rgba(23,36,28,.035);transition:transform .18s,box-shadow .18s,border-color .18s}
+.fc:hover{transform:translateY(-2px);border-color:#b9d8c0;box-shadow:0 10px 26px rgba(23,36,28,.10)}
+.fc.deal{border-color:#58b56b;box-shadow:0 0 0 3px #e8f6ec,0 10px 26px rgba(47,174,74,.14)}
+.fimg{background:#eef1ef}
+.chip{background:rgba(22,31,26,.76);font-size:11px;padding:4px 9px}
+.chip.d{background:#dff3e3;color:#216b34}
+.fb{padding:13px 14px 14px;gap:7px}
+.ft{font-size:14px;line-height:1.3}
+.fp b{font-size:18px}
+.tags span{background:#f4f6f5;border-color:#e1e6e2;color:#56635a}
+.buy{background:#193b29;color:#fff;padding:11px;font-size:13px;letter-spacing:.005em}
+.buy:hover{background:#245239}
+.empty{background:#fff;border:1px dashed #d4ddd6;border-radius:14px}
+@media(max-width:1100px){main{padding:28px 24px}.fgrid{grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}}
+@media(max-width:640px){main{padding:22px 14px 48px}.top{align-items:stretch;flex-direction:column}.top .btn{align-self:flex-start}.lbar{align-items:stretch}.lstat{width:100%}.fgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.fc{border-radius:13px}.fb{padding:10px}.ft{font-size:12.5px}.fp b{font-size:16px}.fp span{font-size:10.5px}.tags span{font-size:10px;padding:1px 6px}.buy{font-size:12px;padding:9px 5px}}
 """
 
 
@@ -516,6 +566,8 @@ def live_status():
         txt += f" · dernière nouveauté il y a {sec // 60} min {sec % 60:02d} s" if sec >= 60 else f" · dernière nouveauté il y a {sec} s"
     if S["last"] and time.time() - S["last"] > 30:
         txt = "En pause : Vinted freine, reprise automatique…"
+    if S.get("last_error") and S.get("last_status") not in (None, 200):
+        txt += f" · dernière erreur {S['last_error']}"
     return txt.replace(".", ",")
 
 
