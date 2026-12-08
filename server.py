@@ -655,17 +655,26 @@ def build_filter_url(f):
 
 
 def page_new(con):
-    body = """<div class="top"><div><h1>Nouveau tracker</h1>
+    brands = sorted({r[0] for r in con.execute("SELECT DISTINCT brand FROM items WHERE brand IS NOT NULL AND brand!='' ORDER BY brand").fetchall()})
+    sizes = sorted({r[0] for r in con.execute("SELECT DISTINCT size FROM items WHERE size IS NOT NULL AND size!='' ORDER BY size").fetchall()})
+    conditions = sorted({r[0] for r in con.execute("SELECT DISTINCT condition FROM items WHERE condition IS NOT NULL AND condition!='' ORDER BY condition").fetchall()})
+    brand_options = ''.join(f'<option value="{esc(b)}">{esc(b)}</option>' for b in brands)
+    size_options = ''.join(f'<option value="{esc(s)}">{esc(s)}</option>' for s in sizes)
+    condition_options = ''.join(f'<option value="{esc(c)}">{esc(c)}</option>' for c in conditions)
+    categories = ('Vêtements', 'Vestes et manteaux', 'Pulls et sweats', 'Chemises', 'Pantalons',
+                  'Chaussures', 'Sacs', 'Accessoires', 'Enfants', 'Maison')
+    category_options = ''.join(f'<option value="{esc(c)}">{esc(c)}</option>' for c in categories)
+    body = f"""<div class="top"><div><h1>Nouveau tracker</h1>
       <p class="sub">Construis ton filtre et reçois chaque nouvelle annonce dans le flux direct.</p></div></div>
     <div class="card form" style="max-width:820px"><h2>Créer un filtre</h2><p class="h2s">Les champs sont combinés dans une recherche Vinted actualisée automatiquement.</p>
       <form method="post" action="/add">
         <label>Nom du filtre</label><input name="name" placeholder="ex. Barbour homme" required autofocus>
         <div class="filter-form-grid">
           <div><label>Mots-clés</label><input name="keywords" placeholder="ex. wax, veste, vintage"></div>
-          <div><label>Marque</label><input name="brand" placeholder="ex. Barbour, Ralph Lauren"></div>
-          <div><label>Catégorie</label><input name="category" placeholder="ex. veste, pull, cuir"></div>
-          <div><label>Taille</label><select name="size"><option value="">Toutes les tailles</option><option>XS</option><option>S</option><option>M</option><option>L</option><option>XL</option><option>XXL</option></select></div>
-          <div><label>État</label><select name="condition"><option value="">Tous les états</option><option>Neuf avec étiquette</option><option>Neuf sans étiquette</option><option>Très bon état</option><option>Bon état</option><option>Satisfaisant</option></select></div>
+          <div><label>Marque</label><select name="brand"><option value="">Toutes les marques</option>{brand_options}</select></div>
+          <div><label>Catégorie</label><select name="category"><option value="">Toutes les catégories</option>{category_options}</select></div>
+          <div><label>Taille</label><select name="size"><option value="">Toutes les tailles</option>{size_options}</select></div>
+          <div><label>État</label><select name="condition"><option value="">Tous les états</option>{condition_options}</select></div>
           <div><label>Prix maximum (€)</label><input name="price_to" type="number" min="0" step="0.01" placeholder="ex. 80"></div>
           <div><label>Prix minimum (€)</label><input name="price_from" type="number" min="0" step="0.01" placeholder="ex. 10"></div>
           <div><label>Ordre</label><select name="order"><option value="newest_first">Plus récentes d'abord</option><option value="price_low_to_high">Prix croissant</option><option value="price_high_to_low">Prix décroissant</option></select></div>
