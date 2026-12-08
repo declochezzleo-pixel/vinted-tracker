@@ -114,6 +114,47 @@ def days_between(a, b):
     return (T.parse_iso(b) - T.parse_iso(a)).total_seconds() / 86400
 
 
+BANDS = (0, 15, 30, 50, 80, 120, 200)
+
+
+def group_rows(groups):
+    out = []
+    for key, rs in groups.items():
+        sold = [r for r in rs if r["status"] == "sold"]
+        out.append({"key": key, "total": len(rs), "sold": len(sold), "rate": len(sold) / len(rs) if rs else 0,
+                    "median_price": med([r["price"] for r in sold]),
+                    "median_days": med([days_between(r["first_seen"], r["sold_at"]) for r in sold if r["sold_at"]])})
+    return out
+
+
+def price_bands(rows):
+    """Taux de vente par tranche de prix affiché : où se trouve le prix qui part vite."""
+    groups = collections.OrderedDict()
+    for lo, hi in zip(BANDS, BANDS[1:] + (None,)):
+        groups[f"{lo}–{hi} €" if hi else f"{lo} € et +"] = []
+    keys = list(groups)
+    for r in rows:
+        if r["price"] is None:
+            continue
+        i = sum(1 for b in BANDS[1:] if r["price"] >= b)
+        groups[keys[i]].append(r)
+    out = [g for g in group_rows(groups) if g["total"]]
+    # Meilleure tranche : meilleur taux parmi celles qui ont assez de ventes pour être crédibles
+    ok = [g for g in out if g["sold"] >= 5]
+    if ok:
+        max(ok, key=lambda g: g["rate"])["best"] = True
+    return out
+
+
+def size_rows(rows, min_n):
+    groups = {}
+    for r in rows:
+        groups.setdefault(r["size"] or "Sans taille", []).append(r)
+    out = [g for g in group_rows(groups) if g["total"] >= min_n]
+    out.sort(key=lambda g: (g["sold"], g["rate"]), reverse=True)
+    return out[:15]
+
+
 def tracker_data(con, name, cfg):
     rows = con.execute("SELECT * FROM items WHERE tracker=?", (name,)).fetchall()
     sold = [r for r in rows if r["status"] == "sold"]
@@ -143,6 +184,7 @@ def tracker_data(con, name, cfg):
             "in": days_between(r["first_seen"], r["sold_at"]) if r["sold_at"] else None,
         })
     return {
+        "bands": price_bands(rows), "sizes": size_rows(rows, cfg["min_annonces_marque"]),
         "total": len(rows), "sold": len(sold), "active": stats["active"], "gone": stats["gone"],
         "unsold": stats["unsold"], "rate": stats["rate"], "median_price": stats["median_price"],
         "median_listed": stats["median_price_all"], "median_days": med(sell_days),
@@ -153,212 +195,184 @@ def tracker_data(con, name, cfg):
 # ================================================================ styles
 
 CSS = """
-:root{--bg:#f3f4f1;--card:#fff;--line:#e5e7e2;--ink:#151816;--mute:#6d736e;--soft:#f6f7f4;
---g:#43c22b;--g2:#2f9e1c;--gs:#eaf8e3;--blue:#3d5fd8;--bs:#e9eefe;--red:#d64535}
+:root{--bg:#0b0d12;--side:#101218;--card:#171a22;--card2:#1b1e27;--line:#2a2f39;--line2:#343b49;
+--ink:#f4f5f7;--ink2:#dfe2e8;--mute:#929aaa;--mute2:#707787;--acc:#d7ff38;--acc2:#e2ff70;--acci:#111;
+--g:#43c22b;--gok:#aef34d;--blue:#8fb0ff;--bs:#1e2740;--red:#ff6b5e;--warn:#f2c14e}
 *{box-sizing:border-box}html,body{margin:0}
 body{font:14px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);
--webkit-font-smoothing:antialiased}
+-webkit-font-smoothing:antialiased;letter-spacing:-.005em}
 a{color:inherit}
-.app{display:grid;grid-template-columns:248px 1fr;min-height:100vh}
-aside{background:var(--card);border-right:1px solid var(--line);padding:18px 14px;display:flex;flex-direction:column;gap:6px;
-position:sticky;top:0;height:100vh;overflow:auto}
-.logo{display:flex;align-items:center;gap:10px;padding:4px 8px 16px;font-weight:700;font-size:15.5px;text-decoration:none}
-.mark{width:30px;height:30px;border-radius:9px;background:var(--g);display:grid;place-items:center;color:#0d2a07;
-font-weight:800;font-size:13px;letter-spacing:-.5px;box-shadow:inset 0 -2px 0 rgba(0,0,0,.12)}
-.navh{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);padding:14px 10px 6px}
-.nav{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:9px;
-text-decoration:none;color:var(--ink);font-weight:500}
-.nav:hover{background:var(--soft)}
-.nav.on{background:var(--g);color:#0d2a07;font-weight:600}
-.nav .n{font-size:11.5px;background:var(--soft);color:var(--mute);border-radius:20px;padding:1px 8px;font-weight:600}
-.nav.on .n{background:rgba(255,255,255,.45);color:#0d2a07}
+
+/* --- structure --- */
+.app{display:grid;grid-template-columns:238px 1fr;min-height:100vh}
+aside{background:var(--side);border-right:1px solid var(--line);padding:22px 14px;display:flex;flex-direction:column;gap:4px;
+position:sticky;top:0;height:100vh;overflow:auto;color:var(--ink2)}
+main{padding:34px 42px 72px;min-width:0;max-width:1540px;width:100%}
+.logo{display:flex;align-items:center;gap:10px;padding:2px 9px 20px;font-weight:700;font-size:16px;text-decoration:none;color:#fff}
+.mark{width:30px;height:30px;border-radius:9px;background:var(--acc);color:var(--acci);display:grid;place-items:center;
+font-weight:800;font-size:12px;letter-spacing:-.5px}
+.navh{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute2);padding:16px 10px 6px}
+.nav{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border-radius:9px;
+border:1px solid transparent;text-decoration:none;color:#aeb3c0;font-weight:500}
+.nav:hover{background:var(--card2);border-color:var(--line)}
+.nav.on{background:#242832;color:#fff;border-color:#303642;font-weight:600}
+.nav .n{font-size:11.5px;background:var(--card2);color:#9da4b2;border-radius:20px;padding:1px 8px;font-weight:600}
+.nav.on .n{background:var(--acc);color:var(--acci)}
 .nav span.t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.newbtn{margin:8px 2px 0;display:block;text-align:center;border:1px dashed #cfd3cc;border-radius:9px;padding:8px;
-text-decoration:none;color:var(--mute);font-weight:500}
-.newbtn:hover{border-color:var(--g);color:var(--g2)}
+.newbtn{margin:10px 2px 0;display:block;text-align:center;border:1px dashed #3a404d;border-radius:9px;padding:9px;
+text-decoration:none;color:#aeb3c0;background:#151820;font-weight:500}
+.newbtn:hover{border-color:var(--acc);color:var(--acc)}
 .side-foot{margin-top:auto;border-top:1px solid var(--line);padding:14px 8px 2px;font-size:12.5px;color:var(--mute)}
-.dot{width:8px;height:8px;border-radius:50%;background:#b9bdb7;display:inline-block;margin-right:7px}
-.dot.on{background:var(--g);box-shadow:0 0 0 4px var(--gs);animation:p 1.2s infinite}
-@keyframes p{50%{opacity:.35}}
 .side-foot form{margin-top:10px}
-main{padding:28px 34px 60px;min-width:0}
-.top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:22px}
-h1{font-size:24px;margin:0;letter-spacing:-.02em}
-.sub{color:var(--mute);margin:4px 0 0;font-size:13.5px}
-.sub a{color:var(--g2);text-decoration:none;font-weight:500}
-.btn{font:inherit;font-size:13px;font-weight:500;border:1px solid var(--line);background:var(--card);color:var(--ink);
-padding:8px 14px;border-radius:9px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
-.btn:hover{border-color:#cfd3cc}
-.btn.pri{background:var(--g);border-color:var(--g);color:#0d2a07;font-weight:600}
-.btn.pri:hover{background:#4fd136}
+.dot,.livedot{width:8px;height:8px;border-radius:50%;background:#59606e;display:inline-block;margin-right:7px}
+.dot.on,.livedot{background:var(--g);box-shadow:0 0 0 3px #1d3a17;animation:p 1.3s infinite}
+.livedot{margin:0}
+@keyframes p{50%{opacity:.35}}
+
+/* --- éléments communs --- */
+.top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:26px}
+h1{font-size:28px;margin:0;font-weight:720;letter-spacing:-.035em;color:#fff}
+.sub{color:#8e96a5;margin:4px 0 0;font-size:14px}
+.sub a{color:var(--acc);text-decoration:none;font-weight:500}
+.btn{font:inherit;font-size:13px;font-weight:500;border:1px solid #303642;background:var(--card);color:#e8eaf0;
+padding:9px 14px;border-radius:10px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+.btn:hover{border-color:#586171}
+.btn.pri{background:var(--acc);border-color:var(--acc);color:var(--acci);font-weight:600}
+.btn.pri:hover{background:var(--acc2)}
 .btn.dan{color:var(--red)}
 .btn.full{width:100%;justify-content:center}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px 22px;margin-bottom:18px}
-.card h2{font-size:15px;margin:0 0 2px}
+.card,.kpi,.tc,.lbar,.filter-table{background:var(--card);border:1px solid var(--line);border-radius:16px}
+.card{padding:22px 24px;margin-bottom:20px}
+.card h2{font-size:15px;margin:0 0 2px;color:#fff}
 .card .h2s{color:var(--mute);font-size:12.5px;margin:0 0 14px}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:18px}
-.kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
-.kpi b{display:block;font-size:24px;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:6px}
-.kpi span{font-size:12.5px;color:var(--mute)}
-.kpi small{display:block;font-size:11.5px;color:var(--mute);margin-top:2px}
-.kpi.hl b{color:var(--g2)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:20px}.two .card{margin-bottom:20px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px;margin-bottom:20px}
+.kpi{padding:18px 20px}
+.kpi b{display:block;font-size:26px;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:6px;color:#fff}
+.kpi span,.kpi small{font-size:12.5px;color:var(--mute)}
+.kpi small{display:block;font-size:11.5px;margin-top:2px}
+.kpi.hl{background:#1b2a25;border-color:#305941}.kpi.hl b{color:var(--gok)}
 .msg{border-radius:10px;padding:11px 14px;margin-bottom:18px;font-size:13.5px}
-.msg.ok{background:var(--gs);color:#1f6b12}.msg.err{background:#fdecea;color:#9b2a1f}
-.warn{background:#fff6e0;color:#7a5a00;border-radius:10px;padding:10px 14px;font-size:13px;margin-bottom:18px}
+.msg.ok{background:#1b2a25;color:var(--gok)}.msg.err{background:#3a1d1b;color:#ffb3aa}
+.warn{background:#2e2714;color:var(--warn);border-radius:10px;padding:10px 14px;font-size:13px;margin-bottom:18px}
+.empty{color:var(--mute);text-align:center;padding:36px 10px;background:var(--card);border:1px dashed var(--line2);border-radius:14px}
+.foot{color:var(--mute);font-size:12px;margin-top:6px}
+
+/* --- graphique et tableaux --- */
 .chart{display:flex;align-items:flex-end;gap:6px;height:150px;padding-top:10px}
 .bar{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;height:100%;justify-content:flex-end}
-.bar i{display:block;width:100%;max-width:38px;border-radius:7px 7px 3px 3px;background:linear-gradient(180deg,#5fd645,#43c22b);
-min-height:3px;position:relative}
-.bar i.z{background:#e9ebe6}
+.bar i{display:block;width:100%;max-width:38px;border-radius:7px 7px 3px 3px;background:linear-gradient(180deg,#5fd645,#43c22b);min-height:3px}
+.bar i.z{background:#2a2f39}
 .bar em{font-style:normal;font-size:11px;color:var(--mute)}
-.bar b{font-size:11px;font-weight:600;color:var(--ink)}
+.bar b{font-size:11px;font-weight:600}
 table{width:100%;border-collapse:collapse}
 th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);font-size:13.5px}
 th{font-size:12px;color:var(--mute);font-weight:500}
 td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 tr:last-child td{border-bottom:0}
+tr.best td{color:var(--gok)}
 .sc{display:flex;align-items:center;gap:8px;justify-content:flex-end}
-.sc .tr{width:70px;height:6px;border-radius:6px;background:#eceee9;overflow:hidden}
+.sc .tr{width:70px;height:6px;border-radius:6px;background:#2a2f39;overflow:hidden}
 .sc .tr i{display:block;height:100%;background:var(--g);border-radius:6px}
+
+/* --- cartes de ventes --- */
 .filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;align-items:center}
-.filters select,.filters input{font:inherit;font-size:13px;border:1px solid var(--line);border-radius:9px;padding:7px 10px;
-background:var(--card);color:var(--ink)}
-.filters input{width:92px}
 .filters .count{margin-left:auto;color:var(--mute);font-size:12.5px}
+.filters input{width:92px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(400px,1fr));gap:12px}
-.it{display:grid;grid-template-columns:auto 1fr auto;gap:14px;border:1px solid var(--line);border-radius:13px;padding:11px;
-background:var(--card);transition:box-shadow .2s,border-color .2s}
-.it:hover{border-color:#cfd6cb;box-shadow:0 4px 18px rgba(20,30,15,.06)}
-.it.fresh{border-color:var(--g);box-shadow:0 0 0 3px var(--gs),0 6px 24px rgba(67,194,43,.18)}
+.it{display:grid;grid-template-columns:auto 1fr auto;gap:14px;border:1px solid var(--line);border-radius:13px;padding:11px;background:var(--card2)}
+.it:hover{border-color:var(--line2)}
+.it.fresh{border-color:var(--g)}
 .ph{display:grid;grid-template-columns:78px 40px;grid-template-rows:1fr 1fr;gap:4px;height:106px;position:relative}
-.ph img{width:100%;height:100%;object-fit:cover;border-radius:8px;background:#eef0ec;display:block}
+.ph img{width:100%;height:100%;object-fit:cover;border-radius:8px;background:#20242d;display:block}
 .ph img:first-child{grid-row:1/3}
 .ph.one{grid-template-columns:78px}
-.fav{position:absolute;top:5px;left:5px;background:rgba(255,255,255,.92);border-radius:20px;font-size:10.5px;font-weight:600;
-padding:1px 6px;color:#d0344a}
+.fav{position:absolute;top:5px;left:5px;background:rgba(0,0,0,.7);border-radius:20px;font-size:10.5px;font-weight:600;padding:1px 6px;color:#ff8fa3}
 .inf{min-width:0;display:flex;flex-direction:column;gap:3px}
 .row1{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .brand{font-weight:700;font-size:13.5px}
-.pill{font-size:11px;background:var(--soft);border:1px solid var(--line);color:var(--mute);border-radius:20px;padding:0 7px}
-.ttl{font-size:12.5px;color:#3c423d;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.meta{font-size:11.5px;color:var(--mute)}
+.pill,.tags span,.filter-criteria span{font-size:11px;background:#222630;border:1px solid var(--line2);color:#b1b8c5;border-radius:20px;padding:1px 8px}
+.ttl{font-size:12.5px;color:#c3c8d2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meta,.ago{font-size:11.5px;color:var(--mute)}
 .pr{font-weight:700;font-size:15px;margin-top:auto}
-.lk{font-size:12px;color:var(--blue);text-decoration:none;font-weight:500}
-.lk:hover{text-decoration:underline}
+.lk{font-size:12px;color:var(--blue);text-decoration:none;font-weight:500}.lk:hover{text-decoration:underline}
 .rt{display:flex;flex-direction:column;align-items:flex-end;justify-content:space-between;gap:6px;text-align:right}
-.ago{font-size:11.5px;color:var(--mute);white-space:nowrap}
+.ago{white-space:nowrap}
 .in{font-size:11.5px;background:var(--bs);color:var(--blue);border-radius:20px;padding:2px 9px;font-weight:600;white-space:nowrap}
-.new{font-size:10px;font-weight:700;background:var(--g);color:#0d2a07;border-radius:6px;padding:1px 6px;letter-spacing:.04em}
-.empty{color:var(--mute);text-align:center;padding:36px 10px}
+.new{font-size:10px;font-weight:700;background:var(--acc);color:var(--acci);border-radius:6px;padding:1px 6px;letter-spacing:.04em}
+
+/* --- vue d'ensemble --- */
 .tg{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
-.tc{display:block;text-decoration:none;border:1px solid var(--line);border-radius:13px;padding:16px;background:var(--card)}
-.tc:hover{border-color:var(--g)}
+.tc{display:block;text-decoration:none;padding:16px;background:var(--card2)}
+.tc:hover{border-color:var(--acc)}
 .tc h3{margin:0 0 10px;font-size:14.5px}
 .tc .l{display:flex;justify-content:space-between;font-size:12.5px;color:var(--mute);padding:3px 0}
 .tc .l b{color:var(--ink);font-variant-numeric:tabular-nums}
+
+/* --- formulaires --- */
+input,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid #303642;border-radius:9px;padding:7px 10px;font-size:13px}
+input:focus,select:focus{outline:2px solid #3b4a1a;border-color:var(--acc)}
 .form label{display:block;font-size:12.5px;color:var(--mute);margin:0 0 5px;font-weight:500}
-.form input{width:100%;font:inherit;font-size:14px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;
-background:var(--soft);margin-bottom:14px}
-.form input:focus{outline:2px solid var(--gs);border-color:var(--g);background:#fff}
+.form input,.form select{width:100%;font-size:14px;padding:10px 12px;border-radius:10px;margin-bottom:14px}
+.filter-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
+.picks{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}
+.form label.pick{display:inline-flex;align-items:center;gap:6px;margin:0;padding:6px 11px;border:1px solid #303642;border-radius:20px;
+color:#c3c8d2;cursor:pointer;font-size:12.5px}
+.form label.pick:has(input:checked){background:var(--acc);border-color:var(--acc);color:var(--acci)}
+.form .pick input{width:auto;margin:0;accent-color:#111}
+details summary{user-select:none}
 .steps{margin:0 0 18px;padding-left:18px;color:var(--mute);font-size:13px}
 .steps li{margin:3px 0}
 .logs{font:11.5px/1.6 ui-monospace,Menlo,monospace;color:var(--mute);max-height:220px;overflow:auto;white-space:pre-wrap;margin:0}
-.foot{color:var(--mute);font-size:12px;margin-top:6px}
-.livedot{width:8px;height:8px;border-radius:50%;background:var(--g);box-shadow:0 0 0 3px var(--gs);animation:p 1.4s infinite}
-.nav.on .livedot{background:#0d2a07;box-shadow:none}
-.lbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px}
-.lstat{font-size:13px;color:var(--mute);display:flex;align-items:center;gap:8px}
-.chk{font-size:13px;color:var(--mute);display:flex;align-items:center;gap:6px;cursor:pointer}
-.fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:12px}
-.fc{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;animation:in .35s ease}
-@keyframes in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
-.fc.deal{border-color:var(--g);box-shadow:0 0 0 3px var(--gs),0 8px 26px rgba(67,194,43,.2)}
-.fimg{position:relative;aspect-ratio:4/5;background:#e9ebe6}
-.fimg img{width:100%;height:100%;object-fit:cover;display:block}
-.chip{position:absolute;top:9px;font-size:11.5px;font-weight:600;background:rgba(20,22,20,.72);color:#fff;border-radius:20px;
-padding:3px 9px;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.chip.l{left:9px}.chip.r{right:9px}
-.chip.d{top:auto;bottom:9px;left:9px;background:var(--g);color:#0d2a07}
-.fb{padding:11px 12px 12px;display:flex;flex-direction:column;gap:6px;flex:1}
-.ft{font-weight:600;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fp{display:flex;align-items:baseline;gap:7px}.fp b{font-size:17px}.fp span{font-size:12px;color:var(--mute)}
-.tags{display:flex;flex-wrap:wrap;gap:5px}
-.tags span{font-size:11px;background:var(--soft);border:1px solid var(--line);border-radius:20px;padding:1px 8px;color:#4a514b}
-.est{font-size:12px;color:var(--mute);border-top:1px dashed var(--line);padding-top:7px;margin-top:auto}
-.est b{color:var(--ink)}.est .pos{color:var(--g2);font-weight:700}.est .neg{color:var(--red);font-weight:600}
-.buy{display:block;text-align:center;background:var(--g);color:#0d2a07;font-weight:700;text-decoration:none;padding:10px;font-size:13.5px}
-.buy:hover{background:#4fd136}
-@media(max-width:900px){.app{grid-template-columns:1fr}aside{position:static;height:auto}.grid{grid-template-columns:1fr}}
 
-/* Product UI polish: neutral surfaces, clear hierarchy, restrained accent. */
-:root{--bg:#f7f8fa;--card:#fff;--line:#e4e7eb;--ink:#17201b;--mute:#68736d;--soft:#f1f4f2;
---g:#2fae4a;--g2:#22843a;--gs:#e8f6ec;--blue:#3567b8;--bs:#edf3ff;--red:#c53b38}
-body{letter-spacing:-.005em}
-.app{grid-template-columns:264px 1fr}
-aside{padding:22px 16px;background:#fbfcfb;box-shadow:8px 0 24px rgba(24,35,28,.025)}
-.logo{padding:3px 9px 22px;font-size:16px;letter-spacing:-.02em}
-.mark{width:32px;height:32px;border-radius:10px;background:#193b29;color:#fff;box-shadow:none}
-.nav{padding:10px 11px;border:1px solid transparent;color:#344039}
-.nav:hover{background:#f0f4f1;border-color:#e4ebe5}
-.nav.on{background:#e5f4e9;color:#1d6f34;border-color:#cfe8d5}
-.nav.on .n{background:#c9e8d0;color:#1d6f34}
-.newbtn{margin:12px 2px 0;padding:9px;border-color:#cbd6ce;background:#fff}
-main{max-width:1540px;width:100%;padding:34px 42px 72px}
-.top{margin-bottom:26px}
-h1{font-size:27px;font-weight:720;letter-spacing:-.035em}
-.sub{font-size:14px;color:#718078}
-.btn{border-radius:10px;padding:9px 14px;box-shadow:0 1px 1px rgba(20,30,22,.03)}
-.btn.pri{background:#193b29;border-color:#193b29;color:#fff}
-.btn.pri:hover{background:#245239;border-color:#245239}
-.card,.kpi,.tc,.it{box-shadow:0 1px 2px rgba(22,35,27,.025)}
-.card{border-radius:16px;padding:22px 24px;margin-bottom:20px}
-.kpis{gap:14px;margin-bottom:20px}
-.kpi{border-radius:16px;padding:18px 20px}
-.kpi b{font-size:26px}
-.kpi.hl{background:#f0f8f2;border-color:#d6ebda}
-.kpi.hl b{color:#22843a}
-.lbar{background:#fff;border:1px solid var(--line);border-radius:14px;padding:11px 13px;margin-bottom:20px;box-shadow:0 1px 2px rgba(22,35,27,.025)}
-.lstat{font-weight:600;color:#33433a;margin-right:auto}
-.lstat .dot{margin-right:1px}
-.chk{padding:7px 9px;border-radius:8px;color:#56635a}
-.chk:hover{background:var(--soft)}
-.chk input{accent-color:var(--g2)}
-.fgrid{grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:16px}
-.fc{border-radius:16px;border-color:#e1e6e2;box-shadow:0 2px 6px rgba(23,36,28,.035);transition:transform .18s,box-shadow .18s,border-color .18s}
-.fc:hover{transform:translateY(-2px);border-color:#b9d8c0;box-shadow:0 10px 26px rgba(23,36,28,.10)}
-.fc.deal{border-color:#58b56b;box-shadow:0 0 0 3px #e8f6ec,0 10px 26px rgba(47,174,74,.14)}
-.fimg{background:#eef1ef}
-.chip{background:rgba(22,31,26,.76);font-size:11px;padding:4px 9px}
-.chip.d{background:#dff3e3;color:#216b34}
-.fb{padding:13px 14px 14px;gap:7px}
-.ft{font-size:14px;line-height:1.3}
-.fp b{font-size:18px}
-.tags span{background:#f4f6f5;border-color:#e1e6e2;color:#56635a}
-.buy{background:#193b29;color:#fff;padding:11px;font-size:13px;letter-spacing:.005em}
-.buy:hover{background:#245239}
-.empty{background:#fff;border:1px dashed #d4ddd6;border-radius:14px}
-@media(max-width:1100px){main{padding:28px 24px}.fgrid{grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}}
-@media(max-width:640px){main{padding:22px 14px 48px}.top{align-items:stretch;flex-direction:column}.top .btn{align-self:flex-start}.lbar{align-items:stretch}.lstat{width:100%}.fgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.fc{border-radius:13px}.fb{padding:10px}.ft{font-size:12.5px}.fp b{font-size:16px}.fp span{font-size:10.5px}.tags span{font-size:10px;padding:1px 6px}.buy{font-size:12px;padding:9px 5px}}
-.filter-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
-.filter-form-grid select{width:100%;font:inherit;font-size:14px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--soft);color:var(--ink);margin-bottom:14px}
-details summary{user-select:none}
-@media(max-width:640px){.filter-form-grid{grid-template-columns:1fr}}
-.topbar{display:flex;align-items:center;gap:24px;height:58px;margin:-34px -42px 32px;padding:0 42px;border-bottom:1px solid #2a2d35;background:#0d0f14;color:#aeb3c0;font-size:15px}
-.topbar a{text-decoration:none}.topbar a:hover{color:#fff}.topbrand{display:flex;align-items:center;gap:9px;color:#fff!important;font-size:18px;font-weight:700}.topbrand .mark{width:28px;height:28px;background:#d7ff38;color:#111; font-size:11px}
-.topsep{color:#444956}.topsearch{margin-left:auto;width:min(360px,32vw);padding:10px 15px;border-radius:11px;background:#1a1d25;color:#757b89;border:1px solid #292d38}.topnew{background:#d7ff38;color:#111!important;border-radius:10px;padding:10px 14px;font-weight:650}
-body{background:#0b0d12;color:#f4f5f7}.app{grid-template-columns:238px 1fr}.app aside{background:#101218;border-right:1px solid #282c35;color:#dfe2e8}.app main{background:#0b0d12}
-.logo{color:#fff!important}.nav{color:#aeb3c0}.nav:hover{background:#1b1e27;border-color:#2a2f3a}.nav.on{background:#242832;color:#fff;border-color:#303642}.nav .n{background:#1b1e27;color:#9da4b2}.nav.on .n{background:#d7ff38;color:#101218}.navh{color:#707787}.newbtn{border-color:#3a404d;color:#aeb3c0;background:#151820}.side-foot{border-color:#2a2e38}.btn{background:#171a22;border-color:#303642;color:#e8eaf0}.btn:hover{border-color:#586171}.btn.pri{background:#d7ff38;border-color:#d7ff38;color:#101218}.btn.pri:hover{background:#e2ff70}
-h1{color:#fff;font-size:29px}.sub{color:#8e96a5}.card,.kpi,.tc,.it,.fc,.lbar,.filter-table{background:#171a22;border-color:#2a2f39;color:#eef0f4;box-shadow:none}.card h2,.kpi b,.tc .l b,.ft,.fp b,.est b{color:#f4f5f7}.kpi span,.kpi small,.tc .l,.meta,.ago,.lstat,.chk,.est{color:#929aaa}.kpi.hl{background:#1b2a25;border-color:#305941}.kpi.hl b{color:#aef34d}.filters select,.filters input,.form input,.filter-form-grid select,.filters-toolbar input{background:#171a22;color:#eef0f4;border-color:#303642}.empty{background:#171a22;border-color:#343b49;color:#929aaa}.lbar{background:#151820}.fimg{background:#20242d}.tags span,.filter-criteria span{background:#222630;border-color:#343b49;color:#b1b8c5}.buy{background:#d7ff38;color:#111}.buy:hover{background:#e2ff70}.chip.d{background:#d7ff38;color:#111}.fc.deal{border-color:#b9e63a;box-shadow:0 0 0 2px #334c20}.filter-head{background:#11141a;color:#858d9d}.filter-row{border-color:#2a2f39}.filter-name a{color:#f4f5f7}.filter-activity{color:#aeb3c0}.filter-activity b{color:#d7ff38}.topbar+.top{margin-top:0}
-@media(max-width:900px){.topbar{margin:-28px -24px 26px;padding:0 24px}.topbar a:not(.topbrand),.topsep{display:none}.topsearch{margin-left:auto;width:42px;font-size:0}.topsearch:first-letter{font-size:20px}.app{grid-template-columns:1fr}}
-@media(max-width:640px){.topbar{margin:-22px -14px 22px;padding:0 14px}.topbrand{font-size:16px}.topnew{font-size:12px;padding:8px}.topsearch{display:none}}
+/* --- flux direct --- */
+.lbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:20px;padding:11px 13px;background:#151820}
+.lstat{font-size:13px;font-weight:600;color:#c3c8d2;display:flex;align-items:center;gap:8px;margin-right:auto}
+.chk{font-size:13px;color:var(--mute);display:flex;align-items:center;gap:6px;cursor:pointer;padding:7px 9px;border-radius:8px}
+.chk:hover{background:var(--card2)}
+.chk input{accent-color:var(--acc)}
+.fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:16px}
+.fc{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;display:flex;flex-direction:column;
+animation:in .35s ease;transition:transform .18s,border-color .18s}
+.fc:hover{transform:translateY(-2px);border-color:var(--line2)}
+@keyframes in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+.fc.deal{border-color:#b9e63a;box-shadow:0 0 0 2px #334c20}
+.fimg{position:relative;aspect-ratio:4/5;background:#20242d}
+.fimg img{width:100%;height:100%;object-fit:cover;display:block}
+.chip{position:absolute;top:9px;font-size:11px;font-weight:600;background:rgba(22,24,30,.8);color:#fff;border-radius:20px;
+padding:4px 9px;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip.l{left:9px}.chip.r{right:9px}
+.chip.d{top:auto;bottom:9px;left:9px;background:var(--acc);color:var(--acci)}
+.fb{padding:13px 14px 14px;display:flex;flex-direction:column;gap:7px;flex:1}
+.ft{font-weight:600;font-size:14px;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fp{display:flex;align-items:baseline;gap:7px}.fp b{font-size:18px}.fp span{font-size:12px;color:var(--mute)}
+.tags{display:flex;flex-wrap:wrap;gap:5px}
+.est{font-size:12px;color:var(--mute);border-top:1px dashed var(--line2);padding-top:7px;margin-top:auto}
+.est b{color:var(--ink)}.est .pos{color:var(--gok);font-weight:700}.est .neg{color:var(--red);font-weight:600}
+.buy{display:block;text-align:center;background:var(--acc);color:var(--acci);font-weight:700;text-decoration:none;padding:11px;font-size:13px}
+.buy:hover{background:var(--acc2)}
+
+/* --- page Filtres --- */
 .filters-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:16px}
-.filters-toolbar input{flex:1;min-width:220px;font:inherit;padding:10px 13px;border:1px solid var(--line);border-radius:10px;background:#fff}
-.filter-table{width:100%;overflow:auto;border:1px solid var(--line);border-radius:14px;background:#fff}
-.filter-row{display:grid;grid-template-columns:minmax(180px,1.3fr) minmax(230px,2fr) 120px 130px 100px 82px;align-items:center;gap:14px;padding:14px 16px;border-bottom:1px solid var(--line);min-width:900px}
-.filter-row:last-child{border-bottom:0}.filter-head{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--mute);background:#fafbfa;padding-top:11px;padding-bottom:11px}
-.filter-name{font-weight:650}.filter-criteria{display:flex;gap:6px;flex-wrap:wrap}.filter-criteria span{font-size:11px;padding:4px 8px;border-radius:7px;background:var(--soft);border:1px solid var(--line);color:#55635a;white-space:nowrap;max-width:150px;overflow:hidden;text-overflow:ellipsis}
-.filter-activity{color:var(--mute);font-variant-numeric:tabular-nums}.filter-activity b{color:var(--ink)}
-.switch{position:relative;width:42px;height:24px;display:inline-block}.switch input{opacity:0;width:0;height:0}.slider{position:absolute;inset:0;border-radius:20px;background:#dfe4e0;cursor:pointer}.slider:before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;border-radius:50%;background:#fff;transition:.18s;box-shadow:0 1px 3px #0002}.switch input:checked+.slider{background:#baff35}.switch input:checked+.slider:before{transform:translateX(18px);background:#17201b}
+.filters-toolbar input{flex:1;min-width:220px;padding:10px 13px;font-size:14px}
+.filter-table{width:100%;overflow:auto}
+.filter-row{display:grid;grid-template-columns:minmax(180px,1.3fr) minmax(230px,2fr) 120px 130px 100px 82px;align-items:center;
+gap:14px;padding:14px 16px;border-bottom:1px solid var(--line);min-width:900px}
+.filter-row:last-child{border-bottom:0}
+.filter-head{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#858d9d;background:#11141a;padding-top:11px;padding-bottom:11px}
+.filter-name{font-weight:650}.filter-name a{color:#fff}
+.filter-criteria{display:flex;gap:6px;flex-wrap:wrap}
+.filter-criteria span{border-radius:7px;padding:4px 8px;white-space:nowrap;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.filter-activity{color:#aeb3c0;font-variant-numeric:tabular-nums}.filter-activity b{color:var(--acc)}
+.switch{position:relative;width:42px;height:24px;display:inline-block}.switch input{opacity:0;width:0;height:0}
+.slider{position:absolute;inset:0;border-radius:20px;background:#3a404d;cursor:pointer}
+.slider:before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;border-radius:50%;background:#fff;transition:.18s}
+.switch input:checked+.slider{background:var(--acc)}.switch input:checked+.slider:before{transform:translateX(18px);background:#17201b}
+
+@media(max-width:1100px){main{padding:28px 24px}.two{grid-template-columns:1fr}}
+@media(max-width:900px){.app{grid-template-columns:1fr}aside{position:static;height:auto}.grid{grid-template-columns:1fr}}
+@media(max-width:640px){main{padding:22px 14px 48px}.top{flex-direction:column}.filter-form-grid{grid-template-columns:1fr}
+.fgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.fb{padding:10px}.ft{font-size:12.5px}.fp b{font-size:16px}}
 """
 
 
@@ -398,7 +412,7 @@ def layout(con, active, title, body, msg="", kind="ok"):
     <form method="post" action="/run"><button class="btn full" type="submit">Analyser maintenant</button></form>
   </div>
 </aside>
-<main><div class="topbar"><a class="topbrand" href="/"><span class="mark">VT</span> Vinted Tracker</a><span class="topsep">|</span><a href="/feed">Flux direct</a><a href="/filters">Filtres</a><div class="topsearch">⌕&nbsp; Rechercher dans tes trackers…</div><a href="/new" class="topnew">+ Nouveau filtre</a></div>{banner}{body}</main></div>
+<main>{banner}{body}</main></div>
 <script>
 let wasRunning={str(running).lower()};
 async function poll(){{try{{const s=await (await fetch('/api/state')).json();
@@ -429,12 +443,12 @@ def chart(per_day):
 def page_home(con, cfg):
     trackers = [r["name"] for r in con.execute("SELECT name FROM trackers ORDER BY name")]
     if not trackers:
-        body = """<div class="top"><div><h1>Bienvenue</h1>
+        body = f"""<div class="top"><div><h1>Bienvenue</h1>
         <p class="sub">Crée ton premier tracker pour voir ce qui se vend vraiment sur Vinted.</p></div></div>
         <div class="card"><h2>Comment ça marche</h2><ol class="steps">
         <li>Sur vinted.fr, règle une recherche : marque, catégorie, prix, état…</li>
         <li>Copie l'adresse de la page de résultats et colle-la dans un nouveau tracker.</li>
-        <li>L'outil relève les nouvelles annonces toutes les 30 min et repère celles qui se vendent.</li>
+        <li>L'outil relit tes recherches toutes les {cfg['intervalle_cycle_minutes']} min et repère les annonces qui se vendent.</li>
         <li>Après quelques jours, tu vois les marques qui partent, à quel prix et en combien de temps.</li></ol>
         <a class="btn pri" href="/new">+ Créer un tracker</a></div>"""
         return layout(con, "__home", "Vue d'ensemble", body + logs_card())
@@ -512,9 +526,47 @@ def page_tracker(con, cfg, name):
       <p class="h2s">Score 0-100 : taux de vente pondéré par le nombre de ventes</p>
       <table><thead><tr><th>Marque</th><th class="n">Score</th><th class="n">Vendues / suivies</th><th class="n">Taux</th>
       <th class="n">Prix médian vendu</th><th class="n">Délai médian</th></tr></thead><tbody>{brands}</tbody></table></div>
-    <div class="card"><h2>Dernières ventes</h2><p class="h2s">Annonces vendues récemment sur ce tracker ({d['sold']} au total)</p>
+    <div class="two">
+    <div class="card"><h2>Prix qui se vendent</h2>
+      <p class="h2s">Taux de vente par tranche de prix affiché · en vert, la meilleure tranche (5 ventes min.)</p>
+      <table><thead><tr><th>Prix</th><th class="n">Vendues / suivies</th><th class="n">Taux</th><th class="n">Délai médian</th></tr></thead>
+      <tbody>{group_table(d['bands'], 4)}</tbody></table></div>
+    <div class="card"><h2>Tailles qui se vendent</h2>
+      <p class="h2s">Tailles avec au moins {cfg['min_annonces_marque']} annonces suivies</p>
+      <table><thead><tr><th>Taille</th><th class="n">Vendues / suivies</th><th class="n">Taux</th><th class="n">Prix médian vendu</th></tr></thead>
+      <tbody>{group_table(d['sizes'], 4, price=True)}</tbody></table></div>
+    </div>
+    <div class="card"><h2>Dernières ventes</h2><p class="h2s">Annonces vendues récemment sur ce tracker ({d['sold']} au total)
+      · <a class="lk" href="/export?name={quote(name)}">Exporter en CSV</a></p>
       {cards_block(d['cards'], with_filters=True)}</div>"""
     return layout(con, name, name, body)
+
+
+def group_table(groups, cols, price=False):
+    if not groups:
+        return f"<tr><td colspan='{cols}' class='empty'>Pas encore assez de données.</td></tr>"
+    return "".join(
+        f"<tr class='{'best' if g.get('best') else ''}'><td>{esc(g['key'])}</td><td class='n'>{g['sold']} / {g['total']}</td>"
+        f"<td class='n'>{pct(g['rate'])}</td>"
+        f"<td class='n'>{eur(g['median_price']) if price else duration(g['median_days'])}</td></tr>" for g in groups)
+
+
+def export_csv(con, name):
+    """Toutes les annonces vendues d'un tracker, pour un tableur (séparateur ; et virgule décimale)."""
+    import csv
+    import io
+    buf = io.StringIO()
+    buf.write("\ufeff")  # BOM : Excel lit les accents correctement
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["Titre", "Marque", "Taille", "État", "Prix (€)", "Vu le", "Vendu le", "Vendu en (h)", "Favoris", "Lien"])
+    rows = con.execute("SELECT * FROM items WHERE tracker=? AND status='sold' ORDER BY sold_at DESC", (name,)).fetchall()
+    num = lambda x: "" if x is None else f"{x:.2f}".replace(".", ",")
+    local = lambda x: T.parse_iso(x).astimezone().strftime("%d/%m/%Y %H:%M") if x else ""
+    for r in rows:
+        hours = days_between(r["first_seen"], r["sold_at"]) * 24 if r["sold_at"] else None
+        w.writerow([r["title"], r["brand"], r["size"], r["condition"], num(r["price"]), local(r["first_seen"]),
+                    local(r["sold_at"]), num(hours), r["favs"] if r["favs"] is not None else "", r["url"]])
+    return buf.getvalue().encode("utf-8")
 
 
 def cards_block(cards, with_filters):
@@ -588,7 +640,7 @@ def live_status():
     if S.get("last_new"):
         sec = int(time.time() - S["last_new"])
         txt += f" · dernière nouveauté il y a {sec // 60} min {sec % 60:02d} s" if sec >= 60 else f" · dernière nouveauté il y a {sec} s"
-    if S["last"] and time.time() - S["last"] > 30:
+    if S["last"] and time.time() - S["last"] > cyc / max(1, S["filters"]) + 30:
         txt = "En pause : Vinted freine, reprise automatique…"
     if S.get("last_error") and S.get("last_status") not in (None, 200):
         txt += f" · dernière erreur {S['last_error']}"
@@ -667,51 +719,87 @@ def logs_card():
 <pre class="logs" id="logs">{esc(chr(10).join(list(LOGS)[-60:]))}</pre></div>"""
 
 
-def build_filter_url(f):
-    """Construit une recherche Vinted depuis le formulaire sans effacer l'option URL avancée."""
-    terms = [f.get(k, "") for k in ("keywords", "brand", "category", "gender", "size", "condition", "color", "material", "style") if f.get(k, "")]
-    params = {"order": f.get("order") or "newest_first", "per_page": "96"}
+# Identifiants des filtres Vinted (ceux des URL /catalog?...).
+GENRES = (("1904", "Femmes"), ("5", "Hommes"), ("1193", "Enfants"), ("1918", "Maison"))
+ETATS = (("6", "Neuf avec étiquette"), ("1", "Neuf sans étiquette"), ("2", "Très bon état"),
+         ("3", "Bon état"), ("4", "Satisfaisant"))
+COULEURS = (("1", "Noir"), ("3", "Gris"), ("12", "Blanc"), ("4", "Beige"), ("2", "Marron"), ("9", "Bleu"),
+            ("10", "Vert"), ("7", "Rouge"), ("5", "Rose"), ("6", "Violet"), ("8", "Jaune"), ("11", "Orange"),
+            ("15", "Multicolore"))
+LABELS = {"catalog": dict(GENRES), "status": dict(ETATS), "color": dict(COULEURS)}
+
+
+def build_filter_url(f, multi=None):
+    """Construit une vraie recherche Vinted : les mots vont dans search_text, les critères dans leurs paramètres."""
+    multi = multi or {}
+    terms = [f.get(k, "") for k in ("keywords", "brand") if f.get(k, "")]
+    params = [("order", "newest_first")]
     if terms:
-        params["search_text"] = " ".join(terms)
-    if f.get("price_from"):
-        params["price_from"] = f["price_from"]
-    if f.get("price_to"):
-        params["price_to"] = f["price_to"]
+        params.append(("search_text", " ".join(terms)))
+    if f.get("gender"):
+        params.append(("catalog[]", f["gender"]))
+    for key, name in (("condition", "status_ids[]"), ("color", "color_ids[]")):
+        for v in multi.get(key, []):
+            if v:
+                params.append((name, v))
+    for key in ("price_from", "price_to"):
+        if f.get(key):
+            params.append((key, f[key].replace(",", ".")))
     return "https://www.vinted.fr/catalog?" + urlencode(params)
+
+
+def criteria_labels(url):
+    """Critères lisibles d'un filtre, à partir des paramètres envoyés à l'API."""
+    try:
+        params = T.url_to_params(url)[1]
+    except ValueError:
+        return ["URL invalide"]
+    out = []
+    if params.get("search_text"):
+        out.append(f"Recherche : {params['search_text']}")
+    names = {"brand": "Marque", "catalog": "Catégorie", "size": "Taille", "status": "État",
+             "color": "Couleur", "material": "Matière"}
+    for key, value in params.items():
+        if not key.startswith("attribute_ids["):
+            continue
+        attr = key[len("attribute_ids["):-1]
+        ids = value.split(",")
+        known = [LABELS.get(attr, {}).get(i) for i in ids]
+        label = names.get(attr, attr.capitalize())
+        if all(known):
+            out.append(f"{label} : {', '.join(known)}")
+        else:
+            out.append(f"{label} : {len(ids)} choix")
+    if params.get("price_from") or params.get("price_to"):
+        out.append(f"Prix : {params.get('price_from', '0')}–{params.get('price_to', '∞')} €")
+    return out or ["Toutes les annonces"]
 
 
 def page_new(con):
     brands = sorted({r[0] for r in con.execute("SELECT DISTINCT brand FROM items WHERE brand IS NOT NULL AND brand!='' ORDER BY brand").fetchall()})
-    sizes = sorted({r[0] for r in con.execute("SELECT DISTINCT size FROM items WHERE size IS NOT NULL AND size!='' ORDER BY size").fetchall()})
-    conditions = sorted({r[0] for r in con.execute("SELECT DISTINCT condition FROM items WHERE condition IS NOT NULL AND condition!='' ORDER BY condition").fetchall()})
     brand_options = ''.join(f'<option value="{esc(b)}">' for b in brands)
-    size_options = ''.join(f'<option value="{esc(s)}">{esc(s)}</option>' for s in sizes)
-    condition_options = ''.join(f'<option value="{esc(c)}">{esc(c)}</option>' for c in conditions)
-    categories = ('Vêtements', 'Vestes et manteaux', 'Pulls et sweats', 'Chemises', 'Pantalons',
-                  'Chaussures', 'Sacs', 'Accessoires', 'Enfants', 'Maison')
-    category_options = ''.join(f'<option value="{esc(c)}">{esc(c)}</option>' for c in categories)
+    gender_options = ''.join(f'<option value="{i}">{esc(n)}</option>' for i, n in GENRES)
+    checks = lambda name, opts: ''.join(
+        f'<label class="pick"><input type="checkbox" name="{name}" value="{i}">{esc(n)}</label>' for i, n in opts)
     body = f"""<div class="top"><div><h1>Nouveau tracker</h1>
       <p class="sub">Construis ton filtre et reçois chaque nouvelle annonce dans le flux direct.</p></div></div>
-    <div class="card form" style="max-width:820px"><h2>Créer un filtre</h2><p class="h2s">Les champs sont combinés dans une recherche Vinted actualisée automatiquement.</p>
+    <div class="card form" style="max-width:820px"><h2>Créer un filtre</h2>
+      <p class="h2s">Chaque critère devient un vrai filtre Vinted. Pour une sous-catégorie, une taille ou une matière précise,
+      règle la recherche sur vinted.fr et colle son URL en bas.</p>
       <form method="post" action="/add">
         <label>Nom du filtre</label><input name="name" placeholder="ex. Barbour homme" required autofocus>
         <div class="filter-form-grid">
-          <div><label>Mots-clés</label><input name="keywords" placeholder="ex. wax, veste, vintage"></div>
-          <div><label>Marque</label><input name="brand" list="brand-list" placeholder="Toutes les marques ou saisir une marque"><datalist id="brand-list">{brand_options}</datalist></div>
-          <div><label>Catégorie</label><select name="category"><option value="">Toutes les catégories</option>{category_options}</select></div>
-          <div><label>Sexe</label><select name="gender"><option value="">Tous</option><option>Femme</option><option>Homme</option><option>Enfant</option><option>Unisexe</option></select></div>
-          <div><label>Taille</label><select name="size"><option value="">Toutes les tailles</option>{size_options}</select></div>
-          <div><label>État</label><select name="condition"><option value="">Tous les états</option>{condition_options}</select></div>
-          <div><label>Couleur</label><select name="color"><option value="">Toutes les couleurs</option><option>Noir</option><option>Bleu</option><option>Marron</option><option>Beige</option><option>Gris</option><option>Blanc</option><option>Vert</option><option>Rouge</option><option>Rose</option><option>Violet</option><option>Jaune</option><option>Orange</option><option>Multicolore</option></select></div>
-          <div><label>Matière</label><select name="material"><option value="">Toutes les matières</option><option>Cuir</option><option>Coton</option><option>Laine</option><option>Cachemire</option><option>Lin</option><option>Polyester</option><option>Jean</option><option>Velours</option><option>Fourrure</option><option>Similicuir</option></select></div>
-          <div><label>Style / coupe</label><input name="style" placeholder="ex. vintage, oversize, workwear"></div>
-          <div><label>Vendeur</label><select name="seller"><option value="">Tous les vendeurs</option><option>Particulier</option><option>Professionnel</option></select></div>
-          <div><label>Prix maximum (€)</label><input name="price_to" type="number" min="0" step="0.01" placeholder="ex. 80"></div>
+          <div><label>Mots-clés</label><input name="keywords" placeholder="ex. veste wax"></div>
+          <div><label>Marque (ajoutée à la recherche)</label><input name="brand" list="brand-list" placeholder="ex. Barbour"><datalist id="brand-list">{brand_options}</datalist></div>
+          <div><label>Rayon</label><select name="gender"><option value="">Tous les rayons</option>{gender_options}</select></div>
+          <div></div>
           <div><label>Prix minimum (€)</label><input name="price_from" type="number" min="0" step="0.01" placeholder="ex. 10"></div>
-          <div><label>Ordre</label><select name="order"><option value="newest_first">Plus récentes d'abord</option><option value="price_low_to_high">Prix croissant</option><option value="price_high_to_low">Prix décroissant</option></select></div>
+          <div><label>Prix maximum (€)</label><input name="price_to" type="number" min="0" step="0.01" placeholder="ex. 80"></div>
         </div>
-        <details style="margin:8px 0 16px"><summary style="cursor:pointer;color:var(--mute);font-size:13px">Recherche Vinted avancée (optionnel)</summary>
-          <label style="margin-top:12px">URL complète</label><input name="url" placeholder="Colle une URL Vinted si tu veux conserver des filtres avancés">
+        <label>État (aucun coché = tous)</label><div class="picks">{checks("condition", ETATS)}</div>
+        <label>Couleur (aucune cochée = toutes)</label><div class="picks">{checks("color", COULEURS)}</div>
+        <details style="margin:8px 0 16px"><summary style="cursor:pointer;color:var(--mute);font-size:13px">URL Vinted complète (remplace les champs ci-dessus)</summary>
+          <label style="margin-top:12px">URL de la page de résultats</label><input name="url" placeholder="https://www.vinted.fr/catalog?...">
         </details>
         <button class="btn pri" type="submit">Créer le filtre et activer le direct</button>
       </form></div>"""
@@ -725,16 +813,7 @@ def page_filters(con):
         count = con.execute("SELECT COUNT(*) FROM items WHERE tracker=?", (t["name"],)).fetchone()[0]
         recent = con.execute("SELECT COUNT(*) FROM items WHERE tracker=? AND live_seen=1 AND first_seen >= datetime('now','-24 hours')", (t["name"],)).fetchone()[0]
         live = (t["live"] if "live" in t.keys() else 1) != 0
-        params = T.url_to_params(t["url"])[1]
-        criteria = []
-        for key, label in (("search_text", "Recherche"), ("brand_ids[]", "Marque"), ("catalog_ids[]", "Catégorie"),
-                           ("size_ids[]", "Taille"), ("status_ids[]", "État"), ("color_ids[]", "Couleur"),
-                           ("material_ids[]", "Matière")):
-            value = params.get(key) or params.get(key.replace("[]", ""))
-            if value: criteria.append(f"{label} : {value}")
-        if params.get("price_from") or params.get("price_to"):
-            criteria.append(f"Prix : {params.get('price_from','0')}–{params.get('price_to','∞')} €")
-        if not criteria: criteria.append("URL personnalisée")
+        criteria = criteria_labels(t["url"])
         items.append(f"""<div class="filter-row" data-name="{esc(t['name'].lower())}">
           <div class="filter-name"><a href="/t?name={quote(t['name'])}">{esc(t['name'])}</a></div>
           <div class="filter-criteria">{''.join(f'<span title="{esc(c)}">{esc(c)}</span>' for c in criteria[:6])}</div>
@@ -774,6 +853,7 @@ class Handler(BaseHTTPRequestHandler):
     def form(self):
         n = int(self.headers.get("Content-Length") or 0)
         q = parse_qs(self.rfile.read(n).decode("utf-8"))
+        self.multi = {k: [x.strip() for x in v] for k, v in q.items()}  # cases à cocher multiples
         return {k: v[0].strip() for k, v in q.items()}
 
     def do_GET(self):
@@ -828,6 +908,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(data)
                 return
+            if u.path == "/export":
+                name = q.get("name", "")
+                data = export_csv(con, name)
+                fname = "".join(c if c.isalnum() else "_" for c in name) or "tracker"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/csv; charset=utf-8")
+                self.send_header("Content-Disposition", f'attachment; filename="ventes_{fname}.csv"')
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if u.path == "/feed":
                 html_ = page_feed(con, cfg)
             elif u.path == "/":
@@ -866,7 +957,7 @@ class Handler(BaseHTTPRequestHandler):
             # URL complète prioritaire si elle est renseignée ; sinon le
             # constructeur de filtres produit une recherche Vinted valide.
             if not url:
-                url = build_filter_url(f)
+                url = build_filter_url(f, self.multi)
             if not name:
                 return self.redirect("/new", "Donne un nom au tracker.", "err")
             try:
@@ -907,7 +998,10 @@ class Handler(BaseHTTPRequestHandler):
                 con.close()
             except Exception:
                 return self.redirect(f"/t?name={quote(name)}", "Base occupée, réessaie.", "err")
-            return self.redirect(f"/t?name={quote(name)}")
+            # Reste sur la page d'où vient le clic (liste des filtres ou fiche du tracker)
+            ref = urlparse(self.headers.get("Referer") or "")
+            back = "/filters" if ref.path == "/filters" else f"/t?name={quote(name)}"
+            return self.redirect(back)
         if self.path == "/run":
             if not STATE["running"]:
                 WAKE.set()
