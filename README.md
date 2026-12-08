@@ -39,7 +39,7 @@ python3 tracker.py remove "Carhartt homme > 20€" --purge    # efface tout
 ```bash
 python3 tracker.py run
 ```
-Toutes les 30 min, l'outil collecte les nouvelles annonces de chaque filtre, vérifie celles qui se sont vendues et met à jour `rapport.html`. Ouvre ce fichier dans ton navigateur. Arrête la boucle avec Ctrl+C. Les données restent dans `tracker.db`, et tu reprends où tu en étais.
+À chaque cycle (5 min par défaut), l'outil collecte les nouvelles annonces de chaque filtre, vérifie celles qui se sont vendues et met à jour `rapport.html`. Ouvre ce fichier dans ton navigateur. Arrête la boucle avec Ctrl+C. Les données restent dans `tracker.db`, et tu reprends où tu en étais.
 
 Pour la laisser tourner en fond sur Mac sans que l'ordi se mette en veille :
 ```bash
@@ -59,7 +59,14 @@ Commandes à l'unité : `collect`, `check`, `report`, `run --once`.
 
 Prévois **5 à 7 jours** avant que les chiffres soient fiables. En dessous de 10 ventes, le rapport l'indique.
 
+## Fiche d'un tracker
+
+- **Marques, prix et tailles qui se vendent** : taux de vente, prix médian et délai pour chaque marque, tranche de prix et taille. La meilleure tranche de prix (5 ventes minimum) est en vert.
+- **Exporter en CSV** : toutes les ventes du tracker, lisibles dans Excel ou Numbers.
+
 ## Réglages (`config.json`)
+
+`config.json` est créé au premier lancement et n'est jamais écrasé : après une mise à jour, recopie les nouvelles clés depuis `config.example.json` (ou supprime `config.json` pour repartir des valeurs par défaut).
 
 <!-- Les réglages « direct » concernent seulement la boucle de nouveautés ;
      les pauses sont adaptatives pour éviter les réponses HTTP 429. -->
@@ -67,12 +74,15 @@ Prévois **5 à 7 jours** avant que les chiffres soient fiables. En dessous de 1
 | Clé | Défaut | Rôle |
 |---|---|---|
 | `pages_max` | 10 | Pages de 96 annonces relues par tracker à chaque analyse (l'outil s'arrête avant s'il n'y en a pas autant) |
-| `intervalle_cycle_minutes` | 10 | Fréquence des analyses |
+| `intervalle_cycle_minutes` | 5 | Fréquence des analyses |
 | `intervalle_verif_heures` | 12 | Contrôle de fond des annonces trop anciennes pour être dans les pages relues |
 | `max_verifs_par_cycle` | 300 | Plafond de pages d'annonces ouvertes par analyse |
 | `duree_suivi_jours` | 30 | Après ce délai, une annonce est classée invendue |
 | `pause_min_s` / `pause_max_s` | 0,8 / 30 | Bornes du rythme automatique : l'outil accélère quand Vinted répond bien, ralentit dès qu'il freine |
-| `min_annonces_marque` | 5 | Seuil d'affichage d'une marque |
+| `min_annonces_marque` | 5 | Seuil d'affichage d'une marque (et d'une taille) |
+| `direct_pause_s` | 0,5 | Flux direct : pause minimale entre deux requêtes, rallongée automatiquement si Vinted renvoie 429 |
+| `direct_intervalle_filtre_s` | 0 | Flux direct : écart minimal entre deux lectures d'un même filtre (0 = au plus vite) |
+| `direct_pages_rattrapage` | 2 | Flux direct : pages lues en plus quand toute une page est nouvelle (grosse vague) |
 
 **Comment l'outil limite ses requêtes** : à chaque analyse, il relit tes recherches (96 annonces par requête). Une annonce encore présente est en vente. Il n'ouvre la page d'une annonce que si elle a disparu des résultats, pour savoir si elle a été vendue ou supprimée.
 

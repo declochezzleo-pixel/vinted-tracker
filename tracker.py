@@ -39,15 +39,16 @@ CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 
 DEFAULT_CONFIG = {
     "pages_max": 10,                 # pages de 96 annonces relues par tracker et par cycle
-    "intervalle_cycle_minutes": 10,  # fréquence des analyses
+    "intervalle_cycle_minutes": 5,   # fréquence des analyses
     "intervalle_verif_heures": 12,   # contrôle de fond des annonces hors des pages relues
     "max_verifs_par_cycle": 300,     # plafond de pages d'annonces ouvertes par cycle
     "duree_suivi_jours": 30,         # au-delà : annonce classée « invendue »
     "pause_min_s": 0.8,              # rythme le plus rapide entre deux requêtes
     "pause_max_s": 30,               # rythme le plus lent (après des 429)
     "min_annonces_marque": 5,        # seuil pour afficher une marque dans le classement
-    "direct_pause_s": 0.5,           # flux direct : rythme le plus rapide (ralentit seul si Vinted freine)
-    "direct_pages_rattrapage": 3,    # flux direct : pages relues si plus de 96 annonces en 1 s
+    "direct_pause_s": 0.5,           # flux direct : pause minimale (ralentit seule si Vinted freine)
+    "direct_intervalle_filtre_s": 0,  # flux direct : écart minimal par filtre en s (0 = au plus vite)
+    "direct_pages_rattrapage": 2,    # flux direct : pages en plus si toute une page est nouvelle
     "alerte_marge_min_eur": 15,      # bonne affaire si marge >= ce montant…
     "alerte_marge_min_pct": 25,      # … et >= ce % du prix payé
     "notif_mac": "toutes",           # toutes | affaires | aucune

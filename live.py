@@ -2,9 +2,9 @@
 Flux direct.
 
 Constat mesuré (déc. 2026) : pour un visiteur non connecté, Vinted rafraîchit ses résultats de recherche
-par vagues, toutes les quelques minutes, quelle que soit la requête. Relire une même recherche chaque
-seconde ne sert donc à rien. Le flux relit chaque filtre à tour de rôle (≈ 1 requête/s) pour capter
-chaque vague dans les secondes qui suivent, et alerte aussitôt.
+par vagues, toutes les quelques minutes. Le flux relit chaque filtre à tour de rôle, au rythme le plus
+rapide que Vinted tolère (`direct_pause_s`, freinage automatique sur 429), et alerte dès qu'une vague
+arrive. `direct_intervalle_filtre_s` permet d'imposer un écart minimal par filtre (0 = aucun).
 
 Ancienne approche (conservée pour mémoire) : une seule lecture du fil des nouveautés Vinted par seconde, comparée en local à TOUS les filtres.
 
@@ -18,7 +18,6 @@ Ancienne approche (conservée pour mémoire) : une seule lecture du fil des nouv
 4. Les filtres « catégorie seule » (sans mot ni marque) ont leur propre lecture, sinon tout le fil global
    leur correspondrait.
 """
-import json
 import statistics
 import subprocess
 import time
@@ -168,16 +167,11 @@ def _run(log, on_new=None):
     con = T.db()
     client = None
     matchers, loaded_at = {}, 0
-    last_max = {}          # groupe -> plus grand identifiant déjà vu
     primed = set()         # filtres dont les résultats exacts ont été enregistrés sans alerte
-    gi, last_err, window = 0, 0, []
-    global_ok = True
+    gi, last_err = 0, 0
 
     def fetch(params):
-        # Le catalogue Vinted est mis en cache par URL. Un paramètre unique
-        # force une lecture fraîche sans nécessiter de compte Vinted.
         params = dict(params)
-        params["_live_refresh"] = str(time.time_ns())
         # Demande à Vinted la fenêtre des nouveautés plutôt que de réutiliser
         # une page de catalogue ancienne.
         params["new_since"] = int(time.time()) - 300
@@ -194,41 +188,38 @@ def _run(log, on_new=None):
 
     def confirm(m, cfg, notify=True):
         """Relit la recherche exacte du filtre ; enregistre et signale les annonces nouvelles."""
-        params = dict(m.params, per_page=40, page=1)
-        items = fetch(params)
-        if items is None:
-            return
-        STATE["confirms"] += 1
+        # 96 annonces par lecture (maximum de l'API) : même coût qu'une petite page, plus de couverture.
+        # Si toute la page est nouvelle, une vague plus grosse est arrivée : on lit les pages suivantes
+        # (jusqu'à `direct_pages_rattrapage`) pour ne rien rater.
         stamp = T.iso(T.now())
         fresh = []
-        for it in items:
-            try:
-                d = T.parse_item(it, client.base)
-            except (KeyError, TypeError, ValueError):
-                continue
-            # En mode direct, on publie une seule annonce par passage. Vinted
-            # renvoie souvent plusieurs nouveautés dans la même réponse ; les
-            # traiter toutes à la fois donne l'impression d'un lot. Les autres
-            # restent dans la réponse et seront publiées au passage suivant.
-            if notify:
-                known = con.execute(
-                    "SELECT 1 FROM items WHERE id=? AND tracker=?", (d["id"], m.name)
-                ).fetchone()
-                if known:
-                    continue
-                T.insert_item(con, m.name, m.domain, d, stamp, live=True)
-                fresh.append(d)
+        pages = 1 + (max(0, int(cfg.get("direct_pages_rattrapage", 2))) if notify else 0)
+        for page in range(1, pages + 1):
+            items = fetch(dict(m.params, per_page=96, page=page))
+            if items is None:
                 break
-            if T.insert_item(con, m.name, m.domain, d, stamp, live=False):
-                fresh.append(d)
-        con.commit()
+            STATE["confirms"] += 1
+            new_here = 0
+            for it in items:
+                try:
+                    d = T.parse_item(it, client.base)
+                except (KeyError, TypeError, ValueError):
+                    continue
+                # Toutes les nouveautés d'un passage sont publiées : le site les affiche
+                # une à une (file d'attente côté navigateur), rien n'attend le passage suivant.
+                if T.insert_item(con, m.name, m.domain, d, stamp, live=notify):
+                    fresh.append(d)
+                    new_here += 1
+            con.commit()
+            if not items or new_here < len(items):
+                break  # on a rejoint des annonces déjà connues : rien d'autre à rattraper
         if not notify or not fresh:
             return
         log(f"Direct « {m.name} » : {len(fresh)} nouvelle(s) annonce(s)")
         STATE["last_new"] = time.time()
         STATE["new_items"] += len(fresh)
         mode = cfg.get("notif_mac", "toutes")
-        for d in fresh:
+        for d in fresh[:5]:  # au-delà, les notifications macOS deviennent du bruit
             est, n, scope, margin, deal = appraise(con, cfg, m.name, d["brand"], d["price"], d.get("total"))
             if mode == "toutes" or (mode == "affaires" and deal):
                 extra = f" · revente ~{est:.0f} € ({n} {scope}) · marge {margin:+.0f} €" if est else ""
@@ -279,12 +270,14 @@ def _run(log, on_new=None):
             names = sorted(matchers)
             m = matchers[names[gi % len(names)]]
             gi += 1
-            before = STATE["confirms"]
+            t0 = time.time()
             confirm(m, cfg)
-            now_t = time.time()
-            STATE["last"] = now_t
+            STATE["last"] = time.time()
             STATE["mode"] = "filtre par filtre"
-            STATE["cycle_s"] = len(names) * (client.delay or 1.0)
+            # Écart minimal optionnel par filtre (0 = aussi vite que la pause adaptative le permet).
+            gap = max(client.delay or 1.0, cfg["direct_intervalle_filtre_s"] / len(names))
+            STATE["cycle_s"] = gap * len(names)
+            time.sleep(max(0, gap - (time.time() - t0)))
         except Exception as e:
             STATE["errors"] += 1
             STATE["last_error"] = str(e)
