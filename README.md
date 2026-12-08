@@ -94,7 +94,11 @@ Chaque modification d'un filtre (critères, activation) augmente sa révision ; 
 - **Nouveauté** = annonce plus récente que la plus récente déjà vue pour ce filtre. Au lancement (et à l'ajout d'un filtre), une première lecture fixe ce repère sans rien signaler : les annonces déjà en ligne ne déclenchent jamais d'alerte.
 - **Rattrapage** : si toute une page de 96 annonces est nouvelle, les pages suivantes sont lues (2 au plus par défaut).
 - **Doublons** : une annonce trouvée par plusieurs filtres n'apparaît et ne notifie qu'une fois (elle compte quand même dans les statistiques de chaque filtre).
-- **Erreurs** : sur 429, 5xx ou coupure réseau, le flux attend 2 s, 4 s, 8 s… jusqu'à 2 min, puis ouvre une nouvelle session après 3 échecs d'affilée.
+- **Erreurs** : sur 429, 5xx ou coupure réseau, le flux attend 2 s, 4 s, 8 s… jusqu'à 2 min (ou la durée demandée par Vinted via `Retry-After`, jusqu'à 10 min), puis ouvre de nouvelles sessions après 3 échecs d'affilée. Aucune attente cachée : l'état « pause » s'affiche dès le premier 429.
+- **Reprise sans perte** : à la fin d'une coupure, chaque filtre relit jusqu'à `direct_pages_reprise` pages (5 × 96 annonces) pour rattraper ce qui a été publié entre-temps. Le repère de chaque filtre est enregistré : après un redémarrage de moins de `direct_reprise_max_min` (30 min), les annonces publiées pendant l'arrêt sont signalées ; au-delà, le filtre est réamorcé sans avalanche.
+- **Un site Vinted = une session et un état** : un filtre sur vinted.be est interrogé sur vinted.be, ses liens pointent vers vinted.be, et une panne de vinted.be (429, 5xx, coupure) ne met en pause que vinted.be : les filtres vinted.fr continuent d'être lus et notifiés. La santé globale devient « dégradé · Partiel » (pastille orange) avec une pastille par site dans le flux direct ; « pause » seulement si tous les sites le sont. Détail par site dans `/api/health` → `domains`.
+- **Fils supervisés** : l'analyse des ventes et le flux direct tournent dans deux fils indépendants. Un fil qui s'arrête (même sur une erreur inattendue) est relancé automatiquement ; un fil figé est signalé (`/api/health` → `threads`). Après un redémarrage de l'application, les deux reprennent : analyse immédiate, flux direct depuis son repère enregistré.
+- **Liens exacts** : `https://<site Vinted>/items/<id>`, sans paramètres de suivi. Un lien vers un autre site ou une autre annonce (API, extension d'un bot) est remplacé par le lien canonique, et la page ne notifie jamais un lien non conforme.
 - **Santé** : pastille à côté de « Flux direct » (vert = OK, orange = dégradé, rouge = pause) et détail sur `http://localhost:8765/api/health`.
 
 ## Notifications
@@ -103,14 +107,21 @@ Chaque modification d'un filtre (critères, activation) augmente sa révision ; 
 - **Page « Flux direct » ouverte** (avec la permission du navigateur) : c'est le navigateur qui notifie. Les notifications macOS sont alors suspendues pour éviter les doublons.
 - **Page fermée** : notifications macOS. Pour qu'un clic ouvre l'annonce, installe une fois `brew install terminal-notifier`. Sans lui, macOS ne sait pas ouvrir un lien depuis une notification : l'annonce s'ouvre alors directement dans le navigateur (`mac_secours`: `ouvrir`), ou rien ne se passe (`aucun`).
 - **Bouton « Notifications : activées / coupées »** : coupe ou réactive tout (navigateur et macOS) sans changer le mode `toutes` / `affaires`. Les annonces continuent d'arriver dans le flux.
+  Le bouton affiche toujours l'état confirmé par le serveur : pendant la requête il est désactivé (pas de double clic), et en cas d'échec il l'indique et garde l'état précédent. Un changement de mode dans `config.json` est pris en compte sans recharger la page.
+- **Plusieurs onglets** ouverts sur le flux : une seule notification par annonce (registre partagé entre onglets).
 
 ## Tests
 
 ```bash
 python3 -m unittest discover -s tests -p "test_*.py"   # flux direct, filtres, site local (aucune requête Vinted)
-python3 tests/browser_notifications.py                 # scénarios navigateur (nécessitent Playwright + Chromium)
+python3 -m pip install -r requirements-dev.txt && python3 -m playwright install chromium
+python3 tests/browser_notifications.py                 # scénarios navigateur
 python3 tests/browser_filters.py
+python3 tests/browser_domains.py
+VT_ARTIFACTS=artifacts python3 tests/browser_filters.py  # + captures, trace Playwright, console, resultats.json
 ```
+
+La CI GitHub (`.github/workflows/tests.yml`) lance à chaque push : compilation, pyflakes, tests unitaires et API, puis les trois scénarios navigateur dans Chromium. Les artefacts « diagnostic-navigateur » (captures des états clés, capture de chaque vérification ratée, trace Playwright, journal de console) sont conservés 14 jours, et le résumé de chaque scénario s'affiche dans l'onglet de l'exécution.
 
 ## Réglages (`config.json`)
 
@@ -132,6 +143,9 @@ python3 tests/browser_filters.py
 | `direct_intervalle_filtre_s` | 0 | Flux direct : écart minimal entre deux lectures d'un même filtre (0 = au plus vite) |
 | `direct_pages_rattrapage` | 2 | Flux direct : pages lues en plus quand toute une page est nouvelle (grosse vague) |
 | `direct_backoff_max_s` | 120 | Flux direct : attente maximale après des erreurs répétées (429, 5xx, réseau) |
+| `direct_retry_after_max_s` | 600 | Durée maximale d'un `Retry-After` de Vinted respecté |
+| `direct_reprise_max_min` | 30 | Après un arrêt plus court, reprise sans perte ; au-delà, réamorçage |
+| `direct_pages_reprise` | 5 | Pages relues au plus pour rattraper une coupure |
 | `notifications` | true | Interrupteur général des notifications (bouton du flux direct) |
 | `notif_mac` | toutes | `toutes`, `affaires` (bonnes affaires seulement) ou `aucune` |
 | `notif_max_par_passage` | 5 | Notifications au plus par lecture d'un filtre (les autres restent dans le flux) |

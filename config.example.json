@@ -20,5 +20,8 @@
   "reco_ventes_min": 5,
   "reco_ecart_min_eur": 3,
   "frais_protection_pct": 5,
-  "frais_protection_fixe": 0.7
+  "frais_protection_fixe": 0.7,
+  "direct_retry_after_max_s": 600,
+  "direct_reprise_max_min": 30,
+  "direct_pages_reprise": 5
 }

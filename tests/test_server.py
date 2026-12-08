@@ -174,7 +174,8 @@ class ServerCase(unittest.TestCase):
     def test_feed_page_notification_contract(self):
         html = self.get("/feed")[1]
         self.assertIn("tag:'vinted-'+c.id", html)                      # une notification par annonce
-        self.assertIn("window.open(c.url,'_blank')", html)             # clic = URL exacte
+        self.assertIn("const url=exactUrl(c.url);if(!url)return;", html)  # lien vérifié avant de notifier
+        self.assertIn("window.open(url,'_blank')", html)               # clic = URL exacte
         self.assertIn("notified.has(c.id)", html)                      # jamais deux fois la même
 
 

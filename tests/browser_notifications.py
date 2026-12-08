@@ -14,6 +14,7 @@ from http.server import ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from helpers import T, L, TempEnv, add_tracker, item  # noqa: E402
 import server as S  # noqa: E402
+from browser_common import Run  # noqa: E402
 
 STUB = """
 window.__notes = []; window.__opened = [];
@@ -46,17 +47,13 @@ def main():
     srv = ThreadingHTTPServer(("127.0.0.1", 0), S.Handler)
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    checks = []
-
-    def check(name, ok, detail=""):
-        checks.append(ok)
-        print(("OK   " if ok else "ÉCHEC"), name, detail)
+    run = Run("notifications")
+    check = run.check
 
     with sync_playwright() as p:
         b = p.chromium.launch()
-        page = b.new_page()
-        errors = []
-        page.on("pageerror", lambda e: errors.append(str(e)))
+        ctx = run.new_context(b, viewport={"width": 1400, "height": 950})
+        page = run.page = ctx.new_page()
         page.add_init_script(STUB)
         page.goto(base + "/feed")
         page.wait_for_timeout(1500)
@@ -91,13 +88,62 @@ def main():
         page.reload()
         page.wait_for_timeout(1500)
         check("après rechargement : pas de rejeu des anciennes annonces", page.evaluate("window.__notes.length") == 0)
-        check("aucune erreur JavaScript", not errors, str(errors))
-        b.close()
-    srv.shutdown()
-    con.close()
-    env.close()
-    print(f"\n{sum(checks)}/{len(checks)} vérifications réussies")
-    sys.exit(0 if all(checks) else 1)
+        # --- bouton : échec serveur = état inchangé et message visible
+        page.route("**/notifications", lambda route: route.fulfill(status=500, body="boom"))
+        page.click("#notifToggle")
+        page.wait_for_timeout(400)
+        check("bouton : échec affiché", "Échec" in page.inner_text("#notifToggle"), page.inner_text("#notifToggle"))
+        check("bouton : état serveur inchangé après échec", T.load_config()["notifications"] is True)
+        page.unroute("**/notifications")
+        page.wait_for_timeout(3200)
+        check("bouton : libellé rétabli", page.inner_text("#notifToggle") == "Notifications : activées")
+        # double clic rapide : une seule requête en vol, état final cohérent avec le serveur
+        hits = []
+        page.on("request", lambda r: hits.append(r.url) if r.url.endswith("/notifications") else None)
+        page.dblclick("#notifToggle")
+        page.wait_for_timeout(800)
+        check("bouton : pas de double requête", len(hits) == 1, str(len(hits)))
+        server_state = T.load_config()["notifications"]
+        check("bouton : affichage = état serveur", ("activées" if server_state else "coupées") in page.inner_text("#notifToggle"))
+        if not server_state:
+            page.click("#notifToggle")
+            page.wait_for_timeout(500)
+
+        # --- mode « affaires » changé côté serveur : pris en compte sans recharger
+        T.save_config({"notif_mac": "affaires"})
+        page.wait_for_timeout(1500)
+        n0 = page.evaluate("window.__notes.length")
+        publish(con, "A", 505)
+        page.wait_for_timeout(2000)
+        check("mode affaires : annonce ordinaire non notifiée", page.evaluate("window.__notes.length") == n0)
+        T.save_config({"notif_mac": "toutes"})
+        page.wait_for_timeout(1500)
+
+        # --- lien non conforme : jamais de notification vers un autre site
+        d = T.parse_item(item(506), "https://www.vinted.fr")
+        d["url"] = "https://phishing.example/items/506"
+        T.insert_item(con, "A", "www.vinted.fr", d, T.iso(T.now()))
+        T.mark_live(con, 506, "A")
+        con.commit()
+        page.wait_for_timeout(2000)
+        check("lien étranger : pas de notification", "vinted-506" not in page.evaluate("window.__notes.map(n=>n.opts.tag)"))
+
+        # --- deux onglets ouverts : une seule notification pour une même annonce
+        page2 = ctx.new_page()   # même navigateur (contexte partagé), 2e onglet
+        page2.add_init_script(STUB)
+        page2.goto(base + "/feed")
+        page2.wait_for_timeout(1500)
+        publish(con, "A", 507)
+        page.wait_for_timeout(2500)
+        both = page.evaluate("window.__notes.filter(n=>n.opts.tag==='vinted-507').length") + \
+            page2.evaluate("window.__notes.filter(n=>n.opts.tag==='vinted-507').length")
+        check("deux onglets : une seule notification", both == 1, str(both))
+        run.snap("flux-direct", full_page=False)
+        check("aucune erreur JavaScript", not run.js_errors(), str(run.js_errors()))
+        srv.shutdown()
+        con.close()
+        env.close()
+        run.finish()
 
 
 if __name__ == "__main__":
