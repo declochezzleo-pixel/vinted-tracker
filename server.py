@@ -21,6 +21,9 @@ from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlparse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tracker as T  # noqa: E402
 import live as L  # noqa: E402
+import filtres as F  # noqa: E402
+import bots as B  # noqa: E402
+import ui_filtres as UF  # noqa: E402
 
 PORT = 8765
 LOGS = collections.deque(maxlen=300)
@@ -403,10 +406,17 @@ tbody tr:hover td{background:#1b1f28}
 .step em,.form label em{font-style:normal;color:var(--mute);font-weight:400}
 .prices{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
 @media(max-width:1100px){main{padding:28px 24px}.two{grid-template-columns:1fr}.newgrid{grid-template-columns:1fr}.preview{position:static}}
-@media(max-width:900px){.app{grid-template-columns:1fr}aside{position:static;height:auto}.grid{grid-template-columns:1fr}}
+@media(max-width:900px){.app{grid-template-columns:1fr}.grid{grid-template-columns:1fr}
+body>.app>aside{position:sticky;top:0;z-index:30;height:auto;flex-direction:row;align-items:center;gap:4px;padding:10px 12px;
+overflow-x:auto;border-right:0;border-bottom:1px solid var(--line)}
+body>.app>aside .logo{padding:0 8px 0 0;font-size:0;gap:0}body>.app>aside .logo .mark{font-size:12px}
+body>.app>aside .navh,body>.app>aside .side-foot,body>.app>aside a.nav[href^="/t?"]{display:none}
+body>.app>aside .nav{white-space:nowrap;padding:7px 10px;flex:none}body>.app>aside .newbtn{margin:0;flex:none;padding:7px 10px;white-space:nowrap}}
 @media(max-width:640px){main{padding:22px 14px 48px}.top{flex-direction:column}.filter-form-grid{grid-template-columns:1fr}
 .fgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.fb{padding:10px}.ft{font-size:12.5px}.fp b{font-size:16px}}
 """
+CSS += UF.CSS
+
 
 
 # ================================================================ gabarit
@@ -435,11 +445,11 @@ def layout(con, active, title, body, msg="", kind="ok"):
 <aside>
   <a class="logo" href="/"><span class="mark">VT</span>Vinted Tracker</a>
   <a class="nav {'on' if active == '__feed' else ''}" href="/feed"><span class="t">Flux direct</span><span class="hdot {L.health()[0]}" id="hdot" title="{esc(L.health()[1])}"></span></a>
-  <a class="nav {'on' if active == '__filters' else ''}" href="/filters"><span class="t">Filtres</span></a>
+  <a class="nav {'on' if active == '__filters' else ''}" href="/filters"><span class="t">Filtres d'achat</span></a>
   <a class="nav {'on' if active == '__home' else ''}" href="/"><span class="t">Vue d'ensemble</span></a>
   <div class="navh">Trackers</div>
   {nav or '<div class="sub" style="padding:0 10px">Aucun tracker</div>'}
-  <a class="newbtn" href="/new">+ Nouveau tracker</a>
+  <a class="newbtn" href="/filters/new">+ Nouveau filtre</a>
   <div class="side-foot">
     <div><span class="dot {'on' if running else ''}" id="dot"></span><span id="stxt">{esc(stxt)}</span></div>
     <form method="post" action="/run"><button class="btn full" type="submit">Analyser maintenant</button></form>
@@ -984,30 +994,6 @@ f.addEventListener('input',()=>{{clearTimeout(t);t=setTimeout(up,250);}});up();}
     return layout(con, "__new", "Nouveau tracker", body)
 
 
-def page_filters(con):
-    rows = con.execute("SELECT * FROM trackers ORDER BY name COLLATE NOCASE").fetchall()
-    items = []
-    for t in rows:
-        count = con.execute("SELECT COUNT(*) FROM items WHERE tracker=?", (t["name"],)).fetchone()[0]
-        recent = con.execute("SELECT COUNT(*) FROM items WHERE tracker=? AND live_seen=1 AND first_seen >= datetime('now','-24 hours')", (t["name"],)).fetchone()[0]
-        live = (t["live"] if "live" in t.keys() else 1) != 0
-        criteria = criteria_labels(t["url"], brand_names(con, t["name"]))
-        items.append(f"""<div class="filter-row" data-name="{esc(t['name'].lower())}">
-          <div class="filter-name"><a href="/t?name={quote(t['name'])}">{esc(t['name'])}</a></div>
-          <div class="filter-criteria">{''.join(f'<span title="{esc(c)}">{esc(c)}</span>' for c in criteria[:6])}</div>
-          <div class="filter-activity"><b>{recent}</b> nouvelles<br><small>{count} suivies</small></div>
-          <div class="filter-activity">{T.parse_iso(t['created_at']).astimezone().strftime('%d/%m/%Y')}</div>
-          <div><form method="post" action="/live"><input type="hidden" name="name" value="{esc(t['name'])}"><label class="switch" title="Activer ou désactiver le direct"><input type="checkbox" onchange="this.form.submit()" {'checked' if live else ''}><span class="slider"></span></label></form></div>
-          <div><a class="btn" href="/t?name={quote(t['name'])}">Ouvrir</a></div>
-        </div>""")
-    body = f"""<div class="top"><div><h1>Filtres</h1><p class="sub">Gère tes recherches, leur activité et leur flux direct.</p></div><a class="btn pri" href="/new">+ Nouveau filtre</a></div>
-    <div class="filters-toolbar"><input id="filterSearch" placeholder="Rechercher un filtre…"><span class="sub">{len(rows)} filtre(s)</span></div>
-    <div class="filter-table"><div class="filter-row filter-head"><div>Nom</div><div>Critères</div><div>Activité</div><div>Créé le</div><div>Direct</div><div></div></div>
-    {''.join(items) or '<div class="empty">Aucun filtre. Crée ton premier filtre pour commencer.</div>'}</div>
-    <script>(()=>{{const q=document.getElementById('filterSearch');q.oninput=()=>document.querySelectorAll('.filter-row[data-name]').forEach(r=>r.style.display=r.dataset.name.includes(q.value.toLowerCase())?'':'none')}})();</script>"""
-    return layout(con, "__filters", "Filtres", body)
-
-
 # ================================================================ serveur
 
 class Handler(BaseHTTPRequestHandler):
@@ -1028,6 +1014,188 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Location", to + (f"{sep}msg={quote(msg)}&kind={kind}" if msg else ""))
         self.end_headers()
 
+    def send_json(self, obj, code=200, extra_headers=None):
+        data = B.dumps(obj)
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def send_download(self, data, ctype, filename):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    # -- pont local des bots (extension V-Tools / Kops) ---------------------------------
+    def bot_route(self, method):
+        """/api/bots/<bot>/<action>. Jeton obligatoire ; ouvert aux origines d'extension (CORS)."""
+        parts = urlparse(self.path).path.strip("/").split("/")
+        if len(parts) != 4 or parts[:2] != ["api", "bots"]:
+            return False
+        bot, action = parts[2], parts[3]
+        origin = self.headers.get("Origin") or ""
+        cors = {"Access-Control-Allow-Origin": origin} if origin.startswith(
+            ("chrome-extension://", "moz-extension://", "safari-web-extension://", "http://localhost", "http://127.0.0.1")) else {}
+        if method == "OPTIONS":
+            self.send_response(204)
+            for k, v in dict(cors, **{"Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                                      "Access-Control-Allow-Headers": "Content-Type, X-VT-Token"}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            return True
+        adapter = B.ADAPTERS.get(bot)
+        if not adapter:
+            return self.send_json({"error": f"bot inconnu : {bot}"}, 404, cors) or True
+        if not B.check_token(self.headers.get("X-VT-Token")):
+            return self.send_json({"error": "jeton manquant ou invalide (X-VT-Token)"}, 401, cors) or True
+        payload = {}
+        if method == "POST":
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                payload = json.loads(self.rfile.read(n).decode("utf-8") or "{}") if n else {}
+                if not isinstance(payload, dict):
+                    raise ValueError("objet JSON attendu")
+            except ValueError as e:
+                return self.send_json({"error": f"JSON invalide : {e}"}, 400, cors) or True
+        con = T.db()
+        try:
+            if method == "GET" and action == "filters":
+                return self.send_json(adapter.filters(con), 200, cors) or True
+            if method == "POST" and action == "hello":
+                adapter.hello(con, payload)
+                return self.send_json({"ok": True, "status": adapter.status(con)}, 200, cors) or True
+            if method == "POST" and action == "ack":
+                adapter.ack(con, payload)
+                return self.send_json({"ok": True}, 200, cors) or True
+            if method == "POST" and action == "hits":
+                res = adapter.hits(con, payload)
+                if res["saved"]:
+                    log(f"{adapter.label} : {res['saved']} annonce(s) remontée(s)")
+                return self.send_json(dict(res, ok=True), 200, cors) or True
+            return self.send_json({"error": "action inconnue"}, 404, cors) or True
+        except ValueError as e:
+            return self.send_json({"error": str(e)}, 400, cors) or True
+        finally:
+            con.close()
+
+    def filters_post(self, f):
+        cfg = T.load_config()
+        con = T.db()
+        path = urlparse(self.path).path
+        name = f.get("name", "")
+        try:
+            if path in ("/api/filters/preview", "/filters/save"):
+                editing = f.get("editing") or None
+                if editing and not F.get(con, editing):
+                    return self.redirect("/filters", "Filtre introuvable.", "err")
+                data, errors, warnings = F.from_form(con, f, self.multi)
+                errors += F.validate(con, data, editing)
+                if path == "/api/filters/preview":
+                    if not f.get("name"):
+                        errors = [e for e in errors if e != "Donne un nom au filtre."]
+                    c = data["criteria"]
+                    return self.send_json({"url": F.url_from_criteria(c), "errors": errors, "warnings": warnings,
+                                           "pills": [t for _, t in F.pills(con, c, data["meta"])],
+                                           "niche": F.niche_preview(con, cfg, c, editing)})
+                if errors:
+                    body = UF.page_form(con, cfg, data, editing, errors, warnings)
+                    return self.send_html(layout(con, "__filters", "Filtre", body), 400)
+                saved = F.save(con, data, editing)
+                log(f"Filtre « {saved} » {'modifié' if editing else 'créé'}")
+                WAKE.set()
+                note = (" " + " ".join(warnings)) if warnings else ""
+                return self.redirect("/filters", f"Filtre « {saved} » {'enregistré' if editing else 'créé'}.{note}")
+            if path == "/api/filters/parse":
+                try:
+                    c = F.criteria_from_url(f.get("url", ""))
+                except ValueError as e:
+                    return self.send_json({"error": str(e)})
+                lab = {k: {i: F.labels(con, k).get(i) for i in c[k] if F.labels(con, k).get(i)} for k in ("brand", "size", "catalog")}
+                return self.send_json({"criteria": c, "url": F.url_from_criteria(c), "labels": lab,
+                                       "name": F.default_name(c)})
+            if path == "/filters/import":
+                try:
+                    entries = F.parse_import(f.get("text", ""))
+                except ValueError as e:
+                    return self.redirect("/filters", str(e), "err")
+                folder = f.get("folder", "").strip() or None
+                rep = F.run_import(con, entries, f.get("conflict", "rename"), folder, source="import")
+                log(f"Import : {len(rep['created'])} créé(s), {len(rep['skipped'])} ignoré(s), {len(rep['errors'])} refusé(s)")
+                WAKE.set()
+                return self.send_html(layout(con, "__filters", "Import", UF.page_import_report(rep)))
+            if path == "/filters/import/undo":
+                try:
+                    names = F.undo_import(con, f.get("batch", ""))
+                except ValueError as e:
+                    return self.redirect("/filters", str(e), "err")
+                log(f"Import annulé : {len(names)} filtre(s) retiré(s)")
+                return self.redirect("/filters", f"Import annulé : {len(names)} filtre(s) retiré(s).")
+            row = F.get(con, name)
+            if not row:
+                if path == "/filters/toggle":
+                    return self.send_json({"error": "filtre introuvable"}, 404)
+                return self.redirect("/filters", "Filtre introuvable.", "err")
+            if path == "/filters/toggle":
+                try:
+                    F.toggle(con, name, f.get("field", ""))
+                except ValueError:
+                    return self.send_json({"error": "champ inconnu"}, 400)
+                row = F.get(con, name)
+                return self.send_json({"name": name, "active": bool(row["active"]), "live": bool(row["live"]),
+                                       "bot_vtools": bool(row["bot_vtools"]), "bot_kops": bool(row["bot_kops"])})
+            if path == "/filters/delete":
+                F.delete(con, name)
+                log(f"Filtre « {name} » supprimé")
+                return self.redirect("/filters", f"« {name} » supprimé.")
+            if path == "/filters/duplicate":
+                c = F.criteria_from_url(row["url"])
+                new = F._free_name(con, f"{name} (copie)"[:60], set())
+                F.save(con, {"name": new, "folder": row["folder"] or "", "criteria": c, "active": False,
+                             "live": bool(row["live"]), "bot_vtools": bool(row["bot_vtools"]),
+                             "bot_kops": bool(row["bot_kops"]), "meta": F.meta_of(row)})
+                return self.redirect(f"/filters/edit?name={quote(new)}", "Copie créée (inactive) : ajuste-la puis active-la.")
+            if path == "/filters/apply-reco":
+                r = F.recommend(con, cfg, row)
+                if not r["ok"]:
+                    return self.redirect("/filters", r["reason"], "err")
+                F.set_price_max(con, name, r["price"])
+                row = F.get(con, name)
+                notes = []
+                for k, a in B.ADAPTERS.items():
+                    if row[a.column] and row["active"]:
+                        st = a.status(con)
+                        notes.append(f"{a.label} : " + ("nouvelle révision disponible pour l'extension." if st["connected"]
+                                                         else "non connecté, la mise à jour partira à sa prochaine connexion."))
+                log(f"Filtre « {name} » : prix max → {r['price']} € (recommandation)")
+                return self.redirect("/filters", f"« {name} » : prix max mis à {r['price']} €. " + " ".join(notes))
+            if path == "/filters/sync":
+                con.execute("UPDATE trackers SET rev=COALESCE(rev,1)+1 WHERE name=?", (name,))
+                con.commit()
+                parts = []
+                for k, a in B.ADAPTERS.items():
+                    if not row[a.column]:
+                        continue
+                    st = a.status(con)
+                    parts.append(f"{a.label} : " + ("révision envoyée à l'extension." if st["connected"]
+                                                     else "non connecté, rien n'est envoyé pour l'instant."))
+                return self.redirect("/filters", " ".join(parts) or "Aucun bot activé pour ce filtre.",
+                                     "ok" if parts else "err")
+            return self.send_html("Introuvable", 404)
+        finally:
+            con.close()
+
+    def do_OPTIONS(self):
+        if not self.bot_route("OPTIONS"):
+            self.send_response(404)
+            self.end_headers()
+
     def form(self):
         n = int(self.headers.get("Content-Length") or 0)
         q = parse_qs(self.rfile.read(n).decode("utf-8"))
@@ -1044,6 +1212,7 @@ class Handler(BaseHTTPRequestHandler):
                 active = con.execute("SELECT COUNT(*) FROM trackers WHERE COALESCE(live,1)=1").fetchone()[0]
                 items = con.execute("SELECT COUNT(*) FROM items").fetchone()[0]
                 sold = con.execute("SELECT COUNT(*) FROM items WHERE status='sold'").fetchone()[0]
+                bots_status = {k: {x: v[x] for x in ("state", "connected", "text")} for k, v in B.statuses(con).items()}
             finally:
                 con.close()
             live_state = L.STATE
@@ -1057,6 +1226,7 @@ class Handler(BaseHTTPRequestHandler):
                 "uptime_s": round(time.time() - STARTED_AT),
                 "server": {"running": True, "analysis_running": STATE["running"]},
                 "trackers": {"total": trackers, "direct": active},
+                "bots": bots_status,
                 "items": {"total": items, "sold": sold},
                 "live": {k: live_state.get(k) for k in ("on", "filters", "primed", "requests", "new_items", "notified", "dupes",
                                                          "errors", "fail_streak", "reconnects", "backoff_until", "last_ok",
@@ -1077,9 +1247,22 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if u.path.startswith("/api/bots/"):
+            if not self.bot_route("GET"):
+                self.send_json({"error": "introuvable"}, 404)
+            return
         cfg = T.load_config()
         con = T.db()
         try:
+            if u.path in ("/filters/export.json", "/filters/export.txt"):
+                names = [q["name"]] if q.get("name") else None
+                if u.path.endswith(".json"):
+                    data = json.dumps(F.export_all(con, names), ensure_ascii=False, indent=2).encode("utf-8")
+                    fname = ("filtre_" + "".join(c if c.isalnum() else "_" for c in q["name"])) if names else "filtres"
+                    return self.send_download(data, "application/json; charset=utf-8", f"{fname}.json")
+                rows = F.export_all(con, names)["filters"]
+                data = ("".join(f"# {r['name']}{' · ' + r['folder'] if r['folder'] else ''}\n{r['url']}\n" for r in rows)).encode("utf-8")
+                return self.send_download(data, "text/plain; charset=utf-8", "filtres_vinted.txt")
             if u.path == "/api/feed":
                 try:
                     after = int(q.get("after", "0"))
@@ -1113,10 +1296,14 @@ class Handler(BaseHTTPRequestHandler):
                 html_ = page_feed(con, cfg)
             elif u.path == "/":
                 html_ = page_home(con, cfg)
-            elif u.path == "/new":
-                html_ = page_new(con)
+            elif u.path in ("/new", "/filters/new"):
+                html_ = layout(con, "__new", "Nouveau filtre", UF.page_form(con, cfg))
+            elif u.path == "/filters/edit":
+                if not F.get(con, q.get("name", "")):
+                    return self.redirect("/filters", "Filtre introuvable.", "err")
+                html_ = layout(con, "__filters", "Modifier un filtre", UF.page_form(con, cfg, editing=q["name"]))
             elif u.path == "/filters":
-                html_ = page_filters(con)
+                html_ = layout(con, "__filters", "Filtres d'achat", UF.page_list(con, cfg))
             elif u.path == "/t":
                 html_ = page_tracker(con, cfg, q.get("name", ""))
                 if html_ is None:
@@ -1130,10 +1317,16 @@ class Handler(BaseHTTPRequestHandler):
             con.close()
 
     def do_POST(self):
+        if self.path.startswith("/api/bots/"):  # pont des extensions : protégé par jeton, pas par l'origine
+            if not self.bot_route("POST"):
+                self.send_json({"error": "introuvable"}, 404)
+            return
         origin = self.headers.get("Origin") or ""
         if origin and not origin.startswith(("http://localhost", "http://127.0.0.1")):
             return self.send_html("Refusé", 403)
         f = self.form()
+        if self.path.startswith("/filters/") or self.path.startswith("/api/filters/"):
+            return self.filters_post(f)
         if self.path == "/notifications":
             # Interrupteur général : ne touche pas au mode (toutes / affaires) choisi dans config.json
             on = f.get("enabled") == "1"
