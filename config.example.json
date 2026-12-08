@@ -1,0 +1,15 @@
+{
+  "pages_max": 10,
+  "intervalle_cycle_minutes": 10,
+  "intervalle_verif_heures": 12,
+  "max_verifs_par_cycle": 80,
+  "duree_suivi_jours": 30,
+  "pause_min_s": 0.8,
+  "pause_max_s": 30,
+  "min_annonces_marque": 5,
+  "direct_pause_s": 0.8,
+  "direct_pages_rattrapage": 3,
+  "alerte_marge_min_eur": 15,
+  "alerte_marge_min_pct": 25,
+  "notif_mac": "toutes"
+}
