@@ -14,6 +14,7 @@ Flux direct : les nouvelles annonces de chaque filtre, dès leur mise en ligne.
 * Erreurs (429, 5xx, réseau) : attente exponentielle jusqu'à `direct_backoff_max_s`, nouvelle session
   Vinted après 3 échecs d'affilée. État de santé : `health()` et `/api/health`.
 """
+import collections
 import os
 import shutil
 import statistics
@@ -26,7 +27,7 @@ STATE = {"on": False, "mode": "—", "delay": None, "filters": 0, "primed": 0,
          "last": None, "confirms": 0, "requests": 0, "new_items": 0, "errors": 0, "dupes": 0,
          "notified": 0, "reconnects": 0, "fail_streak": 0, "backoff_until": None, "last_ok": None,
          "last_error": None, "last_status": None, "last_request": None, "last_new": None, "cycle_s": None,
-         "browser_notif_at": None}
+         "browser_notif_at": None, "outage_since": None, "last_recovery": None}
 _est_cache = {}
 
 
@@ -153,11 +154,20 @@ def health(now=None):
 class Watch:
     """Un filtre suivi en direct : paramètres API + seuil d'identifiant (hwm)."""
 
-    def __init__(self, t):
+    def __init__(self, t, resume_max_s=None, now=None):
         self.name, self.url = t["name"], t["url"]
         self.domain, self.params = T.url_to_params(t["url"])
         self.hwm = None       # plus grand identifiant vu ; None = pas encore amorcé
         self.primed = False
+        self.resuming = False
+        # Reprise après un redémarrage (flux ou application) : le repère enregistré est réutilisé s'il est
+        # récent, pour rattraper sans perte les annonces publiées pendant l'interruption. Trop ancien, on
+        # réamorce plutôt que de déverser des heures d'annonces.
+        keys = t.keys() if hasattr(t, "keys") else []
+        if resume_max_s and "live_hwm" in keys and t["live_hwm"] and t["live_hwm_at"]:
+            age = (now or T.now()) - T.parse_iso(t["live_hwm_at"])
+            if age.total_seconds() <= resume_max_s:
+                self.hwm, self.primed, self.resuming = int(t["live_hwm"]), True, True
 
 
 # ---------------------------------------------------------------- boucle
@@ -166,6 +176,8 @@ class Feed:
     """Une itération = un filtre relu. `step()` renvoie le temps d'attente avant la suivante.
     Le client Vinted, l'horloge et le notifieur sont injectables pour les tests."""
 
+    ANNOUNCED_MAX = 20000
+
     def __init__(self, log, con=None, client_factory=None, notifier=None, on_new=None, clock=time.time):
         self.log = log
         self.con = con or T.db()
@@ -173,52 +185,85 @@ class Feed:
         self.notifier = notifier or mac_notify
         self.on_new = on_new
         self.clock = clock
-        self.client = None
+        self.clients = {}         # une session par site Vinted (vinted.fr, vinted.be…)
         self.watches = {}
         self.loaded_at = 0
         self.gi = 0
         self.last_err_log = 0
-        self.announced = set()   # identifiants déjà signalés pendant cette session
+        self.announced = collections.OrderedDict()   # identifiants déjà signalés (borné)
+        self.catch_up = set()                         # filtres à rattraper en profondeur après une coupure
+
+    @property
+    def client(self):
+        """Compatibilité : première session ouverte (ou None)."""
+        return next(iter(self.clients.values()), None)
+
+    def client_for(self, domain):
+        c = self.clients.get(domain)
+        if c is None:
+            c = self.client_factory(domain, dict(self.cfg, pause_min_s=self.cfg["direct_pause_s"]))
+            c.inline_retry = False   # l'attente est gérée ici, visible dans l'état de santé
+            self.clients[domain] = c
+        c.cfg["pause_min_s"] = self.cfg["direct_pause_s"]
+        return c
 
     # -- requêtes ---------------------------------------------------------------
-    def fetch(self, params):
+    def fetch(self, w, params):
         """Liste d'annonces (hors promues), ou None en cas d'échec. Ne lève jamais d'exception."""
         params = dict(params)
         params["new_since"] = int(self.clock()) - 300
         STATE["requests"] += 1
         STATE["last_request"] = self.clock()
         try:
-            r = self.client.search(params)
-            STATE["delay"] = self.client.delay
+            client = self.client_for(w.domain)
+            r = client.search(params)
+            STATE["delay"] = client.delay
             STATE["last_status"] = r.status_code
             if r.status_code != 200:
-                return self._fail(f"HTTP {r.status_code}", r.status_code)
+                return self._fail(f"HTTP {r.status_code}", r.status_code, T.retry_after(r))
             items = [it for it in (r.json() or {}).get("items") or [] if not it.get("promoted")]
         except Exception as e:  # réseau, JSON invalide…
             STATE["last_status"] = None
             return self._fail(f"{type(e).__name__}: {e}"[:160], None)
+        if STATE["fail_streak"] and STATE.get("outage_since"):
+            STATE["last_recovery"] = {"after_s": round(self.clock() - STATE["outage_since"]),
+                                      "failures": STATE["fail_streak"], "at": self.clock(), "items": 0}
+            self.log(f"Flux direct rétabli après {STATE['last_recovery']['after_s']} s "
+                     f"({STATE['fail_streak']} échec(s))")
+            # chaque filtre rattrape, à sa prochaine lecture, ce qui a été publié pendant la coupure
+            self.catch_up = {n for n, x in self.watches.items() if x.primed}
         STATE["fail_streak"] = 0
+        STATE["outage_since"] = None
         STATE["backoff_until"] = None
         STATE["last_ok"] = self.clock()
         STATE["last_error"] = None
         return items
 
-    def _fail(self, msg, status):
+    def _fail(self, msg, status, retry_after=None):
         cfg = self.cfg
         STATE["errors"] += 1
         STATE["fail_streak"] += 1
         STATE["last_error"] = msg
+        if not STATE.get("outage_since"):
+            STATE["outage_since"] = self.clock()
         n = STATE["fail_streak"]
         # 1er échec : on réessaie au passage suivant. Ensuite 2, 4, 8… s, plafonné.
+        # Sur 429/503, Vinted peut indiquer combien attendre (Retry-After) : on le respecte (borné).
+        wait = 0
         if n >= 2 or status == 429:
             wait = min(cfg["direct_backoff_max_s"], 2 ** min(n, 10))
+        if status == 429:
+            wait = max(wait, 5)
+        if retry_after:
+            wait = max(wait, min(retry_after, cfg.get("direct_retry_after_max_s", 600)))
+        if wait:
             STATE["backoff_until"] = self.clock() + wait
-        # Session probablement grillée (jeton expiré, blocage) : on repart d'une session neuve.
+        # Session probablement grillée (jeton expiré, blocage) : on repart de sessions neuves.
         if n >= 3 and (status in (401, 403) or status is None or n % 3 == 0):
-            self.client = None
+            self.clients.clear()
             STATE["reconnects"] += 1
         if self.clock() - self.last_err_log > 60:
-            self.log(f"Flux direct : {msg} ({n} échec(s) d'affilée)")
+            self.log(f"Flux direct : {msg} ({n} échec(s) d'affilée)" + (f", reprise dans {wait} s" if wait else ""))
             self.last_err_log = self.clock()
         return None
 
@@ -226,10 +271,17 @@ class Feed:
     def poll(self, w, notify=True):
         """Relit le filtre. Amorçage (notify=False) : fixe le seuil sans rien signaler."""
         stamp = T.iso(T.now())
-        pages = 1 + (max(0, int(self.cfg.get("direct_pages_rattrapage", 2))) if (notify and w.primed) else 0)
+        extra = int(self.cfg.get("direct_pages_rattrapage", 2))
+        # Rattrapage profond : reprise après redémarrage, filtre pas encore relu depuis la fin d'une coupure,
+        # ou coupure en cours (cette lecture est peut-être celle qui la termine).
+        deep = w.resuming or w.name in self.catch_up or STATE["fail_streak"] > 0
+        if deep:
+            # après une interruption : rattrapage plus profond, mais toujours borné
+            extra = max(extra, int(self.cfg.get("direct_pages_reprise", 5)) - 1)
+        pages = 1 + (max(0, extra) if (notify and w.primed) else 0)
         fresh, top, ok = [], w.hwm, False
         for page in range(1, pages + 1):
-            items = self.fetch(dict(w.params, per_page=96, page=page))
+            items = self.fetch(w, dict(w.params, per_page=96, page=page))
             if items is None:
                 break
             ok = True
@@ -237,7 +289,7 @@ class Feed:
             all_new = bool(items)
             for it in items:
                 try:
-                    d = T.parse_item(it, self.client.base)
+                    d = T.parse_item(it, "https://" + w.domain)
                 except (KeyError, TypeError, ValueError):
                     continue
                 T.insert_item(self.con, w.name, w.domain, d, stamp, live=False)
@@ -256,9 +308,27 @@ class Feed:
         if not w.primed:
             w.primed = True
             w.hwm = top if top is not None else 0
+            self.save_hwm(w)
             return []
+        if deep:
+            w.resuming = False
+            self.catch_up.discard(w.name)
+            if fresh:
+                self.log(f"Reprise « {w.name} » : {len(fresh)} annonce(s) publiée(s) pendant l'interruption rattrapée(s)")
+            if STATE.get("last_recovery"):
+                STATE["last_recovery"]["items"] += len(fresh)
         w.hwm = top if top is not None else w.hwm
+        self.save_hwm(w)
         return fresh
+
+    def save_hwm(self, w):
+        """Repère persistant : survit à un redémarrage du flux ou de l'application."""
+        try:
+            self.con.execute("UPDATE trackers SET live_hwm=?, live_hwm_at=? WHERE name=?",
+                             (w.hwm, T.iso(T.now()), w.name))
+            self.con.commit()
+        except Exception:
+            pass
 
     def claim(self, w, item_id):
         """Réserve l'annonce pour ce filtre si aucun autre filtre ne l'a déjà signalée."""
@@ -267,7 +337,9 @@ class Feed:
             STATE["dupes"] += 1
             return False
         T.mark_live(self.con, item_id, w.name)
-        self.announced.add(item_id)
+        self.announced[item_id] = True
+        while len(self.announced) > self.ANNOUNCED_MAX:
+            self.announced.popitem(last=False)   # la base (live_seen) reste la référence au-delà
         return True
 
     def announce(self, w, fresh):
@@ -304,7 +376,7 @@ class Feed:
                 fresh[t["name"]] = old
                 continue
             try:
-                fresh[t["name"]] = Watch(t)
+                fresh[t["name"]] = Watch(t, resume_max_s=60 * float(self.cfg.get("direct_reprise_max_min", 30)))
             except ValueError as e:
                 self.log(f"Filtre « {t['name']} » ignoré : {e}")
         self.watches, self.loaded_at = fresh, self.clock()
@@ -320,11 +392,6 @@ class Feed:
             return 2
         if STATE["backoff_until"] and STATE["backoff_until"] > self.clock():
             return min(5, STATE["backoff_until"] - self.clock())
-        if self.client is None:
-            domain = next(iter(self.watches.values())).domain
-            self.client = self.client_factory(domain, dict(self.cfg, pause_min_s=self.cfg["direct_pause_s"]))
-        self.client.cfg["pause_min_s"] = self.cfg["direct_pause_s"]
-
         # Les filtres pas encore amorcés passent en priorité, sans alerte.
         pending = [w for w in self.watches.values() if not w.primed]
         if pending:
@@ -339,7 +406,8 @@ class Feed:
             self.announce(w, fresh)
         STATE["last"] = self.clock()
         STATE["mode"] = "filtre par filtre"
-        gap = max((self.client.delay if self.client else 1.0) or 1.0,
+        cl = self.clients.get(w.domain)
+        gap = max((cl.delay if cl else 1.0) or 1.0,
                   self.cfg["direct_intervalle_filtre_s"] / len(names))
         STATE["cycle_s"] = gap * len(names)
         return max(0, gap - (self.clock() - t0))

@@ -102,7 +102,8 @@ class BridgeAdapter:
             except (KeyError, TypeError, ValueError):
                 rejected += 1
                 continue
-            if not F.get(con, name):
+            row = F.get(con, name)
+            if not row:
                 rejected += 1
                 continue
             seen = str(h.get("seen_at") or T.iso(T.now()))
@@ -114,9 +115,10 @@ class BridgeAdapter:
                 price = float(h["price"]) if h.get("price") is not None else None
             except (TypeError, ValueError):
                 price = None
-            url = str(h.get("url") or f"https://www.vinted.fr/items/{item_id}")
-            if not url.startswith("https://"):
-                url = f"https://www.vinted.fr/items/{item_id}"
+            # Lien exact sur le site Vinted du filtre : un lien vers un autre site ou une autre annonce
+            # est remplacé par le lien canonique (pas de redirection possible via une extension).
+            domain = T.url_to_params(row["url"])[0]
+            url = T.item_url("https://" + domain, item_id, h.get("url"))
             cur = con.execute("""INSERT OR IGNORE INTO bot_hits (bot, tracker, item_id, url, title, brand, price, seen_at)
                                  VALUES (?,?,?,?,?,?,?,?)""",
                               (self.id, name, item_id, url, str(h.get("title") or "")[:200],

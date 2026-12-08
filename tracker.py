@@ -56,6 +56,9 @@ DEFAULT_CONFIG = {
     "notif_max_par_passage": 5,      # notifications macOS au plus par lecture d'un filtre
     "mac_secours": "ouvrir",         # sans terminal-notifier : ouvrir l'annonce | aucun
     "direct_backoff_max_s": 120,     # attente maximale après des erreurs répétées
+    "direct_retry_after_max_s": 600, # Retry-After de Vinted respecté jusqu'à cette durée
+    "direct_reprise_max_min": 30,    # après une interruption plus courte : rattrapage sans perte
+    "direct_pages_reprise": 5,       # pages relues au plus lors de ce rattrapage
     "reco_ventes_min": 5,            # ventes détectées minimum avant de recommander un prix max
     "reco_ecart_min_eur": 3,         # écart minimal (ou 5 %) pour proposer de changer le prix max
     "frais_protection_pct": 5,       # frais de protection acheteur estimés : % du prix…
@@ -234,7 +237,7 @@ def migrate_filters(con, cols, tcols):
     for col, typ in (("folder", "TEXT DEFAULT ''"), ("active", "INTEGER DEFAULT 1"),
                      ("bot_vtools", "INTEGER DEFAULT 0"), ("bot_kops", "INTEGER DEFAULT 0"),
                      ("meta", "TEXT DEFAULT '{}'"), ("rev", "INTEGER DEFAULT 1"), ("updated_at", "TEXT"),
-                     ("import_batch", "TEXT")):
+                     ("import_batch", "TEXT"), ("live_hwm", "INTEGER"), ("live_hwm_at", "TEXT")):
         if col not in tcols:
             try:
                 con.execute(f"ALTER TABLE trackers ADD COLUMN {col} {typ}")
@@ -263,6 +266,9 @@ class Vinted:
         self.ready = False
         self.csrf = None
         self.last_status = None
+        # True : réessaie lui-même après 401/403/429 (analyse de fond). Le flux direct le met à False :
+        # il gère l'attente (Retry-After, backoff) et l'affiche dans son état de santé.
+        self.inline_retry = True
         # Le mode direct peut démarrer rapidement ; le ralentissement reste
         # automatique dès que Vinted répond lentement ou avec un 429.
         self.delay = max(cfg["pause_min_s"], 0.3)  # s'ajuste tout seul
@@ -319,16 +325,17 @@ class Vinted:
         if r.status_code == 200:
             # tout va bien : on accélère doucement
             self.delay = max(self.cfg["pause_min_s"], self.delay * 0.93)
-        if r.status_code in (401, 403) and _retry:
+        if r.status_code in (401, 403):
             # jeton expiré ou bloqué : on repart d'une session neuve
             self.s.cookies.clear()
             self.ready = False
-            time.sleep(5)
-            return self._request(url, params, api, _retry=False)
+            if _retry and self.inline_retry:
+                time.sleep(5)
+                return self._request(url, params, api, _retry=False)
         if r.status_code == 429:
             # Vinted freine : on ralentit franchement, puis on réessaie une fois
             self.delay = min(self.cfg["pause_max_s"], max(self.delay * 2.5, 5))
-            if _retry:
+            if _retry and self.inline_retry:
                 wait = self.delay * 3
                 log(f"  ! Vinted freine (429) : rythme ralenti à {self.delay:.1f} s, reprise dans {wait:.0f} s")
                 time.sleep(wait)
@@ -398,6 +405,45 @@ def url_to_params(url):
     return netloc, params
 
 
+VINTED_HOST = re.compile(r"(www\.)?vinted\.[a-z.]{2,6}")
+
+
+def item_url(base, item_id, raw=None):
+    """Lien exact de l'annonce : https://<site Vinted>/items/<id>[-slug], sans paramètres de suivi.
+    Tout autre lien (autre site, autre annonce, schéma douteux) est remplacé par le lien canonique."""
+    item_id = int(item_id)
+    canonical = f"{base.rstrip('/')}/items/{item_id}"
+    raw = str(raw or "").strip()
+    if not raw:
+        return canonical
+    u = urlparse(raw if not raw.startswith("/") else base.rstrip("/") + raw)
+    if u.scheme != "https" or not VINTED_HOST.fullmatch(u.netloc.lower()):
+        return canonical
+    m = re.fullmatch(r"/items/(\d+)(-[\w-]*)?/?", u.path)
+    if not m or int(m.group(1)) != item_id:
+        return canonical
+    return f"https://{u.netloc.lower()}{u.path.rstrip('/')}"
+
+
+def retry_after(r, now=None):
+    """Secondes demandées par l'en-tête Retry-After (nombre ou date HTTP), sinon None."""
+    try:
+        raw = (getattr(r, "headers", None) or {}).get("Retry-After")
+    except Exception:
+        return None
+    if not raw:
+        return None
+    raw = str(raw).strip()
+    if raw.isdigit():
+        return int(raw)
+    try:
+        from email.utils import parsedate_to_datetime
+        when = parsedate_to_datetime(raw)
+        return max(0, int((when - (now or datetime.now(timezone.utc))).total_seconds()))
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
 CONDITIONS = ("neuf", "très bon", "tres bon", "bon état", "satisfaisant", "new", "very good", "good", "satisfactory")
 
 
@@ -448,9 +494,7 @@ def parse_item(it, base):
     brand_id = _id(it.get("brand_id"), (it.get("brand") or {}).get("id") if isinstance(it.get("brand"), dict) else None)
     size_id = _id(it.get("size_id"), (it.get("size") or {}).get("id") if isinstance(it.get("size"), dict) else None)
     catalog_id = _id(it.get("catalog_id"))
-    url = it.get("url") or it.get("path") or f"/items/{it['id']}"
-    if url.startswith("/"):
-        url = base + url
+    url = item_url(base, it["id"], it.get("url") or it.get("path"))
     return {
         "id": int(it["id"]),
         "title": it.get("title"),
