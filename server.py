@@ -24,6 +24,7 @@ PORT = 8765
 LOGS = collections.deque(maxlen=300)
 STATE = {"running": False, "last_end": None, "next": None}
 WAKE = threading.Event()
+STARTED_AT = time.time()
 
 
 def log(msg):
@@ -777,6 +778,30 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if u.path == "/api/health":
+            con = T.db()
+            try:
+                trackers = con.execute("SELECT COUNT(*) FROM trackers").fetchone()[0]
+                active = con.execute("SELECT COUNT(*) FROM trackers WHERE COALESCE(live,1)=1").fetchone()[0]
+                items = con.execute("SELECT COUNT(*) FROM items").fetchone()[0]
+                sold = con.execute("SELECT COUNT(*) FROM items WHERE status='sold'").fetchone()[0]
+            finally:
+                con.close()
+            live_state = L.STATE
+            data = json.dumps({
+                "ok": bool(live_state["on"] and live_state["last_status"] in (None, 200)),
+                "uptime_s": round(time.time() - STARTED_AT),
+                "server": {"running": True, "analysis_running": STATE["running"]},
+                "trackers": {"total": trackers, "direct": active},
+                "items": {"total": items, "sold": sold},
+                "live": {k: live_state.get(k) for k in ("on", "filters", "requests", "new_items", "errors", "last_status", "last_error", "last_new", "cycle_s")},
+            }, ensure_ascii=False, default=str).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if u.path == "/api/state":
             running, text = status_text()
             data = json.dumps({"running": running, "text": text, "logs": list(LOGS)[-60:]}).encode()
