@@ -643,7 +643,7 @@ def logs_card():
 
 def build_filter_url(f):
     """Construit une recherche Vinted depuis le formulaire sans effacer l'option URL avancée."""
-    terms = [f.get(k, "") for k in ("keywords", "brand", "category", "size", "condition") if f.get(k, "")]
+    terms = [f.get(k, "") for k in ("keywords", "brand", "category", "gender", "size", "condition", "color", "material", "style") if f.get(k, "")]
     params = {"order": f.get("order") or "newest_first", "per_page": "96"}
     if terms:
         params["search_text"] = " ".join(terms)
@@ -658,7 +658,7 @@ def page_new(con):
     brands = sorted({r[0] for r in con.execute("SELECT DISTINCT brand FROM items WHERE brand IS NOT NULL AND brand!='' ORDER BY brand").fetchall()})
     sizes = sorted({r[0] for r in con.execute("SELECT DISTINCT size FROM items WHERE size IS NOT NULL AND size!='' ORDER BY size").fetchall()})
     conditions = sorted({r[0] for r in con.execute("SELECT DISTINCT condition FROM items WHERE condition IS NOT NULL AND condition!='' ORDER BY condition").fetchall()})
-    brand_options = ''.join(f'<option value="{esc(b)}">{esc(b)}</option>' for b in brands)
+    brand_options = ''.join(f'<option value="{esc(b)}">' for b in brands)
     size_options = ''.join(f'<option value="{esc(s)}">{esc(s)}</option>' for s in sizes)
     condition_options = ''.join(f'<option value="{esc(c)}">{esc(c)}</option>' for c in conditions)
     categories = ('Vêtements', 'Vestes et manteaux', 'Pulls et sweats', 'Chemises', 'Pantalons',
@@ -671,10 +671,15 @@ def page_new(con):
         <label>Nom du filtre</label><input name="name" placeholder="ex. Barbour homme" required autofocus>
         <div class="filter-form-grid">
           <div><label>Mots-clés</label><input name="keywords" placeholder="ex. wax, veste, vintage"></div>
-          <div><label>Marque</label><select name="brand"><option value="">Toutes les marques</option>{brand_options}</select></div>
+          <div><label>Marque</label><input name="brand" list="brand-list" placeholder="Toutes les marques ou saisir une marque"><datalist id="brand-list">{brand_options}</datalist></div>
           <div><label>Catégorie</label><select name="category"><option value="">Toutes les catégories</option>{category_options}</select></div>
+          <div><label>Sexe</label><select name="gender"><option value="">Tous</option><option>Femme</option><option>Homme</option><option>Enfant</option><option>Unisexe</option></select></div>
           <div><label>Taille</label><select name="size"><option value="">Toutes les tailles</option>{size_options}</select></div>
           <div><label>État</label><select name="condition"><option value="">Tous les états</option>{condition_options}</select></div>
+          <div><label>Couleur</label><select name="color"><option value="">Toutes les couleurs</option><option>Noir</option><option>Bleu</option><option>Marron</option><option>Beige</option><option>Gris</option><option>Blanc</option><option>Vert</option><option>Rouge</option><option>Rose</option><option>Violet</option><option>Jaune</option><option>Orange</option><option>Multicolore</option></select></div>
+          <div><label>Matière</label><select name="material"><option value="">Toutes les matières</option><option>Cuir</option><option>Coton</option><option>Laine</option><option>Cachemire</option><option>Lin</option><option>Polyester</option><option>Jean</option><option>Velours</option><option>Fourrure</option><option>Similicuir</option></select></div>
+          <div><label>Style / coupe</label><input name="style" placeholder="ex. vintage, oversize, workwear"></div>
+          <div><label>Vendeur</label><select name="seller"><option value="">Tous les vendeurs</option><option>Particulier</option><option>Professionnel</option></select></div>
           <div><label>Prix maximum (€)</label><input name="price_to" type="number" min="0" step="0.01" placeholder="ex. 80"></div>
           <div><label>Prix minimum (€)</label><input name="price_from" type="number" min="0" step="0.01" placeholder="ex. 10"></div>
           <div><label>Ordre</label><select name="order"><option value="newest_first">Plus récentes d'abord</option><option value="price_low_to_high">Prix croissant</option><option value="price_high_to_low">Prix décroissant</option></select></div>
