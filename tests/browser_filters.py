@@ -11,6 +11,7 @@ from http.server import ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from helpers import T, TempEnv  # noqa: E402
 import filtres as F  # noqa: E402
+from browser_common import Run  # noqa: E402
 import server as S  # noqa: E402
 
 
@@ -42,17 +43,13 @@ def main():
     srv = ThreadingHTTPServer(("127.0.0.1", 0), S.Handler)
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    results = []
-
-    def check(name, ok, detail=""):
-        results.append(ok)
-        print("OK   " if ok else "ÉCHEC", name, detail)
+    run = Run("filtres")
+    check = run.check
 
     with sync_playwright() as p:
         b = p.chromium.launch()
-        page = b.new_page(viewport={"width": 1400, "height": 950})
-        errors = []
-        page.on("pageerror", lambda e: errors.append(str(e)))
+        ctx = run.new_context(b, viewport={"width": 1400, "height": 950})
+        page = run.page = ctx.new_page()
         page.on("dialog", lambda d: d.accept())
         visible = lambda: page.eval_on_selector_all(".frow[data-name]", "rs=>rs.filter(r=>!r.hidden&&r.offsetParent).map(r=>r.dataset.name)")
 
@@ -150,17 +147,21 @@ def main():
         page.wait_for_load_state()
         check("doublon de nom refusé", "existe déjà" in page.inner_text(".msg.err"))
 
-        mobile = b.new_page(viewport={"width": 390, "height": 844})
+        page.goto(base + "/filters")
+        run.snap("liste")
+        page.goto(base + "/filters/edit?name=Carhartt")
+        run.snap("modifier")
+        mctx = run.new_context(b, viewport={"width": 390, "height": 844})
+        mobile = mctx.new_page()
         mobile.goto(base + "/filters")
         overflow = mobile.evaluate("document.documentElement.scrollWidth - window.innerWidth")
         check("mobile : pas de débordement horizontal", overflow <= 1, f"{overflow}px")
-        check("aucune erreur JavaScript", not errors, str(errors))
-        b.close()
-    srv.shutdown()
-    con.close()
-    env.close()
-    print(f"\n{sum(results)}/{len(results)} vérifications réussies")
-    sys.exit(0 if all(results) else 1)
+        run.snap("mobile", page=mobile, full_page=False)
+        check("aucune erreur JavaScript", not run.js_errors(), str(run.js_errors()))
+        srv.shutdown()
+        con.close()
+        env.close()
+        run.finish()
 
 
 if __name__ == "__main__":

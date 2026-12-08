@@ -14,6 +14,7 @@ from http.server import ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from helpers import T, L, TempEnv, add_tracker, item  # noqa: E402
 import server as S  # noqa: E402
+from browser_common import Run  # noqa: E402
 
 STUB = """
 window.__notes = []; window.__opened = [];
@@ -46,18 +47,13 @@ def main():
     srv = ThreadingHTTPServer(("127.0.0.1", 0), S.Handler)
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    checks = []
-
-    def check(name, ok, detail=""):
-        checks.append(ok)
-        print(("OK   " if ok else "ÉCHEC"), name, detail)
+    run = Run("notifications")
+    check = run.check
 
     with sync_playwright() as p:
         b = p.chromium.launch()
-        ctx = b.new_context()
-        page = ctx.new_page()
-        errors = []
-        page.on("pageerror", lambda e: errors.append(str(e)))
+        ctx = run.new_context(b, viewport={"width": 1400, "height": 950})
+        page = run.page = ctx.new_page()
         page.add_init_script(STUB)
         page.goto(base + "/feed")
         page.wait_for_timeout(1500)
@@ -142,13 +138,12 @@ def main():
         both = page.evaluate("window.__notes.filter(n=>n.opts.tag==='vinted-507').length") + \
             page2.evaluate("window.__notes.filter(n=>n.opts.tag==='vinted-507').length")
         check("deux onglets : une seule notification", both == 1, str(both))
-        check("aucune erreur JavaScript", not errors, str(errors))
-        b.close()
-    srv.shutdown()
-    con.close()
-    env.close()
-    print(f"\n{sum(checks)}/{len(checks)} vérifications réussies")
-    sys.exit(0 if all(checks) else 1)
+        run.snap("flux-direct", full_page=False)
+        check("aucune erreur JavaScript", not run.js_errors(), str(run.js_errors()))
+        srv.shutdown()
+        con.close()
+        env.close()
+        run.finish()
 
 
 if __name__ == "__main__":
