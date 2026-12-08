@@ -64,6 +64,31 @@ Prévois **5 à 7 jours** avant que les chiffres soient fiables. En dessous de 1
 - **Marques, prix et tailles qui se vendent** : taux de vente, prix médian et délai pour chaque marque, tranche de prix et taille. La meilleure tranche de prix (5 ventes minimum) est en vert.
 - **Exporter en CSV** : toutes les ventes du tracker, lisibles dans Excel ou Numbers.
 
+## Filtres d'achat et bots
+
+Page **Filtres d'achat** (`/filters`) : ce que tes bots surveillent et les annonces tombées sur 7 jours.
+
+- **Organisation** : dossiers repliables (repli mémorisé), onglets Tous / Actifs / Inactifs, recherche (nom, dossier, mot-clé), tri par annonces tombées, nom ou dernière modification.
+- **Chaque filtre** : interrupteur Actif (collecte, direct et bots), badge « Nouveau » (48 h), critères en pastilles, prix max, revente (médiane des ventes détectées), icônes ⚡ direct local / V V-Tools / K Kops, compteur 7 jours avec provenance (L = collecte locale, V/K = bots), menu ⋯ (modifier, ouvrir ou copier l'URL Vinted, exporter, appliquer la recommandation, renvoyer aux bots, dupliquer, supprimer).
+- **Création / modification** : import d'une URL Vinted (tous ses critères sont conservés, même ceux que le formulaire n'affiche pas), nom, dossier, actif, direct, V-Tools, Kops, mots-clés, catégories, marques et tailles (suggestions apprises des annonces : « Carhartt #362 » = filtre strict par identifiant), états, couleurs, pays (= site Vinted interrogé), prix min/max, aperçu des ventes de la niche.
+- **Recommandation de prix** : « Tu peux monter à X € » = prix d'achat maximal qui garde ta marge (`alerte_marge_min_eur` et `alerte_marge_min_pct`) après frais de protection acheteur estimés (`frais_protection_pct` + `frais_protection_fixe`), à partir de la revente médiane (5 ventes minimum). Le bouton met le filtre à jour ; l'envoi aux bots se fait seulement si leur connecteur est réellement connecté, sinon l'état l'indique.
+- **Export / import** : JSON (tous ou un filtre) et liste d'URL Vinted. L'import accepte un export JSON ou des URL (une par ligne), renomme ou ignore les noms déjà pris, et peut être annulé (« Annuler cet import »).
+- **Annonces tombées sur 7 jours** = nouveautés de la collecte locale (le premier relevé d'un filtre, qui enregistre les annonces déjà en ligne, est exclu) + annonces remontées par les bots. Une annonce vue par plusieurs sources compte une fois.
+
+### Connexion de V-Tools et Kops
+
+Aucun des deux ne publie d'API de synchronisation de filtres. L'outil **ne simule aucune connexion** : il expose un pont local que l'extension du bot (ou un petit script compagnon) doit appeler avec le jeton affiché dans « Connexions » (`bot_token` dans `config.json`). Sans appel, le statut reste « Non connecté » et rien n'est envoyé.
+
+```
+En-tête : X-VT-Token: <jeton>
+POST /api/bots/<vtools|kops>/hello   {"version": "1.0"}               signe de vie (connecté 90 s)
+GET  /api/bots/<vtools|kops>/filters                                  filtres actifs pour ce bot + révision
+POST /api/bots/<vtools|kops>/ack     {"name": "…", "rev": 3, "ok": true, "error": null}
+POST /api/bots/<vtools|kops>/hits    {"hits": [{"filter": "…", "id": 123, "url": "…", "price": 25, "seen_at": "…"}]}
+```
+
+Chaque modification d'un filtre (critères, activation) augmente sa révision ; le bot est « à jour » quand il a confirmé la dernière. Une erreur renvoyée par `ack` s'affiche sur le filtre et dans l'en-tête. Ajouter un bot = une entrée dans `bots.ADAPTERS`.
+
 ## Flux direct
 
 - **Nouveauté** = annonce plus récente que la plus récente déjà vue pour ce filtre. Au lancement (et à l'ajout d'un filtre), une première lecture fixe ce repère sans rien signaler : les annonces déjà en ligne ne déclenchent jamais d'alerte.
@@ -83,7 +108,8 @@ Prévois **5 à 7 jours** avant que les chiffres soient fiables. En dessous de 1
 
 ```bash
 python3 -m unittest discover -s tests -p "test_*.py"   # flux direct, filtres, site local (aucune requête Vinted)
-python3 tests/browser_notifications.py                 # scénario navigateur (nécessite Playwright + Chromium)
+python3 tests/browser_notifications.py                 # scénarios navigateur (nécessitent Playwright + Chromium)
+python3 tests/browser_filters.py
 ```
 
 ## Réglages (`config.json`)
@@ -110,6 +136,9 @@ python3 tests/browser_notifications.py                 # scénario navigateur (n
 | `notif_mac` | toutes | `toutes`, `affaires` (bonnes affaires seulement) ou `aucune` |
 | `notif_max_par_passage` | 5 | Notifications au plus par lecture d'un filtre (les autres restent dans le flux) |
 | `mac_secours` | ouvrir | Sans terminal-notifier : `ouvrir` l'annonce dans le navigateur, ou `aucun` |
+| `reco_ventes_min` | 5 | Ventes détectées minimum avant de recommander un prix max |
+| `reco_ecart_min_eur` | 3 | Écart minimal (ou 5 %) pour proposer de changer le prix max |
+| `frais_protection_pct` / `frais_protection_fixe` | 5 / 0,70 | Frais de protection acheteur estimés, utilisés par la recommandation |
 
 **Comment l'outil limite ses requêtes** : à chaque analyse, il relit tes recherches (96 annonces par requête). Une annonce encore présente est en vente. Il n'ouvre la page d'une annonce que si elle a disparu des résultats, pour savoir si elle a été vendue ou supprimée.
 

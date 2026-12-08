@@ -16,5 +16,9 @@
   "notifications": true,
   "notif_max_par_passage": 5,
   "mac_secours": "ouvrir",
-  "direct_backoff_max_s": 120
+  "direct_backoff_max_s": 120,
+  "reco_ventes_min": 5,
+  "reco_ecart_min_eur": 3,
+  "frais_protection_pct": 5,
+  "frais_protection_fixe": 0.7
 }
