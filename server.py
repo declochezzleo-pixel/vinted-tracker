@@ -14,7 +14,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tracker as T  # noqa: E402
@@ -338,6 +338,10 @@ h1{font-size:27px;font-weight:720;letter-spacing:-.035em}
 .empty{background:#fff;border:1px dashed #d4ddd6;border-radius:14px}
 @media(max-width:1100px){main{padding:28px 24px}.fgrid{grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}}
 @media(max-width:640px){main{padding:22px 14px 48px}.top{align-items:stretch;flex-direction:column}.top .btn{align-self:flex-start}.lbar{align-items:stretch}.lstat{width:100%}.fgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.fc{border-radius:13px}.fb{padding:10px}.ft{font-size:12.5px}.fp b{font-size:16px}.fp span{font-size:10.5px}.tags span{font-size:10px;padding:1px 6px}.buy{font-size:12px;padding:9px 5px}}
+.filter-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
+.filter-form-grid select{width:100%;font:inherit;font-size:14px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--soft);color:var(--ink);margin-bottom:14px}
+details summary{user-select:none}
+@media(max-width:640px){.filter-form-grid{grid-template-columns:1fr}}
 """
 
 
@@ -637,17 +641,39 @@ def logs_card():
 <pre class="logs" id="logs">{esc(chr(10).join(list(LOGS)[-60:]))}</pre></div>"""
 
 
+def build_filter_url(f):
+    """Construit une recherche Vinted depuis le formulaire sans effacer l'option URL avancée."""
+    terms = [f.get(k, "") for k in ("keywords", "brand", "category", "size", "condition") if f.get(k, "")]
+    params = {"order": f.get("order") or "newest_first", "per_page": "96"}
+    if terms:
+        params["search_text"] = " ".join(terms)
+    if f.get("price_from"):
+        params["price_from"] = f["price_from"]
+    if f.get("price_to"):
+        params["price_to"] = f["price_to"]
+    return "https://www.vinted.fr/catalog?" + urlencode(params)
+
+
 def page_new(con):
     body = """<div class="top"><div><h1>Nouveau tracker</h1>
-      <p class="sub">Suis une recherche Vinted et repère ce qui s'y vend.</p></div></div>
-    <div class="card form" style="max-width:720px"><ol class="steps">
-      <li>Sur <b>vinted.fr</b>, fais ta recherche et règle les filtres (marque, catégorie, taille, prix, état…).</li>
-      <li>Copie l'adresse de la page de résultats (barre d'adresse du navigateur).</li>
-      <li>Colle-la ci-dessous et donne un nom au tracker.</li></ol>
+      <p class="sub">Construis ton filtre et reçois chaque nouvelle annonce dans le flux direct.</p></div></div>
+    <div class="card form" style="max-width:820px"><h2>Créer un filtre</h2><p class="h2s">Les champs sont combinés dans une recherche Vinted actualisée automatiquement.</p>
       <form method="post" action="/add">
-        <label>Nom du tracker</label><input name="name" placeholder="ex. Cuir Ralph Lauren" required autofocus>
-        <label>URL de la recherche Vinted</label><input name="url" placeholder="https://www.vinted.fr/catalog?search_text=..." required>
-        <button class="btn pri" type="submit">Créer le tracker</button>
+        <label>Nom du filtre</label><input name="name" placeholder="ex. Barbour homme" required autofocus>
+        <div class="filter-form-grid">
+          <div><label>Mots-clés</label><input name="keywords" placeholder="ex. wax, veste, vintage"></div>
+          <div><label>Marque</label><input name="brand" placeholder="ex. Barbour, Ralph Lauren"></div>
+          <div><label>Catégorie</label><input name="category" placeholder="ex. veste, pull, cuir"></div>
+          <div><label>Taille</label><select name="size"><option value="">Toutes les tailles</option><option>XS</option><option>S</option><option>M</option><option>L</option><option>XL</option><option>XXL</option></select></div>
+          <div><label>État</label><select name="condition"><option value="">Tous les états</option><option>Neuf avec étiquette</option><option>Neuf sans étiquette</option><option>Très bon état</option><option>Bon état</option><option>Satisfaisant</option></select></div>
+          <div><label>Prix maximum (€)</label><input name="price_to" type="number" min="0" step="0.01" placeholder="ex. 80"></div>
+          <div><label>Prix minimum (€)</label><input name="price_from" type="number" min="0" step="0.01" placeholder="ex. 10"></div>
+          <div><label>Ordre</label><select name="order"><option value="newest_first">Plus récentes d'abord</option><option value="price_low_to_high">Prix croissant</option><option value="price_high_to_low">Prix décroissant</option></select></div>
+        </div>
+        <details style="margin:8px 0 16px"><summary style="cursor:pointer;color:var(--mute);font-size:13px">Recherche Vinted avancée (optionnel)</summary>
+          <label style="margin-top:12px">URL complète</label><input name="url" placeholder="Colle une URL Vinted si tu veux conserver des filtres avancés">
+        </details>
+        <button class="btn pri" type="submit">Créer le filtre et activer le direct</button>
       </form></div>"""
     return layout(con, "__new", "Nouveau tracker", body)
 
@@ -730,6 +756,10 @@ class Handler(BaseHTTPRequestHandler):
         f = self.form()
         if self.path == "/add":
             name, url = f.get("name", ""), f.get("url", "")
+            # URL complète prioritaire si elle est renseignée ; sinon le
+            # constructeur de filtres produit une recherche Vinted valide.
+            if not url:
+                url = build_filter_url(f)
             if not name:
                 return self.redirect("/new", "Donne un nom au tracker.", "err")
             try:
