@@ -12,5 +12,9 @@
   "direct_pages_rattrapage": 2,
   "alerte_marge_min_eur": 15,
   "alerte_marge_min_pct": 25,
-  "notif_mac": "toutes"
+  "notif_mac": "toutes",
+  "notifications": true,
+  "notif_max_par_passage": 5,
+  "mac_secours": "ouvrir",
+  "direct_backoff_max_s": 120
 }
