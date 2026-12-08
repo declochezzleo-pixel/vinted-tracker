@@ -9,7 +9,7 @@
   "min_annonces_marque": 5,
   "direct_pause_s": 0.35,
   "direct_intervalle_filtre_s": 0,
-  "direct_pages_rattrapage": 1,
+  "direct_pages_rattrapage": 0,
   "alerte_marge_min_eur": 15,
   "alerte_marge_min_pct": 25,
   "notif_mac": "toutes",
