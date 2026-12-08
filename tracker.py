@@ -56,6 +56,10 @@ DEFAULT_CONFIG = {
     "notif_max_par_passage": 5,      # notifications macOS au plus par lecture d'un filtre
     "mac_secours": "ouvrir",         # sans terminal-notifier : ouvrir l'annonce | aucun
     "direct_backoff_max_s": 120,     # attente maximale après des erreurs répétées
+    "reco_ventes_min": 5,            # ventes détectées minimum avant de recommander un prix max
+    "reco_ecart_min_eur": 3,         # écart minimal (ou 5 %) pour proposer de changer le prix max
+    "frais_protection_pct": 5,       # frais de protection acheteur estimés : % du prix…
+    "frais_protection_fixe": 0.7,    # … + montant fixe (€)
 }
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -191,7 +195,52 @@ def _db():
             pass
     con.execute("CREATE INDEX IF NOT EXISTS idx_items_live ON items(live_seen)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_items_live_seq ON items(live_seq)")
+    migrate_filters(con, cols, tcols)
     return con
+
+
+FILTER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS bot_hits (          -- annonces remontées par un bot (V-Tools, Kops…)
+    bot TEXT NOT NULL, tracker TEXT NOT NULL, item_id INTEGER NOT NULL,
+    url TEXT, title TEXT, brand TEXT, price REAL, seen_at TEXT NOT NULL,
+    PRIMARY KEY (bot, tracker, item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_bot_hits_seen ON bot_hits(tracker, seen_at);
+CREATE TABLE IF NOT EXISTS bot_sync (          -- dernière révision d'un filtre confirmée par un bot
+    bot TEXT NOT NULL, tracker TEXT NOT NULL, rev INTEGER, status TEXT, error TEXT, at TEXT,
+    PRIMARY KEY (bot, tracker)
+);
+CREATE TABLE IF NOT EXISTS bot_state (         -- dernier signe de vie d'un connecteur
+    bot TEXT PRIMARY KEY, last_seen TEXT, version TEXT, last_error TEXT, error_at TEXT
+);
+CREATE TABLE IF NOT EXISTS import_batches (    -- imports annulables
+    id TEXT PRIMARY KEY, at TEXT NOT NULL, source TEXT, names TEXT NOT NULL, undone INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS ref_labels (        -- identifiants Vinted ↔ libellés appris (marques, tailles…)
+    kind TEXT NOT NULL, vid TEXT NOT NULL, name TEXT NOT NULL, n INTEGER DEFAULT 1,
+    PRIMARY KEY (kind, vid)
+);
+"""
+
+
+def migrate_filters(con, cols, tcols):
+    """Colonnes « filtres d'achat » : ajoutées sans toucher aux données existantes (valeurs par défaut neutres)."""
+    for col, typ in (("brand_id", "INTEGER"), ("size_id", "INTEGER"), ("catalog_id", "INTEGER")):
+        if col not in cols:
+            try:
+                con.execute(f"ALTER TABLE items ADD COLUMN {col} {typ}")
+            except sqlite3.OperationalError:
+                pass
+    for col, typ in (("folder", "TEXT DEFAULT ''"), ("active", "INTEGER DEFAULT 1"),
+                     ("bot_vtools", "INTEGER DEFAULT 0"), ("bot_kops", "INTEGER DEFAULT 0"),
+                     ("meta", "TEXT DEFAULT '{}'"), ("rev", "INTEGER DEFAULT 1"), ("updated_at", "TEXT"),
+                     ("import_batch", "TEXT")):
+        if col not in tcols:
+            try:
+                con.execute(f"ALTER TABLE trackers ADD COLUMN {col} {typ}")
+            except sqlite3.OperationalError:
+                pass
+    con.executescript(FILTER_SCHEMA)
 
 
 # ---------------------------------------------------------------- client Vinted
@@ -388,6 +437,17 @@ def parse_item(it, base):
     photos = [p.get("url") for p in (it.get("photos") or []) if isinstance(p, dict) and p.get("url")][:3]
     if not photos and photo:
         photos = [photo]
+    def _id(*vals):
+        for v in vals:
+            try:
+                if v not in (None, "", 0):
+                    return int(v)
+            except (TypeError, ValueError):
+                pass
+        return None
+    brand_id = _id(it.get("brand_id"), (it.get("brand") or {}).get("id") if isinstance(it.get("brand"), dict) else None)
+    size_id = _id(it.get("size_id"), (it.get("size") or {}).get("id") if isinstance(it.get("size"), dict) else None)
+    catalog_id = _id(it.get("catalog_id"))
     url = it.get("url") or it.get("path") or f"/items/{it['id']}"
     if url.startswith("/"):
         url = base + url
@@ -406,6 +466,7 @@ def parse_item(it, base):
         "total": total,
         "seller_id": user.get("id"),
         "seller_login": user.get("login"),
+        "brand_id": brand_id, "size_id": size_id, "catalog_id": catalog_id,
     }
 
 
@@ -421,9 +482,21 @@ def insert_item(con, tracker, domain, d, stamp, live=False):
         (d["id"], tracker, domain, d["title"], d["brand"], d["size"], d["condition"], d["price"],
          d["currency"], d["url"], d["photo"], d["photos"], d["favs"], d.get("total"), d["seller_id"],
          d["seller_login"], stamp, stamp))
+    if cur.rowcount == 1 and (d.get("brand_id") or d.get("size_id") or d.get("catalog_id")):
+        con.execute("UPDATE items SET brand_id=?, size_id=?, catalog_id=? WHERE id=? AND tracker=?",
+                    (d.get("brand_id"), d.get("size_id"), d.get("catalog_id"), d["id"], tracker))
+        learn_labels(con, d)
     if live and cur.rowcount == 1:
         mark_live(con, d["id"], tracker)
     return cur.rowcount == 1
+
+
+def learn_labels(con, d):
+    """Associe identifiant Vinted et libellé (ex. marque 362 = Carhartt) pour les suggestions du formulaire."""
+    for kind, vid, name in (("brand", d.get("brand_id"), d.get("brand")), ("size", d.get("size_id"), d.get("size"))):
+        if vid and name and name != "Sans marque":
+            con.execute("""INSERT INTO ref_labels (kind, vid, name) VALUES (?,?,?)
+                           ON CONFLICT(kind, vid) DO UPDATE SET n=n+1, name=excluded.name""", (kind, str(vid), name))
 
 
 def mark_live(con, item_id, tracker):
@@ -435,9 +508,9 @@ def mark_live(con, item_id, tracker):
 
 def collect(con, cfg):
     """Relit chaque recherche : nouvelles annonces + annonces encore en ligne + annonces disparues."""
-    trackers = con.execute("SELECT * FROM trackers").fetchall()
+    trackers = con.execute("SELECT * FROM trackers WHERE COALESCE(active,1)=1").fetchall()
     if not trackers:
-        log("Aucun tracker. Ajoute-en un depuis le site.")
+        log("Aucun filtre actif. Ajoute-en un ou réactive-en un depuis le site.")
         return
     for t in trackers:
         domain, params = url_to_params(t["url"])
