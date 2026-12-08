@@ -85,10 +85,15 @@ def appraise(con, cfg, tracker, brand, price, total):
 
 
 def mac_notify(title, text, url=None):
-    # Les notifications osascript affichent « Afficher » mais ne transportent
-    # pas l'URL de l'annonce. Le flux navigateur gère l'alerte cliquable et
-    # ouvre directement l'article Vinted dans un nouvel onglet.
-    return
+    # Secours macOS : le clic direct est géré par la notification navigateur,
+    # mais ce canal garantit une alerte même si Chrome n'a pas la permission.
+    clean = lambda x: str(x).replace("\\", " ").replace('"', "'")[:220]
+    try:
+        subprocess.Popen(["osascript", "-e",
+                          f'display notification "{clean(text)}" with title "{clean(title)}" sound name "Glass"'],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------- filtres en local
