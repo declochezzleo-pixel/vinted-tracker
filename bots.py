@@ -72,9 +72,7 @@ class BridgeAdapter:
             c = F.criteria_from_url(r["url"])
             out.append({"name": r["name"], "rev": r["rev"] or 1, "url": r["url"], "folder": r["folder"] or "",
                         "price_max": c.get("price_to"), "api_params": T.url_to_params(r["url"])[1]})
-        self.hello(con, {})
-        return {"bot": self.id, "filters": out}
-
+        # La lecture des filtres ne constitue pas un heartbeat :\n        # seul POST /hello doit rafraîchir last_seen.\n        return {"bot": self.id, "filters": out}\n
     def ack(self, con, payload):
         name = str(payload.get("name") or "")
         if not F.get(con, name):
