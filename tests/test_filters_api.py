@@ -204,7 +204,10 @@ class Api(unittest.TestCase):
         self.assertEqual(B.ADAPTERS["kops"].sync_state(self.con, row)["state"], "off")
         code, r, _ = self.bot("POST", "vtools", "hello", {"version": "2.1"})
         self.assertEqual(r["status"]["state"], "connecte")
+        before_seen = self.con.execute("SELECT last_seen FROM bot_state WHERE bot=?", ("vtools",)).fetchone()["last_seen"]
         code, r, _ = self.bot("GET", "vtools", "filters")
+        after_seen = self.con.execute("SELECT last_seen FROM bot_state WHERE bot=?", ("vtools",)).fetchone()["last_seen"]
+        self.assertEqual(after_seen, before_seen, "GET filters ne doit pas simuler un heartbeat")
         self.assertEqual([f["name"] for f in r["filters"]], ["Carhartt"])
         self.assertEqual(r["filters"][0]["api_params"]["attribute_ids[brand]"], "362")
         self.assertEqual(self.bot("GET", "kops", "filters")[1]["filters"], [])      # Kops non activé sur ce filtre
