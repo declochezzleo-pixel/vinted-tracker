@@ -603,6 +603,7 @@ def page_feed(con, cfg):
       <label class="chk"><input type="checkbox" id="onlydeal"> Bonnes affaires seulement</label>
       <label class="chk"><input type="checkbox" id="snd" checked> Son</label>
       <button class="btn" id="notif">Activer les notifications du navigateur</button>
+      <button class="btn" id="notifToggle" type="button">Notifications : activées</button>
     </div>
     <div class="fgrid" id="feed"></div>
     <div class="empty" id="fempty" style="display:none">Rien pour l'instant. Les nouvelles annonces de tes filtres apparaîtront ici en direct.</div>
@@ -610,6 +611,12 @@ def page_feed(con, cfg):
 let D={data};let last=D.length?Math.max(...D.map(x=>x.rid)):0;
 const F=document.getElementById('feed'),E=document.getElementById('fempty'),OD=document.getElementById('onlydeal');
 const Q=[];let draining=false;
+let notificationsOn=true;try{{notificationsOn=localStorage.getItem('notifications')!=='0';}}catch(_){{}}
+const NT=document.getElementById('notifToggle');
+function paintNotifications(){{NT.textContent='Notifications : '+(notificationsOn?'activées':'coupées');NT.classList.toggle('pri',notificationsOn);}}
+paintNotifications();
+NT.onclick=async()=>{{notificationsOn=!notificationsOn;try{{localStorage.setItem('notifications',notificationsOn?'1':'0');}}catch(_){{}}
+ await fetch('/notifications',{{method:'POST',headers:{{'Content-Type':'application/x-www-form-urlencoded'}},body:'enabled='+(notificationsOn?'1':'0')}});paintNotifications();}};
 const e=s=>(s??'').toString().replace(/[&<>"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[c]);
 const eur=x=>x==null?'—':(Math.round(x*100)/100).toFixed(2).replace('.',',')+' €';
 const ago=t=>{{const s=Math.max(0,Date.now()/1000-t);if(s<60)return'il y a '+Math.round(s)+' s';if(s<3600)return'il y a '+Math.round(s/60)+' min';
@@ -634,7 +641,7 @@ o.frequency.value=deal?1046:660;g.gain.setValueAtTime(.12,AC.currentTime);g.gain
 o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+.35);}}catch(_){{}}}}
 document.getElementById('notif').onclick=()=>{{if('Notification' in window)Notification.requestPermission();if(AC)AC.resume();}};
 function browserNotify(c){{
- if(!('Notification' in window)||Notification.permission!=='granted'||!document.hidden)return;
+ if(!notificationsOn||!('Notification' in window)||Notification.permission!=='granted'||!document.hidden)return;
  const n=new Notification((c.deal?'Bonne affaire · ':'Nouvelle annonce · ')+c.brand+' · '+eur(c.price),{{body:c.title+(c.est?' — revente ~'+eur(c.est):''),icon:c.photo||undefined}});
  n.onclick=()=>window.open(c.url,'_blank');
 }}
@@ -820,6 +827,14 @@ class Handler(BaseHTTPRequestHandler):
         if origin and not origin.startswith(("http://localhost", "http://127.0.0.1")):
             return self.send_html("Refusé", 403)
         f = self.form()
+        if self.path == "/notifications":
+            cfg = T.load_config()
+            cfg["notif_mac"] = "toutes" if f.get("enabled") == "1" else "aucune"
+            with open(T.CONFIG_PATH, "w", encoding="utf-8") as out:
+                json.dump(cfg, out, indent=2, ensure_ascii=False)
+            self.send_response(204)
+            self.end_headers()
+            return
         if self.path == "/add":
             name, url = f.get("name", ""), f.get("url", "")
             # URL complète prioritaire si elle est renseignée ; sinon le
