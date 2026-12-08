@@ -1,0 +1,89 @@
+# Vinted Tracker perso
+
+<!-- Architecture : tracker.py collecte les données et gère SQLite, live.py
+     surveille les filtres actifs, et server.py sert l'interface locale. -->
+
+Surveille tes filtres de recherche Vinted, détecte les annonces qui se vendent et sort un rapport : taux de vente, prix médian vendu, délai de vente, marques qui convertissent et flux des dernières ventes.
+
+## Installation (une fois)
+
+<!-- Dépendance réseau : curl_cffi reproduit une session navigateur anonyme. -->
+
+```bash
+cd vinted-tracker
+python3 -m pip install -r requirements.txt
+```
+
+`curl_cffi` imite l'empreinte réseau de Chrome. Sans lui, Vinted bloque presque tout de suite.
+
+## Utilisation
+
+<!-- Parcours recommandé : tester l'accès, ajouter les filtres, puis lancer
+     server.py via Lancer.command pour utiliser le flux et les statistiques. -->
+
+**1. Teste l'accès à Vinted** (n'enregistre rien) :
+```bash
+python3 tracker.py test "https://www.vinted.fr/catalog?search_text=carhartt&price_from=20"
+```
+Tu dois voir `Recherche → HTTP 200`, quelques annonces, puis une ligne `Vérification de statut → active`.
+
+**2. Ajoute tes trackers.** Règle ton filtre sur Vinted (catégorie, marque, prix, état…), copie l'URL de la page de résultats, puis :
+```bash
+python3 tracker.py add "Carhartt homme > 20€" "https://www.vinted.fr/catalog?..."
+python3 tracker.py list
+python3 tracker.py remove "Carhartt homme > 20€"            # garde les données
+python3 tracker.py remove "Carhartt homme > 20€" --purge    # efface tout
+```
+
+**3. Lance la boucle :**
+```bash
+python3 tracker.py run
+```
+Toutes les 30 min, l'outil collecte les nouvelles annonces de chaque filtre, vérifie celles qui se sont vendues et met à jour `rapport.html`. Ouvre ce fichier dans ton navigateur. Arrête la boucle avec Ctrl+C. Les données restent dans `tracker.db`, et tu reprends où tu en étais.
+
+Pour la laisser tourner en fond sur Mac sans que l'ordi se mette en veille :
+```bash
+caffeinate -i nohup python3 tracker.py run > tracker.log 2>&1 &
+```
+
+Commandes à l'unité : `collect`, `check`, `report`, `run --once`.
+
+## Lire le rapport
+
+- **Taux de vente** : ventes détectées / annonces suivies.
+- **Prix médian vendu** : à comparer au prix médian affiché. Un gros écart indique que les annonces chères ne partent pas.
+- **Délai de vente** : mesuré depuis la première détection de l'annonce, à 10 min près.
+- **Score marque (0-100)** : taux de vente pondéré par le nombre de ventes. Une marque à 1 vente sur 1 ne passe pas en tête.
+- **Disparues** : annonces introuvables (supprimées ou vendues, impossible de trancher). Elles ne sont pas comptées comme ventes, donc les chiffres sont prudents.
+- **Invendues** : suivies plus de 30 jours sans vente.
+
+Prévois **5 à 7 jours** avant que les chiffres soient fiables. En dessous de 10 ventes, le rapport l'indique.
+
+## Réglages (`config.json`)
+
+<!-- Les réglages « direct » concernent seulement la boucle de nouveautés ;
+     les pauses sont adaptatives pour éviter les réponses HTTP 429. -->
+
+| Clé | Défaut | Rôle |
+|---|---|---|
+| `pages_max` | 10 | Pages de 96 annonces relues par tracker à chaque analyse (l'outil s'arrête avant s'il n'y en a pas autant) |
+| `intervalle_cycle_minutes` | 10 | Fréquence des analyses |
+| `intervalle_verif_heures` | 12 | Contrôle de fond des annonces trop anciennes pour être dans les pages relues |
+| `max_verifs_par_cycle` | 300 | Plafond de pages d'annonces ouvertes par analyse |
+| `duree_suivi_jours` | 30 | Après ce délai, une annonce est classée invendue |
+| `pause_min_s` / `pause_max_s` | 0,8 / 30 | Bornes du rythme automatique : l'outil accélère quand Vinted répond bien, ralentit dès qu'il freine |
+| `min_annonces_marque` | 5 | Seuil d'affichage d'une marque |
+
+**Comment l'outil limite ses requêtes** : à chaque analyse, il relit tes recherches (96 annonces par requête). Une annonce encore présente est en vente. Il n'ouvre la page d'une annonce que si elle a disparu des résultats, pour savoir si elle a été vendue ou supprimée.
+
+## En cas de problème
+
+- **HTTP 403 ou 401 en boucle** : Vinted te bloque. Arrête quelques heures, augmente les pauses et réduis `max_verifs_par_cycle`. Ne lance pas l'outil depuis un VPN de datacenter.
+- **Beaucoup d'« indéterminé » dans le log** : l'API de vérification a changé. Lance `test` et envoie-moi la sortie.
+- **Une URL ne donne rien** : certaines pages Vinted (/member, /items) ne sont pas des recherches. Il faut une URL `/catalog?...`.
+
+## Limites
+
+- L'outil utilise l'API web non officielle de Vinted. Elle peut changer sans préavis, et l'extraction automatisée est contraire aux conditions d'utilisation de Vinted. Usage perso uniquement, à volume raisonnable.
+- Il ne voit que les ventes postérieures au lancement d'un tracker : pas d'historique.
+- Le statut « vendu » se déduit de la fermeture de l'annonce. Une annonce fermée pour une autre raison peut rarement passer pour une vente.
