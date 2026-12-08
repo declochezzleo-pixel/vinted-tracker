@@ -772,9 +772,11 @@ M.onclick=()=>{{lim+=24;draw();}};draw();}})();</script>"""
 
 
 def feed_rows(con, cfg, after=0, limit=80):
+    # Historique récent en tête au chargement ; nouveautés dans l'ordre au polling.
+    order = "ASC" if after else "DESC"
     rows = con.execute(
         """SELECT i.live_seq AS rid, i.* FROM items i JOIN trackers t ON t.name=i.tracker
-           WHERE i.live_seen=1 AND i.live_seq>? ORDER BY i.live_seq DESC LIMIT ?""", (after, limit)).fetchall()
+           WHERE i.live_seen=1 AND i.live_seq>? ORDER BY i.live_seq """ + order + " LIMIT ?", (after, limit)).fetchall()
     seen_ids = set()
     out = []
     for r in rows:
@@ -804,7 +806,7 @@ def live_status():
 
 
 def page_feed(con, cfg):
-    data = json.dumps(feed_rows(con, cfg), ensure_ascii=False).replace("</", "<\\/")
+    data = json.dumps(feed_rows(con, cfg, limit=24), ensure_ascii=False).replace("</", "<\\/")
     notif_on = "true" if cfg.get("notifications", True) else "false"
     mode = json.dumps(cfg.get("notif_mac", "toutes"))
     body = f"""<div class="top"><div><h1>Flux direct</h1>
@@ -821,7 +823,7 @@ def page_feed(con, cfg):
     <div class="fgrid" id="feed"></div>
     <div class="empty" id="fempty" style="display:none">Rien pour l'instant. Les nouvelles annonces de tes filtres apparaîtront ici en direct.</div>
 <script>(()=>{{
-let D={data};let last=D.length?Math.max(...D.map(x=>x.rid)):0;
+let initial={data};let last=initial.length?Math.max(...initial.map(x=>x.rid)):0;let D=initial.slice(0,24);
 let notificationsOn={notif_on};let MODE={mode};
 const $=id=>document.getElementById(id);
 const F=$('feed'),E=$('fempty'),OD=$('onlydeal'),NT=$('notifToggle'),PB=$('perm'),NH=$('nhint');
@@ -888,7 +890,7 @@ function browserNotify(c){{
 window.__vt={{browserNotify,notified}};
 function drain(){{if(draining||!Q.length)return;draining=true;const c=Q.shift();
  const show=!OD.checked||c.deal;if(show){{D=[c].concat(D).slice(0,500);draw();beep(c.deal);}}browserNotify(c);
- setTimeout(()=>{{draining=false;drain();}},350);
+ setTimeout(()=>{{draining=false;drain();}},90);
 }}
 async function tick(){{try{{
  // bn=1 : cette page se charge des notifications ; le serveur évite alors le doublon macOS.
