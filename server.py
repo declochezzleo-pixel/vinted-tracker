@@ -43,23 +43,28 @@ T.log = log
 
 # ================================================================ travail en fond
 
-def worker():
-    try:
-        con = T.db()
-        row = con.execute("SELECT url FROM trackers LIMIT 1").fetchone()
-        con.close()
-        T.diag(T.load_config(), row["url"] if row else None)
-    except Exception as e:
-        log(f"Diagnostic impossible : {e}")
-    while True:
+def worker(stop=None):
+    """Analyse des ventes (collecte + vérification), en boucle. `stop` : threading.Event pour l'arrêter."""
+    stop = stop or threading.Event()
+    if T.load_config().get("diag_au_demarrage", True):
+        try:
+            con = T.db()
+            row = con.execute("SELECT url FROM trackers LIMIT 1").fetchone()
+            con.close()
+            T.diag(T.load_config(), row["url"] if row else None)
+        except Exception as e:
+            log(f"Diagnostic impossible : {e}")
+    while not stop.is_set():
         cfg = T.load_config()
         STATE["running"] = True
+        STATE["analysis_beat"] = time.time()
+        con = None
         try:
             con = T.db()
             live_count = con.execute(
-                "SELECT COUNT(*) FROM trackers WHERE COALESCE(live,1)=1"
+                "SELECT COUNT(*) FROM trackers WHERE COALESCE(live,1)=1 AND COALESCE(active,1)=1"
             ).fetchone()[0]
-            if con.execute("SELECT COUNT(*) FROM trackers").fetchone()[0]:
+            if con.execute("SELECT COUNT(*) FROM trackers WHERE COALESCE(active,1)=1").fetchone()[0]:
                 # Le flux direct reste indépendant, mais l'analyse classique
                 # doit continuer : c'est elle qui vérifie les disparitions et
                 # détecte les ventes. Elle est lancée une fois par cycle afin
@@ -71,16 +76,92 @@ def worker():
                 T.collect(con, cfg)
                 T.check(con, cfg)
                 log("Analyse terminée")
-            con.close()
         except Exception as e:
             log(f"Erreur d'analyse : {e}")
         finally:
+            if con is not None:
+                con.close()
             STATE["running"] = False
             STATE["last_end"] = time.time()
+            STATE["cycles"] = STATE.get("cycles", 0) + 1
         wait = cfg["intervalle_cycle_minutes"] * 60
         STATE["next"] = time.time() + wait
-        WAKE.wait(wait)
+        end = time.time() + wait
+        while not stop.is_set() and time.time() < end:   # réveil immédiat sur « Analyser maintenant » ou arrêt
+            if WAKE.wait(min(1.0, max(0.0, end - time.time()))):
+                break
+            STATE["analysis_beat"] = time.time()
         WAKE.clear()
+
+
+class Background:
+    """Analyse des ventes + flux direct, supervisés : un fil qui meurt est relancé (et compté), un fil figé
+    est signalé dans /api/health. `start()` après un redémarrage reprend où les données s'étaient arrêtées
+    (repère du flux direct enregistré, annonces suivies en base)."""
+
+    def __init__(self, check_every=5.0):
+        self.stop_event = threading.Event()
+        self.check_every = check_every
+        self.threads = {}
+        self.restarts = {"analysis": 0, "live": 0}
+        self.targets = {"analysis": lambda: worker(self.stop_event),
+                        "live": lambda: L.run(log, stop=self.stop_event)}
+
+    def _spawn(self, name):
+        def run():
+            try:
+                self.targets[name]()
+            except BaseException as e:      # même SystemExit : le superviseur relancera
+                log(f"Fil « {name} » arrêté : {type(e).__name__}: {e}")
+        t = threading.Thread(target=run, name=name, daemon=True)
+        self.threads[name] = t
+        t.start()
+
+    def start(self):
+        self.stop_event.clear()
+        STATE["started_at"] = time.time()
+        log("Flux direct démarré")
+        for name in self.targets:
+            self._spawn(name)
+        self.sup = threading.Thread(target=self._supervise, name="supervisor", daemon=True)
+        self.sup.start()
+        BACKGROUND[0] = self
+        return self
+
+    def _supervise(self):
+        while not self.stop_event.wait(self.check_every):
+            for name, t in list(self.threads.items()):
+                if not t.is_alive() and not self.stop_event.is_set():
+                    self.restarts[name] += 1
+                    log(f"Fil « {name} » relancé automatiquement ({self.restarts[name]} fois)")
+                    self._spawn(name)
+
+    def stop(self, timeout=10):
+        self.stop_event.set()
+        WAKE.set()
+        for t in list(self.threads.values()) + [getattr(self, "sup", None)]:
+            if t is not None:
+                t.join(timeout)
+
+    def status(self, now=None):
+        now = now or time.time()
+        cycle = T.load_config()["intervalle_cycle_minutes"] * 60
+        live_beat = L.STATE.get("loop_beat")
+        live_stall = max(120, 5 * (L.STATE.get("cycle_s") or 10), (L.STATE.get("backoff_until") or 0) - now + 30)
+        a_beat = STATE.get("analysis_beat")
+        return {
+            "analysis": {"alive": self.threads.get("analysis") is not None and self.threads["analysis"].is_alive(),
+                         "restarts": self.restarts["analysis"], "cycles": STATE.get("cycles", 0),
+                         "running": STATE["running"], "last_end": STATE.get("last_end"),
+                         # une analyse peut durer (300 vérifications) : figée = aucun signe de vie depuis 2 cycles
+                         "stalled": bool(a_beat and now - a_beat > max(900, 2 * cycle))},
+            "live": {"alive": self.threads.get("live") is not None and self.threads["live"].is_alive(),
+                     "restarts": self.restarts["live"], "last_beat": live_beat,
+                     "stalled": bool(live_beat and now - live_beat > live_stall)},
+        }
+
+
+BACKGROUND = [None]
 
 
 # ================================================================ données
@@ -398,6 +479,11 @@ tbody tr:hover td{background:#1b1f28}
 .hpill{font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;border-radius:6px;padding:3px 7px;background:#20242d;color:var(--mute)}
 .hpill.ok{background:#1d2b12;color:#9ef01a}.hpill.degrade,.hpill.demarrage{background:#2e2714;color:var(--warn)}.hpill.pause{background:#33191a;color:#ff8a7a}
 .hint{font-size:12.5px;color:var(--mute);margin:-8px 0 16px}
+.dpills{display:flex;gap:8px;flex-wrap:wrap;margin:-8px 0 16px}
+.dpill{display:inline-flex;align-items:center;gap:7px;font-size:12px;background:var(--card);border:1px solid var(--line);border-radius:20px;padding:4px 10px}
+.dpill i{width:7px;height:7px;border-radius:50%;background:#59606e}.dpill b{font-weight:600;color:var(--mute)}
+.dpill.ok i{background:var(--g)}.dpill.degrade i,.dpill.demarrage i{background:var(--warn)}.dpill.pause i{background:var(--red)}
+.dpill.pause b{color:#ff8a7a}
 .newgrid{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:20px;align-items:start;max-width:1180px}
 .preview{position:sticky;top:24px}.preview .filter-criteria{margin-bottom:12px}
 .perr{color:#ffb3aa;font-size:13px;padding-left:18px;margin:8px 0}.pok{color:var(--gok);font-size:13px;margin:8px 0}
@@ -730,6 +816,7 @@ def page_feed(con, cfg):
       <button class="btn" id="perm" type="button" hidden>Autoriser les notifications du navigateur</button>
       <button class="btn" id="notifToggle" type="button" aria-pressed="true">Notifications : activées</button>
     </div>
+    <div class="dpills" id="dpills" hidden></div>
     <p class="hint" id="nhint"></p>
     <div class="fgrid" id="feed"></div>
     <div class="empty" id="fempty" style="display:none">Rien pour l'instant. Les nouvelles annonces de tes filtres apparaîtront ici en direct.</div>
@@ -810,6 +897,8 @@ async function tick(){{try{{
  $('hpill').className='hpill '+r.health;$('hpill').textContent={{ok:'OK',degrade:'Dégradé',pause:'Pause',demarrage:'Démarrage',inactif:'Inactif'}}[r.health]||r.health;
  if(typeof r.notifications==='boolean'&&r.notifications!==notificationsOn&&!NT.disabled){{notificationsOn=r.notifications;paint();}}
  if(r.mode)MODE=r.mode;
+ const dp=$('dpills');if(dp){{const ds=r.domains||[];dp.hidden=ds.length<2;
+  dp.innerHTML=ds.map(d=>`<span class="dpill ${{e(d.status)}}" title="${{e(d.text)}}"><i></i>${{e(d.domain)}}<b>${{e({{ok:'OK',degrade:'dégradé',pause:'pause',demarrage:'connexion'}}[d.status]||d.status)}}</b></span>`).join('');}}
  if(r.items.length){{last=Math.max(last,...r.items.map(x=>x.rid));r.items.sort((a,b)=>a.rid-b.rid).forEach(c=>{{if(!seenIds.has(c.id)){{seenIds.add(c.id);Q.push(c);}}}});drain();}}
 }}catch(_){{$('hpill').className='hpill pause';$('hpill').textContent='Hors ligne';$('lstat').textContent='Serveur local injoignable';}}}}
 setInterval(tick,1000);tick();
@@ -1245,6 +1334,8 @@ class Handler(BaseHTTPRequestHandler):
                                                          "errors", "fail_streak", "reconnects", "backoff_until", "last_ok",
                                                          "last_status", "last_error", "last_new", "cycle_s", "delay",
                                                          "outage_since", "last_recovery")},
+                "domains": L.health_domains(),
+                "threads": BACKGROUND[0].status() if BACKGROUND[0] else None,
             }, ensure_ascii=False, default=str).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -1286,6 +1377,8 @@ class Handler(BaseHTTPRequestHandler):
                     L.STATE["browser_notif_at"] = time.time()
                 data = json.dumps({"items": feed_rows(con, cfg, after, 60), "status": live_status(),
                                    "health": L.health()[0], "on": L.STATE["on"],
+                                   "domains": [{"domain": L.short(d), "status": v["status"], "text": v["status_text"]}
+                                               for d, v in L.health_domains().items()],
                                    "notifications": bool(cfg.get("notifications", True)),
                                    "mode": cfg.get("notif_mac", "toutes"),
                                    "debug": L.STATE}, ensure_ascii=False, default=str).encode()
@@ -1423,23 +1516,15 @@ def main():
     if not T.HAS_CFFI:
         log("Attention : curl_cffi absent, Vinted risque de bloquer.")
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    threading.Thread(target=worker, name="analysis", daemon=True).start()
-    # Le flux direct doit être lancé indépendamment de l'analyse lente.  Le
-    # wrapper rend une panne de démarrage visible dans le journal au lieu de
-    # laisser le site afficher un faux état « en direct ».
-    def direct_worker():
-        log("Flux direct démarré")
-        try:
-            L.run(log)
-        except Exception as e:
-            log(f"Flux direct arrêté : {e}")
-
-    threading.Thread(target=direct_worker, name="live-feed", daemon=True).start()
+    # Analyse des ventes et flux direct : deux fils indépendants, supervisés (relancés s'ils meurent).
+    bg = Background().start()
     log(f"Site lancé sur http://localhost:{PORT}")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        bg.stop(timeout=3)
 
 
 if __name__ == "__main__":

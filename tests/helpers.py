@@ -1,4 +1,5 @@
 """Outils communs aux tests : base et config temporaires, faux Vinted, état du flux remis à zéro."""
+import copy
 import os
 import shutil
 import sys
@@ -10,7 +11,7 @@ sys.path.insert(0, ROOT)
 import tracker as T  # noqa: E402
 import live as L  # noqa: E402
 
-INITIAL_STATE = dict(L.STATE)
+INITIAL_STATE = copy.deepcopy(L.STATE)
 
 
 class TempEnv:
@@ -22,15 +23,18 @@ class TempEnv:
         T.DB_PATH = os.path.join(self.dir, "tracker.db")
         T.CONFIG_PATH = os.path.join(self.dir, "config.json")
         T.REPORT_PATH = os.path.join(self.dir, "rapport.html")
+        self.saved_diag = T.DIAG_DIR
+        T.DIAG_DIR = os.path.join(self.dir, "diag")
         self.logs = []
         T.log = self.logs.append
         T.save_config(cfg)
         L.STATE.clear()
-        L.STATE.update(INITIAL_STATE)
+        L.STATE.update(copy.deepcopy(INITIAL_STATE))
         L._est_cache.clear()
 
     def close(self):
         T.DB_PATH, T.CONFIG_PATH, T.REPORT_PATH, T.log = self.saved
+        T.DIAG_DIR = self.saved_diag
         shutil.rmtree(self.dir, ignore_errors=True)
 
 

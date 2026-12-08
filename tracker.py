@@ -36,6 +36,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "tracker.db")
 REPORT_PATH = os.path.join(BASE_DIR, "rapport.html")
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+DIAG_DIR = os.path.join(BASE_DIR, "diag")
 
 DEFAULT_CONFIG = {
     "pages_max": 10,                 # pages de 96 annonces relues par tracker et par cycle
@@ -59,6 +60,7 @@ DEFAULT_CONFIG = {
     "direct_retry_after_max_s": 600, # Retry-After de Vinted respecté jusqu'à cette durée
     "direct_reprise_max_min": 30,    # après une interruption plus courte : rattrapage sans perte
     "direct_pages_reprise": 5,       # pages relues au plus lors de ce rattrapage
+    "diag_au_demarrage": True,       # écrit diag/ au lancement (réponses brutes de Vinted)
     "reco_ventes_min": 5,            # ventes détectées minimum avant de recommander un prix max
     "reco_ecart_min_eur": 3,         # écart minimal (ou 5 %) pour proposer de changer le prix max
     "frais_protection_pct": 5,       # frais de protection acheteur estimés : % du prix…
@@ -647,7 +649,7 @@ def check_one(v, item_id):
 
 def diag(cfg, url=None):
     """Enregistre des réponses brutes dans diag/ pour ajuster l'outil si Vinted change encore."""
-    out = os.path.join(BASE_DIR, "diag")
+    out = DIAG_DIR
     os.makedirs(out, exist_ok=True)
     url = url or "https://www.vinted.fr/catalog?search_text=jean"
     domain, params = url_to_params(url)
