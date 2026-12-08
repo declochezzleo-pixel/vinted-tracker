@@ -8,13 +8,15 @@ import collections
 import html
 import json
 import os
+import re
+import sqlite3
 import statistics
 import sys
 import threading
 import time
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, urlencode, urlparse
+from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tracker as T  # noqa: E402
@@ -183,7 +185,12 @@ def tracker_data(con, name, cfg):
             "ago": (now - T.parse_iso(r["sold_at"])).total_seconds() / 86400 if r["sold_at"] else None,
             "in": days_between(r["first_seen"], r["sold_at"]) if r["sold_at"] else None,
         })
+    day_ago, two_days = T.iso(now - timedelta(days=1)), T.iso(now - timedelta(days=2))
+    sold_24 = sum(1 for r in sold if r["sold_at"] and r["sold_at"] >= day_ago)
+    sold_prev = sum(1 for r in sold if r["sold_at"] and two_days <= r["sold_at"] < day_ago)
+    new_24 = sum(1 for r in rows if r["first_seen"] >= day_ago)
     return {
+        "sold_24": sold_24, "sold_prev": sold_prev, "new_24": new_24,
         "bands": price_bands(rows), "sizes": size_rows(rows, cfg["min_annonces_marque"]),
         "total": len(rows), "sold": len(sold), "active": stats["active"], "gone": stats["gone"],
         "unsold": stats["unsold"], "rate": stats["rate"], "median_price": stats["median_price"],
@@ -198,14 +205,14 @@ CSS = """
 :root{--bg:#0b0d12;--side:#101218;--card:#171a22;--card2:#1b1e27;--line:#2a2f39;--line2:#343b49;
 --ink:#f4f5f7;--ink2:#dfe2e8;--mute:#929aaa;--mute2:#707787;--acc:#d7ff38;--acc2:#e2ff70;--acci:#111;
 --g:#43c22b;--gok:#aef34d;--blue:#8fb0ff;--bs:#1e2740;--red:#ff6b5e;--warn:#f2c14e}
-*{box-sizing:border-box}html,body{margin:0}
+*{box-sizing:border-box}html,body{margin:0}[hidden]{display:none!important}
 body{font:14px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);
 -webkit-font-smoothing:antialiased;letter-spacing:-.005em}
 a{color:inherit}
 
 /* --- structure --- */
 .app{display:grid;grid-template-columns:238px 1fr;min-height:100vh}
-aside{background:var(--side);border-right:1px solid var(--line);padding:22px 14px;display:flex;flex-direction:column;gap:4px;
+body>.app>aside{background:var(--side);border-right:1px solid var(--line);padding:22px 14px;display:flex;flex-direction:column;gap:4px;
 position:sticky;top:0;height:100vh;overflow:auto;color:var(--ink2)}
 main{padding:34px 42px 72px;min-width:0;max-width:1540px;width:100%}
 .logo{display:flex;align-items:center;gap:10px;padding:2px 9px 20px;font-weight:700;font-size:16px;text-decoration:none;color:#fff}
@@ -369,7 +376,33 @@ gap:14px;padding:14px 16px;border-bottom:1px solid var(--line);min-width:900px}
 .slider:before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;border-radius:50%;background:#fff;transition:.18s}
 .switch input:checked+.slider{background:var(--acc)}.switch input:checked+.slider:before{transform:translateX(18px);background:#17201b}
 
-@media(max-width:1100px){main{padding:28px 24px}.two{grid-template-columns:1fr}}
+/* --- finitions marché : tendances, santé, aperçu --- */
+.kpi b,.tcm b{font-feature-settings:"tnum"}
+.dl{font-size:11.5px;font-weight:650;border-radius:6px;padding:1px 6px;margin-right:4px;font-variant-numeric:tabular-nums}
+.dl.up{color:#9ef01a;background:#1d2b12}.dl.down{color:#ff8a7a;background:#33191a}.dl.flat{color:var(--mute);background:#20242d}
+.kpi{position:relative;overflow:hidden}
+.kpi.hl:after{content:"";position:absolute;inset:auto -30px -40px auto;width:120px;height:120px;border-radius:50%;
+background:radial-gradient(closest-side,rgba(215,255,56,.16),transparent)}
+.tch{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.tcm{display:flex;align-items:baseline;gap:6px;margin:4px 0 10px}.tcm b{font-size:22px;color:#fff}.tcm span{color:var(--mute);font-size:12.5px;margin-right:auto}
+.spark{flex:none}.spark .sl{fill:none;stroke:var(--acc);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
+.spark .sa{fill:rgba(215,255,56,.08)}.spark .sd{fill:var(--acc)}
+tbody tr:hover td{background:#1b1f28}
+.hdot{width:9px;height:9px;border-radius:50%;background:#59606e;flex:none}
+.hdot.ok{background:var(--g);box-shadow:0 0 0 3px #1d3a17;animation:p 1.3s infinite}
+.hdot.degrade,.hdot.demarrage{background:var(--warn)}.hdot.pause{background:var(--red)}
+.hpill{font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;border-radius:6px;padding:3px 7px;background:#20242d;color:var(--mute)}
+.hpill.ok{background:#1d2b12;color:#9ef01a}.hpill.degrade,.hpill.demarrage{background:#2e2714;color:var(--warn)}.hpill.pause{background:#33191a;color:#ff8a7a}
+.hint{font-size:12.5px;color:var(--mute);margin:-8px 0 16px}
+.newgrid{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:20px;align-items:start;max-width:1180px}
+.preview{position:sticky;top:24px}.preview .filter-criteria{margin-bottom:12px}
+.perr{color:#ffb3aa;font-size:13px;padding-left:18px;margin:8px 0}.pok{color:var(--gok);font-size:13px;margin:8px 0}
+.msg ul{margin:6px 0 0;padding-left:18px}
+.step{display:flex;align-items:center;gap:9px;font-weight:650;color:#fff;margin:8px 0 4px}
+.step span{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;background:var(--acc);color:var(--acci);font-size:12px}
+.step em,.form label em{font-style:normal;color:var(--mute);font-weight:400}
+.prices{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+@media(max-width:1100px){main{padding:28px 24px}.two{grid-template-columns:1fr}.newgrid{grid-template-columns:1fr}.preview{position:static}}
 @media(max-width:900px){.app{grid-template-columns:1fr}aside{position:static;height:auto}.grid{grid-template-columns:1fr}}
 @media(max-width:640px){main{padding:22px 14px 48px}.top{flex-direction:column}.filter-form-grid{grid-template-columns:1fr}
 .fgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.fb{padding:10px}.ft{font-size:12.5px}.fp b{font-size:16px}}
@@ -401,7 +434,7 @@ def layout(con, active, title, body, msg="", kind="ok"):
 <style>{CSS}</style></head><body><div class="app">
 <aside>
   <a class="logo" href="/"><span class="mark">VT</span>Vinted Tracker</a>
-  <a class="nav {'on' if active == '__feed' else ''}" href="/feed"><span class="t">Flux direct</span><span class="livedot"></span></a>
+  <a class="nav {'on' if active == '__feed' else ''}" href="/feed"><span class="t">Flux direct</span><span class="hdot {L.health()[0]}" id="hdot" title="{esc(L.health()[1])}"></span></a>
   <a class="nav {'on' if active == '__filters' else ''}" href="/filters"><span class="t">Filtres</span></a>
   <a class="nav {'on' if active == '__home' else ''}" href="/"><span class="t">Vue d'ensemble</span></a>
   <div class="navh">Trackers</div>
@@ -418,6 +451,7 @@ let wasRunning={str(running).lower()};
 async function poll(){{try{{const s=await (await fetch('/api/state')).json();
 document.getElementById('stxt').textContent=s.text;
 document.getElementById('dot').className='dot'+(s.running?' on':'');
+const hd=document.getElementById('hdot');if(hd&&s.health){{hd.className='hdot '+s.health[0];hd.title=s.health[1];}}
 const lg=document.getElementById('logs');if(lg){{const b=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-10;
 lg.textContent=s.logs.join('\\n');if(b)lg.scrollTop=lg.scrollHeight;}}
 const typing=[...document.querySelectorAll('input')].some(i=>i===document.activeElement||(i.type!=='hidden'&&i.value));
@@ -425,6 +459,29 @@ if(wasRunning&&!s.running&&!typing)location.reload();wasRunning=s.running;}}catc
 setInterval(poll,5000);
 const lg=document.getElementById('logs');if(lg)lg.scrollTop=lg.scrollHeight;
 </script></body></html>"""
+
+
+def sparkline(values, w=120, h=32):
+    """Petite courbe SVG (aucune dépendance) : tendance des ventes sur la période."""
+    vals = list(values) or [0]
+    mx = max(vals) or 1
+    step = w / max(1, len(vals) - 1)
+    pts = [(round(i * step, 1), round(h - 3 - v / mx * (h - 6), 1)) for i, v in enumerate(vals)]
+    line = " ".join(f"{x},{y}" for x, y in pts)
+    area = f"0,{h} {line} {w},{h}"
+    return (f'<svg class="spark" viewBox="0 0 {w} {h}" width="{w}" height="{h}" aria-hidden="true">'
+            f'<polygon points="{area}" class="sa"/><polyline points="{line}" class="sl"/>'
+            f'<circle cx="{pts[-1][0]}" cy="{pts[-1][1]}" r="2.6" class="sd"/></svg>')
+
+
+def delta(cur, prev):
+    """Variation sur 24 h, prête à afficher : ▲ +3 / ▼ −2 / = ."""
+    d = cur - prev
+    if d > 0:
+        return f'<span class="dl up">▲ +{d}</span>'
+    if d < 0:
+        return f'<span class="dl down">▼ −{-d}</span>'
+    return '<span class="dl flat">= 0</span>'
 
 
 def chart(per_day):
@@ -461,8 +518,12 @@ def page_home(con, cfg):
             per_day[k] = per_day.get(k, 0) + v
     all_cards = sorted((c for d in datas.values() for c in d["cards"]), key=lambda c: c["ago"] if c["ago"] is not None else 1e9)
     prices = [c["price"] for c in all_cards]
-    tcards = "".join(f"""<a class="tc" href="/t?name={quote(n)}"><h3>{esc(n)}</h3>
-      <div class="l">Ventes détectées<b>{d['sold']}</b></div>
+    sold_24 = sum(d["sold_24"] for d in datas.values())
+    sold_prev = sum(d["sold_prev"] for d in datas.values())
+    new_24 = sum(d["new_24"] for d in datas.values())
+    tcards = "".join(f"""<a class="tc" href="/t?name={quote(n)}">
+      <div class="tch"><h3>{esc(n)}</h3>{sparkline(d['per_day'].values())}</div>
+      <div class="tcm"><b>{d['sold']}</b><span>ventes</span>{delta(d['sold_24'], d['sold_prev'])}</div>
       <div class="l">Taux de vente<b>{pct(d['rate'])}</b></div>
       <div class="l">Prix médian vendu<b>{eur(d['median_price'])}</b></div>
       <div class="l">Délai médian<b>{duration(d['median_days'])}</b></div>
@@ -472,13 +533,14 @@ def page_home(con, cfg):
       <p class="sub">{len(trackers)} tracker(s) · mis à jour en continu</p></div>
       <a class="btn pri" href="/new">+ Nouveau tracker</a></div>
     <div class="kpis">
-      <div class="kpi"><span>Annonces suivies</span><b>{tot}</b></div>
-      <div class="kpi hl"><span>Ventes détectées</span><b>{sold}</b></div>
-      <div class="kpi"><span>Taux de vente</span><b>{pct(sold / tot if tot else None)}</b></div>
-      <div class="kpi"><span>Prix médian vendu</span><b>{eur(med(prices))}</b></div>
+      <div class="kpi hl"><span>Ventes 24 h</span><b>{sold_24}</b><small>{delta(sold_24, sold_prev)} vs 24 h précédentes</small></div>
+      <div class="kpi"><span>Nouvelles annonces 24 h</span><b>{new_24}</b><small>sur tous les filtres</small></div>
+      <div class="kpi"><span>Ventes détectées</span><b>{sold}</b><small>{tot} annonces suivies</small></div>
+      <div class="kpi"><span>Taux de vente</span><b>{pct(sold / tot if tot else None)}</b><small>vendues / suivies</small></div>
+      <div class="kpi"><span>Prix médian vendu</span><b>{eur(med(prices))}</b><small>tous trackers</small></div>
     </div>
     <div class="card"><h2>Ventes détectées</h2><p class="h2s">14 derniers jours, tous trackers</p>{chart(per_day)}</div>
-    <div class="card"><h2>Tes trackers</h2><p class="h2s">Clique pour le détail</p><div class="tg">{tcards}</div></div>
+    <div class="card"><h2>Tes trackers</h2><p class="h2s">Tendance 14 jours · variation des ventes sur 24 h</p><div class="tg">{tcards}</div></div>
     <div class="card"><h2>Dernières ventes</h2><p class="h2s">Tous trackers confondus</p>
       {cards_block(all_cards[:12], with_filters=False)}</div>
     {logs_card()}"""
@@ -614,10 +676,14 @@ M.onclick=()=>{{lim+=24;draw();}};draw();}})();</script>"""
 
 def feed_rows(con, cfg, after=0, limit=80):
     rows = con.execute(
-        """SELECT i.rowid AS rid, i.* FROM items i JOIN trackers t ON t.name=i.tracker
-           WHERE i.live_seen=1 AND i.rowid>? ORDER BY i.rowid DESC LIMIT ?""", (after, limit)).fetchall()
+        """SELECT i.live_seq AS rid, i.* FROM items i JOIN trackers t ON t.name=i.tracker
+           WHERE i.live_seen=1 AND i.live_seq>? ORDER BY i.live_seq DESC LIMIT ?""", (after, limit)).fetchall()
+    seen_ids = set()
     out = []
     for r in rows:
+        if r["id"] in seen_ids:  # anciennes bases : une même annonce publiée par deux filtres
+            continue
+        seen_ids.add(r["id"])
         try:
             photos = json.loads(r["photos"] or "[]")
         except ValueError:
@@ -626,51 +692,58 @@ def feed_rows(con, cfg, after=0, limit=80):
         out.append({"id": r["id"], "rid": r["rid"], "tracker": r["tracker"], "title": r["title"], "brand": r["brand"],
                     "size": r["size"], "cond": r["condition"], "price": r["price"], "total": r["total"],
                     "url": r["url"], "photo": (photos[0] if photos else r["photo"]), "favs": r["favs"],
-                    "seen": T.parse_iso(r["first_seen"]).timestamp(), "status": r["status"],
+                    "seen": T.parse_iso(r["live_at"] or r["first_seen"]).timestamp(), "status": r["status"],
                     "est": est, "n": n, "scope": scope, "margin": margin, "deal": deal})
     return out
 
 
 def live_status():
+    code, txt = L.health()
     S = L.STATE
-    if not S["on"]:
-        return "Aucun filtre en direct"
-    cyc = S.get("cycle_s") or (S["filters"] * (S["delay"] or 1.0))
-    txt = f"En direct · {S['filters']} filtre(s) · chaque filtre relu toutes les ~{cyc:.0f} s"
-    if S.get("last_new"):
+    if code == "ok" and S.get("last_new"):
         sec = int(time.time() - S["last_new"])
         txt += f" · dernière nouveauté il y a {sec // 60} min {sec % 60:02d} s" if sec >= 60 else f" · dernière nouveauté il y a {sec} s"
-    if S["last"] and time.time() - S["last"] > cyc / max(1, S["filters"]) + 30:
-        txt = "En pause : Vinted freine, reprise automatique…"
-    if S.get("last_error") and S.get("last_status") not in (None, 200):
-        txt += f" · dernière erreur {S['last_error']}"
-    return txt.replace(".", ",")
+    return txt
 
 
 def page_feed(con, cfg):
     data = json.dumps(feed_rows(con, cfg), ensure_ascii=False).replace("</", "<\\/")
+    notif_on = "true" if cfg.get("notifications", True) else "false"
+    mode = json.dumps(cfg.get("notif_mac", "toutes"))
     body = f"""<div class="top"><div><h1>Flux direct</h1>
       <p class="sub">Les nouvelles annonces de tous tes filtres, dès qu'elles sont mises en ligne.</p></div></div>
     <div class="lbar">
-      <span class="lstat"><span class="dot on" id="ldot"></span><span id="lstat">Connexion…</span></span>
+      <span class="lstat"><span class="hpill" id="hpill">…</span><span id="lstat">Connexion…</span></span>
       <label class="chk"><input type="checkbox" id="onlydeal"> Bonnes affaires seulement</label>
       <label class="chk"><input type="checkbox" id="snd" checked> Son</label>
-      <button class="btn" id="notif">Activer les notifications du navigateur</button>
-      <button class="btn" id="notifToggle" type="button">Notifications : activées</button>
+      <button class="btn" id="perm" type="button" hidden>Autoriser les notifications du navigateur</button>
+      <button class="btn" id="notifToggle" type="button" aria-pressed="true">Notifications : activées</button>
     </div>
+    <p class="hint" id="nhint"></p>
     <div class="fgrid" id="feed"></div>
     <div class="empty" id="fempty" style="display:none">Rien pour l'instant. Les nouvelles annonces de tes filtres apparaîtront ici en direct.</div>
 <script>(()=>{{
 let D={data};let last=D.length?Math.max(...D.map(x=>x.rid)):0;
-const F=document.getElementById('feed'),E=document.getElementById('fempty'),OD=document.getElementById('onlydeal');
+let notificationsOn={notif_on};const MODE={mode};
+const $=id=>document.getElementById(id);
+const F=$('feed'),E=$('fempty'),OD=$('onlydeal'),NT=$('notifToggle'),PB=$('perm'),NH=$('nhint');
 const Q=[];let draining=false;
 const seenIds=new Set();D=D.filter(c=>{{if(seenIds.has(c.id))return false;seenIds.add(c.id);return true;}});
-let notificationsOn=true;try{{notificationsOn=localStorage.getItem('notifications')!=='0';}}catch(_){{}}
-const NT=document.getElementById('notifToggle');
-function paintNotifications(){{NT.textContent='Notifications : '+(notificationsOn?'activées':'coupées');NT.classList.toggle('pri',notificationsOn);}}
-paintNotifications();
-NT.onclick=async()=>{{notificationsOn=!notificationsOn;try{{localStorage.setItem('notifications',notificationsOn?'1':'0');}}catch(_){{}}
- await fetch('/notifications',{{method:'POST',headers:{{'Content-Type':'application/x-www-form-urlencoded'}},body:'enabled='+(notificationsOn?'1':'0')}});paintNotifications();}};
+const hasN='Notification' in window;
+const browserReady=()=>notificationsOn&&hasN&&Notification.permission==='granted';
+function paint(){{
+ NT.textContent='Notifications : '+(notificationsOn?'activées':'coupées');NT.classList.toggle('pri',notificationsOn);
+ NT.setAttribute('aria-pressed',notificationsOn);
+ PB.hidden=!hasN||Notification.permission!=='default';
+ NH.textContent=!notificationsOn?'Aucune notification (navigateur ni macOS). Les annonces restent visibles ici.'
+  :browserReady()?'Notifications du navigateur actives tant que cette page est ouverte · un clic ouvre l’annonce sur Vinted.'
+  :'Notifications macOS (cette page ne peut pas notifier : '+(hasN?(Notification.permission==='denied'?'permission refusée':'permission non accordée'):'navigateur incompatible')+').';
+}}
+paint();
+NT.onclick=async()=>{{const want=!notificationsOn;
+ try{{const r=await fetch('/notifications',{{method:'POST',headers:{{'Content-Type':'application/x-www-form-urlencoded'}},body:'enabled='+(want?'1':'0')}});
+  if(r.ok){{notificationsOn=(await r.json()).notifications;}}}}catch(_){{}}paint();}};
+PB.onclick=async()=>{{if(hasN)await Notification.requestPermission();if(AC)AC.resume();paint();}};
 const e=s=>(s??'').toString().replace(/[&<>"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[c]);
 const eur=x=>x==null?'—':(Math.round(x*100)/100).toFixed(2).replace('.',',')+' €';
 const ago=t=>{{const s=Math.max(0,Date.now()/1000-t);if(s<60)return'il y a '+Math.round(s)+' s';if(s<3600)return'il y a '+Math.round(s/60)+' min';
@@ -690,24 +763,32 @@ function card(c){{
 function draw(){{const Lst=OD.checked?D.filter(c=>c.deal):D;F.innerHTML=Lst.slice(0,150).map(card).join('');E.style.display=Lst.length?'none':'';}}
 OD.onchange=()=>{{try{{localStorage.setItem('od',OD.checked?'1':'0');}}catch(_){{}}draw();}};
 const AC=window.AudioContext?new AudioContext():null;
-function beep(deal){{if(!document.getElementById('snd').checked||!AC)return;try{{const o=AC.createOscillator(),g=AC.createGain();
+function beep(deal){{if(!$('snd').checked||!AC)return;try{{const o=AC.createOscillator(),g=AC.createGain();
 o.frequency.value=deal?1046:660;g.gain.setValueAtTime(.12,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+.35);
 o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+.35);}}catch(_){{}}}}
-document.getElementById('notif').onclick=()=>{{if('Notification' in window)Notification.requestPermission();if(AC)AC.resume();}};
+// Une notification par annonce (tag = identifiant Vinted : jamais deux fois la même), clic = URL exacte.
+const notified=new Set();
 function browserNotify(c){{
- if(!notificationsOn||!('Notification' in window)||Notification.permission!=='granted')return;
- const n=new Notification((c.deal?'Bonne affaire · ':'Nouvelle annonce · ')+c.brand+' · '+eur(c.price),{{body:c.title+(c.est?' — revente ~'+eur(c.est):''),icon:c.photo||undefined,tag:'vinted-'+c.rid,renotify:true}});
- n.onclick=()=>{{window.focus();window.open(c.url,'_blank','noopener,noreferrer');n.close();}};
+ if(!browserReady()||notified.has(c.id))return;
+ if(!(MODE==='toutes'||(MODE==='affaires'&&c.deal)))return;
+ notified.add(c.id);
+ const n=new Notification((c.deal?'Bonne affaire · ':'')+c.brand+' · '+eur(c.price),
+  {{body:c.title+' · '+c.tracker+(c.est?' — revente ~'+eur(c.est):''),icon:c.photo||undefined,tag:'vinted-'+c.id}});
+ n.onclick=ev=>{{ev.preventDefault();const w=window.open(c.url,'_blank');if(w)w.opener=null;else location.href=c.url;n.close();}};
 }}
+window.__vt={{browserNotify,notified}};
 function drain(){{if(draining||!Q.length)return;draining=true;const c=Q.shift();
- const show=!OD.checked||c.deal;if(show){{D=[c].concat(D).slice(0,500);draw();beep(c.deal);browserNotify(c);}}
+ const show=!OD.checked||c.deal;if(show){{D=[c].concat(D).slice(0,500);draw();beep(c.deal);}}browserNotify(c);
  setTimeout(()=>{{draining=false;drain();}},350);
 }}
-async function tick(){{try{{const r=await(await fetch('/api/feed?after='+last+'&_='+Date.now(),{{cache:'no-store'}})).json();
- document.getElementById('lstat').textContent=r.status;
- document.getElementById('ldot').className='dot'+(r.on?' on':'');
+async function tick(){{try{{
+ // bn=1 : cette page se charge des notifications ; le serveur évite alors le doublon macOS.
+ const r=await(await fetch('/api/feed?after='+last+'&bn='+(browserReady()?1:0)+'&_='+Date.now(),{{cache:'no-store'}})).json();
+ $('lstat').textContent=r.status;
+ $('hpill').className='hpill '+r.health;$('hpill').textContent={{ok:'OK',degrade:'Dégradé',pause:'Pause',demarrage:'Démarrage',inactif:'Inactif'}}[r.health]||r.health;
+ if(typeof r.notifications==='boolean'&&r.notifications!==notificationsOn){{notificationsOn=r.notifications;paint();}}
  if(r.items.length){{last=Math.max(last,...r.items.map(x=>x.rid));r.items.sort((a,b)=>a.rid-b.rid).forEach(c=>{{if(!seenIds.has(c.id)){{seenIds.add(c.id);Q.push(c);}}}});drain();}}
-}}catch(_){{}}}}
+}}catch(_){{$('hpill').className='hpill pause';$('hpill').textContent='Hors ligne';$('lstat').textContent='Serveur local injoignable';}}}}
 setInterval(tick,1000);tick();
 setInterval(()=>document.querySelectorAll('[data-t]').forEach(x=>x.textContent=ago(+x.dataset.t)),1000);
 draw();}})();</script>"""
@@ -729,27 +810,99 @@ COULEURS = (("1", "Noir"), ("3", "Gris"), ("12", "Blanc"), ("4", "Beige"), ("2",
 LABELS = {"catalog": dict(GENRES), "status": dict(ETATS), "color": dict(COULEURS)}
 
 
+def _num(x):
+    try:
+        v = float(str(x).replace(",", ".").replace("€", "").strip())
+    except (TypeError, ValueError):
+        return None
+    return v if v >= 0 else None
+
+
 def build_filter_url(f, multi=None):
-    """Construit une vraie recherche Vinted : les mots vont dans search_text, les critères dans leurs paramètres."""
+    """Recherche Vinted à partir du formulaire.
+
+    Base = l'URL collée (si fournie) : ses critères avancés (sous-catégorie, taille, marque par identifiant…)
+    sont conservés tels quels. Les champs du formulaire s'ajoutent par-dessus : mots-clés et marque dans
+    search_text, rayon/état/couleur dans leurs vrais paramètres, prix en remplacement.
+    """
     multi = multi or {}
-    terms = [f.get(k, "") for k in ("keywords", "brand") if f.get(k, "")]
-    params = [("order", "newest_first")]
-    if terms:
-        params.append(("search_text", " ".join(terms)))
-    if f.get("gender"):
+    params = []
+    base = (f.get("url") or "").strip()
+    if base:
+        if not base.lower().startswith("http"):
+            base = "https://" + base.lstrip("/")
+        u = urlparse(base)
+        params = [(k, v) for k, v in parse_qsl(u.query, keep_blank_values=False)
+                  if k not in ("order", "page", "time", "search_id", "per_page")]
+        # /catalog/1904-women ou /brand/362-carhartt : critère porté par le chemin
+        m = re.match(r"/(catalog|brand)/(\d+)", u.path)
+        if m:
+            params.append(("catalog[]" if m.group(1) == "catalog" else "brand_ids[]", m.group(2)))
+    have = {(k, v) for k, v in params}
+    text = [v for k, v in params if k == "search_text"]
+    params = [(k, v) for k, v in params if k != "search_text"]
+    words = " ".join(x for x in [*text, f.get("keywords", ""), f.get("brand", "")] if x.strip())
+    if words:
+        params.append(("search_text", " ".join(dict.fromkeys(words.split()))))
+    if f.get("gender") and ("catalog[]", f["gender"]) not in have:
         params.append(("catalog[]", f["gender"]))
     for key, name in (("condition", "status_ids[]"), ("color", "color_ids[]")):
         for v in multi.get(key, []):
-            if v:
+            if v and (name, v) not in have:
                 params.append((name, v))
     for key in ("price_from", "price_to"):
-        if f.get(key):
-            params.append((key, f[key].replace(",", ".")))
-    return "https://www.vinted.fr/catalog?" + urlencode(params)
+        v = _num(f.get(key))
+        if v is not None:
+            params = [(k, x) for k, x in params if k != key] + [(key, f"{v:g}")]
+    params.append(("order", "newest_first"))
+    host = "www.vinted.fr"
+    if base:
+        net = urlparse(base).netloc.lower()
+        host = net if net.startswith("www.") else "www." + net
+    return f"https://{host}/catalog?" + urlencode(params)
 
 
-def criteria_labels(url):
-    """Critères lisibles d'un filtre, à partir des paramètres envoyés à l'API."""
+def validate_filter(con, f, multi):
+    """(url, erreurs, critères lisibles). Aucune erreur = le filtre peut être créé."""
+    errors = []
+    name = f.get("name", "").strip()
+    if not name:
+        errors.append("Donne un nom au filtre.")
+    elif len(name) > 60:
+        errors.append("Nom trop long (60 caractères max).")
+    elif con.execute("SELECT 1 FROM trackers WHERE name=? COLLATE NOCASE", (name,)).fetchone():
+        errors.append(f"Un filtre « {name} » existe déjà : choisis un autre nom (ou supprime l'ancien).")
+    for key, label in (("price_from", "Prix minimum"), ("price_to", "Prix maximum")):
+        if f.get(key) and _num(f[key]) is None:
+            errors.append(f"{label} : nombre positif attendu.")
+    lo, hi = _num(f.get("price_from")), _num(f.get("price_to"))
+    if lo is not None and hi is not None and lo > hi:
+        errors.append("Le prix minimum dépasse le prix maximum.")
+    url = None
+    try:
+        if f.get("url"):
+            T.url_to_params(f["url"])  # message clair si ce n'est pas une recherche Vinted
+        url = build_filter_url(f, multi)
+        params = T.url_to_params(url)[1]
+        if not (params.get("search_text") or any(k.startswith("attribute_ids[") for k in params)):
+            errors.append("Filtre trop large : ajoute au moins un mot-clé, une marque, un rayon, un état, une couleur "
+                          "ou une URL Vinted.")
+    except ValueError as e:
+        errors.append(str(e))
+    return url, errors, (criteria_labels(url) if url else [])
+
+
+def brand_names(con, tracker, limit=3):
+    """Noms des marques réellement renvoyées pour ce filtre (l'URL ne contient que des identifiants)."""
+    rows = con.execute("""SELECT brand, COUNT(*) n FROM items WHERE tracker=? AND brand IS NOT NULL
+                          GROUP BY brand ORDER BY n DESC LIMIT ?""", (tracker, limit + 1)).fetchall()
+    names = [r["brand"] for r in rows]
+    return names[:limit], len(names) > limit
+
+
+def criteria_labels(url, brands=None):
+    """Critères lisibles d'un filtre, à partir des paramètres envoyés à l'API.
+    `brands` = (noms, tronqué) appris des annonces collectées, pour afficher les marques par leur nom."""
     try:
         params = T.url_to_params(url)[1]
     except ValueError:
@@ -768,6 +921,8 @@ def criteria_labels(url):
         label = names.get(attr, attr.capitalize())
         if all(known):
             out.append(f"{label} : {', '.join(known)}")
+        elif attr == "brand" and brands and brands[0]:
+            out.append(f"{label} : {', '.join(brands[0])}{'…' if brands[1] else ''}")
         else:
             out.append(f"{label} : {len(ids)} choix")
     if params.get("price_from") or params.get("price_to"):
@@ -775,34 +930,57 @@ def criteria_labels(url):
     return out or ["Toutes les annonces"]
 
 
-def page_new(con):
-    brands = sorted({r[0] for r in con.execute("SELECT DISTINCT brand FROM items WHERE brand IS NOT NULL AND brand!='' ORDER BY brand").fetchall()})
+def page_new(con, values=None, multi=None, errors=None):
+    v = values or {}
+    multi = multi or {}
+    brands = [r[0] for r in con.execute(
+        "SELECT DISTINCT brand FROM items WHERE brand IS NOT NULL AND brand!='' ORDER BY brand COLLATE NOCASE LIMIT 2000")]
     brand_options = ''.join(f'<option value="{esc(b)}">' for b in brands)
-    gender_options = ''.join(f'<option value="{i}">{esc(n)}</option>' for i, n in GENRES)
+    gender_options = ''.join(
+        f'<option value="{i}" {"selected" if v.get("gender") == i else ""}>{esc(n)}</option>' for i, n in GENRES)
     checks = lambda name, opts: ''.join(
-        f'<label class="pick"><input type="checkbox" name="{name}" value="{i}">{esc(n)}</label>' for i, n in opts)
+        f'<label class="pick"><input type="checkbox" name="{name}" value="{i}" '
+        f'{"checked" if i in multi.get(name, []) else ""}>{esc(n)}</label>' for i, n in opts)
+    val = lambda k: esc(v.get(k, ""))
+    err = ""
+    if errors:
+        err = '<div class="msg err" role="alert"><b>Le filtre n\'a pas été créé :</b><ul>' + "".join(
+            f"<li>{esc(e)}</li>" for e in errors) + "</ul></div>"
     body = f"""<div class="top"><div><h1>Nouveau tracker</h1>
       <p class="sub">Construis ton filtre et reçois chaque nouvelle annonce dans le flux direct.</p></div></div>
-    <div class="card form" style="max-width:820px"><h2>Créer un filtre</h2>
-      <p class="h2s">Chaque critère devient un vrai filtre Vinted. Pour une sous-catégorie, une taille ou une matière précise,
-      règle la recherche sur vinted.fr et colle son URL en bas.</p>
-      <form method="post" action="/add">
-        <label>Nom du filtre</label><input name="name" placeholder="ex. Barbour homme" required autofocus>
+    {err}
+    <div class="newgrid">
+    <div class="card form"><form method="post" action="/add" id="nf" novalidate>
+        <label for="f-name">Nom du filtre</label>
+        <input id="f-name" name="name" value="{val('name')}" placeholder="ex. Barbour homme" required maxlength="60" autofocus>
+        <div class="step"><span>1</span>Partir d'une recherche Vinted <em>(recommandé)</em></div>
+        <p class="h2s">Sur vinted.fr, règle sous-catégorie, tailles, marques… puis colle l'URL de la page de résultats.
+        Tous ses critères sont conservés à l'identique.</p>
+        <input name="url" value="{val('url')}" placeholder="https://www.vinted.fr/catalog?…" inputmode="url">
+        <div class="step"><span>2</span>Ajouter ou affiner</div>
         <div class="filter-form-grid">
-          <div><label>Mots-clés</label><input name="keywords" placeholder="ex. veste wax"></div>
-          <div><label>Marque (ajoutée à la recherche)</label><input name="brand" list="brand-list" placeholder="ex. Barbour"><datalist id="brand-list">{brand_options}</datalist></div>
+          <div><label>Mots-clés</label><input name="keywords" value="{val('keywords')}" placeholder="ex. veste wax"></div>
+          <div><label>Marque <em>(cherchée dans le texte)</em></label><input name="brand" value="{val('brand')}" list="brand-list" placeholder="ex. Barbour"><datalist id="brand-list">{brand_options}</datalist></div>
           <div><label>Rayon</label><select name="gender"><option value="">Tous les rayons</option>{gender_options}</select></div>
-          <div></div>
-          <div><label>Prix minimum (€)</label><input name="price_from" type="number" min="0" step="0.01" placeholder="ex. 10"></div>
-          <div><label>Prix maximum (€)</label><input name="price_to" type="number" min="0" step="0.01" placeholder="ex. 80"></div>
+          <div class="prices"><div><label>Prix min (€)</label><input name="price_from" value="{val('price_from')}" inputmode="decimal" placeholder="10"></div>
+          <div><label>Prix max (€)</label><input name="price_to" value="{val('price_to')}" inputmode="decimal" placeholder="80"></div></div>
         </div>
-        <label>État (aucun coché = tous)</label><div class="picks">{checks("condition", ETATS)}</div>
-        <label>Couleur (aucune cochée = toutes)</label><div class="picks">{checks("color", COULEURS)}</div>
-        <details style="margin:8px 0 16px"><summary style="cursor:pointer;color:var(--mute);font-size:13px">URL Vinted complète (remplace les champs ci-dessus)</summary>
-          <label style="margin-top:12px">URL de la page de résultats</label><input name="url" placeholder="https://www.vinted.fr/catalog?...">
-        </details>
+        <label>État <em>(aucun coché = tous)</em></label><div class="picks">{checks("condition", ETATS)}</div>
+        <label>Couleur <em>(aucune cochée = toutes)</em></label><div class="picks">{checks("color", COULEURS)}</div>
         <button class="btn pri" type="submit">Créer le filtre et activer le direct</button>
-      </form></div>"""
+    </form></div>
+    <div class="card preview" aria-live="polite"><h2>Ce filtre suivra</h2>
+      <div id="pv"><p class="h2s">Remplis le formulaire : l'aperçu se met à jour.</p></div>
+      <p class="foot">Une marque tapée ici est cherchée dans le titre et la description : des annonces qui la citent
+      peuvent apparaître. Pour un filtre strict par marque, sélectionne-la sur vinted.fr et colle l'URL.</p>
+    </div></div>
+<script>(()=>{{const f=document.getElementById('nf'),pv=document.getElementById('pv');let t;
+const e=s=>(s??'').toString().replace(/[&<>"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[c]);
+async function up(){{try{{const r=await(await fetch('/api/preview',{{method:'POST',body:new URLSearchParams(new FormData(f))}})).json();
+pv.innerHTML=(r.criteria.length?'<div class="filter-criteria">'+r.criteria.map(c=>`<span>${{e(c)}}</span>`).join('')+'</div>':'')
++(r.errors.length?'<ul class="perr">'+r.errors.map(x=>`<li>${{e(x)}}</li>`).join('')+'</ul>':'<p class="pok">Prêt à être créé.</p>')
++(r.url?`<a class="lk" href="${{e(r.url)}}" target="_blank" rel="noopener">Vérifier les résultats sur Vinted ↗</a>`:'');}}catch(_){{}}}}
+f.addEventListener('input',()=>{{clearTimeout(t);t=setTimeout(up,250);}});up();}})();</script>"""
     return layout(con, "__new", "Nouveau tracker", body)
 
 
@@ -813,12 +991,12 @@ def page_filters(con):
         count = con.execute("SELECT COUNT(*) FROM items WHERE tracker=?", (t["name"],)).fetchone()[0]
         recent = con.execute("SELECT COUNT(*) FROM items WHERE tracker=? AND live_seen=1 AND first_seen >= datetime('now','-24 hours')", (t["name"],)).fetchone()[0]
         live = (t["live"] if "live" in t.keys() else 1) != 0
-        criteria = criteria_labels(t["url"])
+        criteria = criteria_labels(t["url"], brand_names(con, t["name"]))
         items.append(f"""<div class="filter-row" data-name="{esc(t['name'].lower())}">
           <div class="filter-name"><a href="/t?name={quote(t['name'])}">{esc(t['name'])}</a></div>
           <div class="filter-criteria">{''.join(f'<span title="{esc(c)}">{esc(c)}</span>' for c in criteria[:6])}</div>
           <div class="filter-activity"><b>{recent}</b> nouvelles<br><small>{count} suivies</small></div>
-          <div class="filter-activity">{esc(t['created_at'][:10])}</div>
+          <div class="filter-activity">{T.parse_iso(t['created_at']).astimezone().strftime('%d/%m/%Y')}</div>
           <div><form method="post" action="/live"><input type="hidden" name="name" value="{esc(t['name'])}"><label class="switch" title="Activer ou désactiver le direct"><input type="checkbox" onchange="this.form.submit()" {'checked' if live else ''}><span class="slider"></span></label></form></div>
           <div><a class="btn" href="/t?name={quote(t['name'])}">Ouvrir</a></div>
         </div>""")
@@ -869,13 +1047,20 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 con.close()
             live_state = L.STATE
+            code, text = L.health()
+            cfg = T.load_config()
             data = json.dumps({
-                "ok": bool(live_state["on"] and live_state["last_status"] in (None, 200)),
+                "ok": code in ("ok", "inactif", "demarrage"),
+                "status": code, "status_text": text,
+                "notifications": {"enabled": bool(cfg.get("notifications", True)), "mode": cfg.get("notif_mac"),
+                                  "mac": "terminal-notifier" if L._notifier_path() else cfg.get("mac_secours")},
                 "uptime_s": round(time.time() - STARTED_AT),
                 "server": {"running": True, "analysis_running": STATE["running"]},
                 "trackers": {"total": trackers, "direct": active},
                 "items": {"total": items, "sold": sold},
-                "live": {k: live_state.get(k) for k in ("on", "filters", "requests", "new_items", "errors", "last_status", "last_error", "last_new", "cycle_s")},
+                "live": {k: live_state.get(k) for k in ("on", "filters", "primed", "requests", "new_items", "notified", "dupes",
+                                                         "errors", "fail_streak", "reconnects", "backoff_until", "last_ok",
+                                                         "last_status", "last_error", "last_new", "cycle_s", "delay")},
             }, ensure_ascii=False, default=str).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -885,7 +1070,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if u.path == "/api/state":
             running, text = status_text()
-            data = json.dumps({"running": running, "text": text, "logs": list(LOGS)[-60:]}).encode()
+            data = json.dumps({"running": running, "text": text, "logs": list(LOGS)[-60:],
+                               "health": list(L.health())}, ensure_ascii=False).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -899,8 +1085,12 @@ class Handler(BaseHTTPRequestHandler):
                     after = int(q.get("after", "0"))
                 except ValueError:
                     after = 0
+                if q.get("bn") == "1":
+                    L.STATE["browser_notif_at"] = time.time()
                 data = json.dumps({"items": feed_rows(con, cfg, after, 60), "status": live_status(),
-                                   "on": L.STATE["on"], "debug": L.STATE}, ensure_ascii=False, default=str).encode()
+                                   "health": L.health()[0], "on": L.STATE["on"],
+                                   "notifications": bool(cfg.get("notifications", True)),
+                                   "debug": L.STATE}, ensure_ascii=False, default=str).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
@@ -945,34 +1135,45 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_html("Refusé", 403)
         f = self.form()
         if self.path == "/notifications":
-            cfg = T.load_config()
-            cfg["notif_mac"] = "toutes" if f.get("enabled") == "1" else "aucune"
-            with open(T.CONFIG_PATH, "w", encoding="utf-8") as out:
-                json.dump(cfg, out, indent=2, ensure_ascii=False)
-            self.send_response(204)
+            # Interrupteur général : ne touche pas au mode (toutes / affaires) choisi dans config.json
+            on = f.get("enabled") == "1"
+            T.save_config({"notifications": on})
+            log("Notifications " + ("réactivées" if on else "coupées"))
+            data = json.dumps({"notifications": on}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
             self.end_headers()
+            self.wfile.write(data)
+            return
+        if self.path == "/api/preview":
+            con = T.db()
+            try:
+                url, errors, labels = validate_filter(con, f, self.multi)
+            finally:
+                con.close()
+            if not f.get("name"):  # l'aperçu ne réclame pas le nom tant qu'on remplit les critères
+                errors = [e for e in errors if e != "Donne un nom au filtre."]
+            data = json.dumps({"url": url, "errors": errors, "criteria": labels}, ensure_ascii=False).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(data)
             return
         if self.path == "/add":
-            name, url = f.get("name", ""), f.get("url", "")
-            # URL complète prioritaire si elle est renseignée ; sinon le
-            # constructeur de filtres produit une recherche Vinted valide.
-            if not url:
-                url = build_filter_url(f, self.multi)
-            if not name:
-                return self.redirect("/new", "Donne un nom au tracker.", "err")
+            con = T.db()
             try:
-                T.url_to_params(url)
-            except ValueError as e:
-                return self.redirect("/new", str(e), "err")
-            try:
-                con = T.db()
-                con.execute("INSERT OR REPLACE INTO trackers (name, url, created_at) VALUES (?,?,?)",
+                url, errors, _ = validate_filter(con, f, self.multi)
+                if errors:
+                    return self.send_html(page_new(con, f, self.multi, errors), 400)
+                name = f["name"].strip()
+                con.execute("INSERT INTO trackers (name, url, created_at, live) VALUES (?,?,?,1)",
                             (name, url, T.iso(T.now())))
                 con.commit()
-                con.close()
-            except Exception as e:
+            except sqlite3.Error as e:
                 log(f"Création impossible : {e}")
                 return self.redirect("/new", "Base occupée, réessaie dans quelques secondes.", "err")
+            finally:
+                con.close()
             log(f"Tracker « {name} » créé")
             WAKE.set()
             return self.redirect(f"/t?name={quote(name)}", "Tracker créé : suivi des ventes lancé et ajouté au flux direct.")
