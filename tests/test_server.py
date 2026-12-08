@@ -176,6 +176,11 @@ class ServerCase(unittest.TestCase):
         self.post("/notifications", {"enabled": "1"})
         self.assertEqual(T.load_config()["notif_mac"], "toutes")
 
+    def test_feed_notification_queue_cannot_stall(self):
+        html = self.get("/feed")[1]
+        self.assertIn("try{const show=!OD.checked||c.deal", html)
+        self.assertIn("finally{setTimeout", html)
+
     def test_feed_page_notification_contract(self):
         html = self.get("/feed")[1]
         self.assertIn("tag:'vinted-'+c.id", html)                      # une notification par annonce
