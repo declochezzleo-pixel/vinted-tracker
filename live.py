@@ -1,33 +1,32 @@
 """
-Flux direct.
+Flux direct : les nouvelles annonces de chaque filtre, dès leur mise en ligne.
 
-Constat mesuré (déc. 2026) : pour un visiteur non connecté, Vinted rafraîchit ses résultats de recherche
-par vagues, toutes les quelques minutes. Le flux relit chaque filtre à tour de rôle, au rythme le plus
-rapide que Vinted tolère (`direct_pause_s`, freinage automatique sur 429), et alerte dès qu'une vague
-arrive. `direct_intervalle_filtre_s` permet d'imposer un écart minimal par filtre (0 = aucun).
-
-Ancienne approche (conservée pour mémoire) : une seule lecture du fil des nouveautés Vinted par seconde, comparée en local à TOUS les filtres.
-
-1. Le fil global (toutes les nouvelles annonces, les plus récentes d'abord) est relu en boucle.
-   S'il est arrivé plus de 96 annonces depuis la dernière lecture, les pages suivantes sont relues aussi.
-2. Chaque nouvelle annonce est comparée en local à chaque filtre (mots, marque, taille, état, prix).
-   Ajouter un filtre ne coûte donc aucune requête de plus.
-3. Quand une annonce correspond à un filtre, la recherche exacte du filtre est relue une fois pour confirmer
-   (catégorie, couleur… que l'annonce seule ne permet pas de vérifier). Seules les annonces confirmées
-   déclenchent une alerte.
-4. Les filtres « catégorie seule » (sans mot ni marque) ont leur propre lecture, sinon tout le fil global
-   leur correspondrait.
+* Chaque filtre actif est relu à tour de rôle (96 annonces, les plus récentes d'abord), au rythme le plus
+  rapide que Vinted tolère (`direct_pause_s`, freinage automatique sur 429).
+* Nouveauté = identifiant supérieur au plus grand identifiant déjà vu pour ce filtre (les identifiants
+  Vinted croissent avec la date de mise en ligne). Ce seuil ne dépend pas de la base : une annonce déjà
+  enregistrée par l'analyse de fond est quand même signalée.
+* Au démarrage et à l'ajout d'un filtre, une première lecture fixe le seuil sans rien signaler. Tant que
+  cette lecture échoue, le filtre n'est pas amorcé : pas d'avalanche d'alertes ensuite.
+* Rattrapage contrôlé : si toute une page est nouvelle, au plus `direct_pages_rattrapage` pages de plus.
+* Déduplication : une annonce trouvée par plusieurs filtres n'est signalée qu'une fois (`live_seen` posé
+  sur une seule ligne), mais elle reste comptée dans les statistiques de chaque filtre.
+* Erreurs (429, 5xx, réseau) : attente exponentielle jusqu'à `direct_backoff_max_s`, nouvelle session
+  Vinted après 3 échecs d'affilée. État de santé : `health()` et `/api/health`.
 """
+import os
+import shutil
 import statistics
 import subprocess
 import time
-import unicodedata
 
 import tracker as T
 
-STATE = {"on": False, "mode": "—", "delay": None, "filters": 0, "per_sec": None, "gaps": 0,
-         "last": None, "confirms": 0, "requests": 0, "new_items": 0, "errors": 0,
-         "last_error": None, "last_status": None, "last_request": None}
+STATE = {"on": False, "mode": "—", "delay": None, "filters": 0, "primed": 0,
+         "last": None, "confirms": 0, "requests": 0, "new_items": 0, "errors": 0, "dupes": 0,
+         "notified": 0, "reconnects": 0, "fail_streak": 0, "backoff_until": None, "last_ok": None,
+         "last_error": None, "last_status": None, "last_request": None, "last_new": None, "cycle_s": None,
+         "browser_notif_at": None}
 _est_cache = {}
 
 
@@ -83,204 +82,280 @@ def appraise(con, cfg, tracker, brand, price, total):
     return e[0], e[1], label, margin, deal
 
 
-def mac_notify(title, text, url=None):
-    # Le centre de notifications AppleScript ne sait pas ouvrir l'URL de
-    # l'article : son bouton « Afficher » relance Éditeur de script. En
-    # secours, on ouvre directement l'annonce dès sa détection.
+# ---------------------------------------------------------------- notifications macOS
+
+def _notifier_path():
+    for p in (shutil.which("terminal-notifier"), "/opt/homebrew/bin/terminal-notifier", "/usr/local/bin/terminal-notifier"):
+        if p and os.path.exists(p):
+            return p
+    return None
+
+
+def mac_notify(title, text, url=None, group=None, fallback="ouvrir"):
+    """Une notification par annonce. Renvoie le canal utilisé : terminal-notifier | ouvrir | aucun.
+
+    * terminal-notifier (brew install terminal-notifier) : vraie notification ; un clic ouvre l'URL exacte.
+    * Sans lui, AppleScript ne sait pas ouvrir une URL au clic (son bouton relance Éditeur de script) :
+      en secours (`mac_secours` = "ouvrir"), l'annonce est ouverte directement dans le navigateur.
+    """
+    clean = lambda x: str(x or "").replace("\n", " ")[:220]
     try:
-        if url:
+        tn = _notifier_path()
+        if tn:
+            cmd = [tn, "-title", clean(title), "-message", clean(text), "-sound", "Glass"]
+            if url:
+                cmd += ["-open", url]
+            if group:
+                cmd += ["-group", str(group)]  # même annonce = remplace la notification, jamais de doublon
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return "terminal-notifier"
+        if url and fallback == "ouvrir":
             subprocess.Popen(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return "ouvrir"
     except Exception:
         pass
+    return "aucun"
 
 
-# ---------------------------------------------------------------- filtres en local
+def should_notify(cfg, deal):
+    """Interrupteur général (`notifications`) puis mode (`notif_mac` : toutes | affaires | aucune)."""
+    if not cfg.get("notifications", True):
+        return False
+    mode = cfg.get("notif_mac", "toutes")
+    return mode == "toutes" or (mode == "affaires" and deal)
 
-def norm(s):
-    s = unicodedata.normalize("NFKD", str(s or "")).encode("ascii", "ignore").decode().lower()
-    return " ".join(s.replace("-", " ").replace("'", " ").split())
+
+# ---------------------------------------------------------------- santé
+
+def health(now=None):
+    """État lisible du flux direct : (code, texte). code = inactif | demarrage | ok | degrade | pause."""
+    now = now or time.time()
+    S = STATE
+    if not S["on"]:
+        return "inactif", "Aucun filtre en direct"
+    if S["backoff_until"] and S["backoff_until"] > now:
+        wait = int(S["backoff_until"] - now)
+        why = (S["last_error"] or "erreur").split(":")[0][:40]  # ex. « HTTP 429 », « ConnectionError »
+        return "pause", f"En pause ({why}) · reprise dans {wait} s"
+    if not S["last_ok"]:
+        return "demarrage", "Connexion à Vinted…"
+    cycle = S["cycle_s"] or 10
+    stale = now - S["last_ok"] > max(60, 3 * cycle)
+    if S["fail_streak"] or stale:
+        ago = int(now - S["last_ok"])
+        return "degrade", f"Dégradé · dernière lecture réussie il y a {ago} s" + (
+            f" · {S['last_error'].split(':')[0][:40]}" if S["last_error"] else "")
+    return "ok", f"En direct · {S['filters']} filtre(s) · chaque filtre relu toutes les ~{cycle:.0f} s"
 
 
-class Matcher:
-    def __init__(self, t, con):
+# ---------------------------------------------------------------- filtres suivis
+
+class Watch:
+    """Un filtre suivi en direct : paramètres API + seuil d'identifiant (hwm)."""
+
+    def __init__(self, t):
         self.name, self.url = t["name"], t["url"]
         self.domain, self.params = T.url_to_params(t["url"])
-        p = self.params
-        self.words = [w for w in norm(p.get("search_text", "")).split() if len(w) >= 2]
-
-        def num(k):
-            try:
-                return float(str(p.get(k)).replace(",", "."))
-            except (TypeError, ValueError):
-                return None
-        self.pmin, self.pmax = num("price_from"), num("price_to")
-        attrs = {k[len("attribute_ids["):-1] for k in p if k.startswith("attribute_ids[")}
-        self.has_brand = "brand" in attrs
-        self.has_size = "size" in attrs
-        self.has_status = "status" in attrs
-        self.catalog = p.get("attribute_ids[catalog]")
-        # Catégorie seule (ni mot, ni marque) : lecture dédiée de la catégorie
-        self.group = "cat:" + self.catalog if (self.catalog and not self.words and not self.has_brand) else "global"
-        self.learn(con)
-
-    def learn(self, con):
-        """Apprend, à partir des résultats exacts déjà collectés, les marques/tailles/états que le filtre accepte."""
-        rows = con.execute("SELECT brand, size, condition FROM items WHERE tracker=?", (self.name,)).fetchall()
-        self.brands = {norm(r["brand"]) for r in rows if r["brand"]} if self.has_brand else set()
-        self.sizes = {norm(r["size"]) for r in rows if r["size"]} if self.has_size else set()
-        self.conds = {norm(r["condition"]) for r in rows if r["condition"]} if self.has_status else set()
-        self.learned_at = time.time()
-
-    def match(self, d):
-        price = d.get("price")
-        if price is not None:
-            if self.pmin is not None and price < self.pmin:
-                return False
-            if self.pmax is not None and price > self.pmax:
-                return False
-        if self.words:
-            text = norm(f"{d.get('title')} {d.get('brand')}")
-            if not any(w in text for w in self.words):
-                return False
-        if self.brands and norm(d.get("brand")) not in self.brands:
-            return False
-        if self.sizes and d.get("size") and norm(d.get("size")) not in self.sizes:
-            return False
-        if self.conds and d.get("condition") and norm(d.get("condition")) not in self.conds:
-            return False
-        return True
+        self.hwm = None       # plus grand identifiant vu ; None = pas encore amorcé
+        self.primed = False
 
 
 # ---------------------------------------------------------------- boucle
 
-def run(log, on_new=None):
-    while True:
-        try:
-            _run(log, on_new)
-        except Exception as e:  # ne jamais laisser le flux direct mourir
-            log(f"Flux direct redémarré après une erreur : {e}")
-            time.sleep(5)
+class Feed:
+    """Une itération = un filtre relu. `step()` renvoie le temps d'attente avant la suivante.
+    Le client Vinted, l'horloge et le notifieur sont injectables pour les tests."""
 
+    def __init__(self, log, con=None, client_factory=None, notifier=None, on_new=None, clock=time.time):
+        self.log = log
+        self.con = con or T.db()
+        self.client_factory = client_factory or (lambda domain, cfg: T.Vinted(domain, cfg))
+        self.notifier = notifier or mac_notify
+        self.on_new = on_new
+        self.clock = clock
+        self.client = None
+        self.watches = {}
+        self.loaded_at = 0
+        self.gi = 0
+        self.last_err_log = 0
+        self.announced = set()   # identifiants déjà signalés pendant cette session
 
-def _run(log, on_new=None):
-    con = T.db()
-    client = None
-    matchers, loaded_at = {}, 0
-    primed = set()         # filtres dont les résultats exacts ont été enregistrés sans alerte
-    gi, last_err = 0, 0
-
-    def fetch(params):
+    # -- requêtes ---------------------------------------------------------------
+    def fetch(self, params):
+        """Liste d'annonces (hors promues), ou None en cas d'échec. Ne lève jamais d'exception."""
         params = dict(params)
-        # Demande à Vinted la fenêtre des nouveautés plutôt que de réutiliser
-        # une page de catalogue ancienne.
-        params["new_since"] = int(time.time()) - 300
+        params["new_since"] = int(self.clock()) - 300
         STATE["requests"] += 1
-        STATE["last_request"] = time.time()
-        r = client.search(params)
-        STATE["delay"] = client.delay
-        STATE["last_status"] = r.status_code
-        if r.status_code != 200:
-            STATE["errors"] += 1
-            STATE["last_error"] = f"HTTP {r.status_code}"
-            return None
-        return [it for it in (r.json() or {}).get("items") or [] if not it.get("promoted")]
+        STATE["last_request"] = self.clock()
+        try:
+            r = self.client.search(params)
+            STATE["delay"] = self.client.delay
+            STATE["last_status"] = r.status_code
+            if r.status_code != 200:
+                return self._fail(f"HTTP {r.status_code}", r.status_code)
+            items = [it for it in (r.json() or {}).get("items") or [] if not it.get("promoted")]
+        except Exception as e:  # réseau, JSON invalide…
+            STATE["last_status"] = None
+            return self._fail(f"{type(e).__name__}: {e}"[:160], None)
+        STATE["fail_streak"] = 0
+        STATE["backoff_until"] = None
+        STATE["last_ok"] = self.clock()
+        STATE["last_error"] = None
+        return items
 
-    def confirm(m, cfg, notify=True):
-        """Relit la recherche exacte du filtre ; enregistre et signale les annonces nouvelles."""
-        # 96 annonces par lecture (maximum de l'API) : même coût qu'une petite page, plus de couverture.
-        # Si toute la page est nouvelle, une vague plus grosse est arrivée : on lit les pages suivantes
-        # (jusqu'à `direct_pages_rattrapage`) pour ne rien rater.
+    def _fail(self, msg, status):
+        cfg = self.cfg
+        STATE["errors"] += 1
+        STATE["fail_streak"] += 1
+        STATE["last_error"] = msg
+        n = STATE["fail_streak"]
+        # 1er échec : on réessaie au passage suivant. Ensuite 2, 4, 8… s, plafonné.
+        if n >= 2 or status == 429:
+            wait = min(cfg["direct_backoff_max_s"], 2 ** min(n, 10))
+            STATE["backoff_until"] = self.clock() + wait
+        # Session probablement grillée (jeton expiré, blocage) : on repart d'une session neuve.
+        if n >= 3 and (status in (401, 403) or status is None or n % 3 == 0):
+            self.client = None
+            STATE["reconnects"] += 1
+        if self.clock() - self.last_err_log > 60:
+            self.log(f"Flux direct : {msg} ({n} échec(s) d'affilée)")
+            self.last_err_log = self.clock()
+        return None
+
+    # -- traitement -------------------------------------------------------------
+    def poll(self, w, notify=True):
+        """Relit le filtre. Amorçage (notify=False) : fixe le seuil sans rien signaler."""
         stamp = T.iso(T.now())
-        fresh = []
-        pages = 1 + (max(0, int(cfg.get("direct_pages_rattrapage", 2))) if notify else 0)
+        pages = 1 + (max(0, int(self.cfg.get("direct_pages_rattrapage", 2))) if (notify and w.primed) else 0)
+        fresh, top, ok = [], w.hwm, False
         for page in range(1, pages + 1):
-            items = fetch(dict(m.params, per_page=96, page=page))
+            items = self.fetch(dict(w.params, per_page=96, page=page))
             if items is None:
                 break
+            ok = True
             STATE["confirms"] += 1
-            new_here = 0
+            all_new = bool(items)
             for it in items:
                 try:
-                    d = T.parse_item(it, client.base)
+                    d = T.parse_item(it, self.client.base)
                 except (KeyError, TypeError, ValueError):
                     continue
-                # Toutes les nouveautés d'un passage sont publiées : le site les affiche
-                # une à une (file d'attente côté navigateur), rien n'attend le passage suivant.
-                if T.insert_item(con, m.name, m.domain, d, stamp, live=notify):
+                T.insert_item(self.con, w.name, w.domain, d, stamp, live=False)
+                top = d["id"] if top is None else max(top, d["id"])
+                is_new = w.primed and (w.hwm is None or d["id"] > w.hwm)
+                if not is_new:
+                    all_new = False
+                    continue
+                if self.claim(w, d["id"]):
                     fresh.append(d)
-                    new_here += 1
-            con.commit()
-            if not items or new_here < len(items):
-                break  # on a rejoint des annonces déjà connues : rien d'autre à rattraper
-        if not notify or not fresh:
-            return
-        log(f"Direct « {m.name} » : {len(fresh)} nouvelle(s) annonce(s)")
-        STATE["last_new"] = time.time()
+            self.con.commit()
+            if not all_new or len(items) < 96:
+                break  # on a rejoint des annonces connues : rien d'autre à rattraper
+        if not ok:
+            return []
+        if not w.primed:
+            w.primed = True
+            w.hwm = top if top is not None else 0
+            return []
+        w.hwm = top if top is not None else w.hwm
+        return fresh
+
+    def claim(self, w, item_id):
+        """Réserve l'annonce pour ce filtre si aucun autre filtre ne l'a déjà signalée."""
+        if item_id in self.announced or self.con.execute(
+                "SELECT 1 FROM items WHERE id=? AND live_seen=1 LIMIT 1", (item_id,)).fetchone():
+            STATE["dupes"] += 1
+            return False
+        T.mark_live(self.con, item_id, w.name)
+        self.announced.add(item_id)
+        return True
+
+    def announce(self, w, fresh):
+        self.log(f"Direct « {w.name} » : {len(fresh)} nouvelle(s) annonce(s)")
+        STATE["last_new"] = self.clock()
         STATE["new_items"] += len(fresh)
-        mode = cfg.get("notif_mac", "toutes")
-        for d in fresh[:5]:  # au-delà, les notifications macOS deviennent du bruit
-            est, n, scope, margin, deal = appraise(con, cfg, m.name, d["brand"], d["price"], d.get("total"))
-            if mode == "toutes" or (mode == "affaires" and deal):
-                extra = f" · revente ~{est:.0f} € ({n} {scope}) · marge {margin:+.0f} €" if est else ""
-                mac_notify(("Bonne affaire · " if deal else "") + m.name,
-                           f"{d['brand']} · {d['title']} · {d['price']:.0f} €{extra}")
-        if on_new:
-            on_new()
-
-    while True:
-        cfg = T.load_config()
-        try:
-            # (Re)charge les filtres actifs toutes les 10 s, réapprend leurs critères toutes les 5 min
-            if time.time() - loaded_at > 10:
-                rows = con.execute("SELECT * FROM trackers WHERE COALESCE(live,1)=1").fetchall()
-                fresh_m = {}
-                for t in rows:
-                    old = matchers.get(t["name"])
-                    if old and old.url == t["url"]:
-                        if time.time() - old.learned_at > 300:
-                            old.learn(con)
-                        fresh_m[t["name"]] = old
-                    else:
-                        try:
-                            fresh_m[t["name"]] = Matcher(t, con)
-                        except ValueError:
-                            pass
-                matchers, loaded_at = fresh_m, time.time()
-                STATE["filters"] = len(matchers)
-            STATE["on"] = bool(matchers)
-            if not matchers:
-                time.sleep(2)
+        limit = max(0, int(self.cfg.get("notif_max_par_passage", 5)))
+        sent = 0
+        for d in fresh:
+            est, n, scope, margin, deal = appraise(self.con, self.cfg, w.name, d["brand"], d["price"], d.get("total"))
+            if sent >= limit or not should_notify(self.cfg, deal):
                 continue
-            if client is None:
-                domain = next(iter(matchers.values())).domain
-                client = T.Vinted(domain, dict(cfg, pause_min_s=cfg["direct_pause_s"]))
-            client.cfg["pause_min_s"] = cfg["direct_pause_s"]
+            if time.time() - (STATE.get("browser_notif_at") or 0) < 15:
+                continue  # la page du flux est ouverte et notifie elle-même : pas de doublon macOS
+            extra = f" · revente ~{est:.0f} € · marge {margin:+.0f} €" if est and margin is not None else ""
+            price = f"{d['price']:.0f} €" if d["price"] is not None else "prix ?"
+            self.notifier(("Bonne affaire · " if deal else "") + w.name,
+                          f"{d['brand']} · {d['title']} · {price}{extra}",
+                          url=d["url"], group=f"vinted-{d['id']}", fallback=self.cfg.get("mac_secours", "ouvrir"))
+            sent += 1
+        STATE["notified"] += sent
+        if len(fresh) > sent and sent == limit and limit:
+            self.log(f"  {len(fresh) - sent} autre(s) annonce(s) visibles dans le flux (notifications limitées à {limit})")
+        if self.on_new:
+            self.on_new()
 
-            # Nouveaux filtres : on enregistre leurs résultats actuels sans alerter
-            for m in matchers.values():
-                if m.name not in primed:
-                    confirm(m, cfg, notify=False)
-                    m.learn(con)
-                    primed.add(m.name)
+    # -- une itération ----------------------------------------------------------
+    def reload(self):
+        rows = self.con.execute("SELECT * FROM trackers WHERE COALESCE(live,1)=1").fetchall()
+        fresh = {}
+        for t in rows:
+            old = self.watches.get(t["name"])
+            if old and old.url == t["url"]:
+                fresh[t["name"]] = old
+                continue
+            try:
+                fresh[t["name"]] = Watch(t)
+            except ValueError as e:
+                self.log(f"Filtre « {t['name']} » ignoré : {e}")
+        self.watches, self.loaded_at = fresh, self.clock()
+        STATE["filters"] = len(fresh)
 
-            # Chaque filtre relu à tour de rôle, au rythme que Vinted tolère (≈ 1 requête/s).
-            # Vinted rafraîchit ses résultats par vagues toutes les quelques minutes : chaque vague est
-            # captée en (nombre de filtres × rythme) secondes au plus.
-            names = sorted(matchers)
-            m = matchers[names[gi % len(names)]]
-            gi += 1
-            t0 = time.time()
-            confirm(m, cfg)
-            STATE["last"] = time.time()
-            STATE["mode"] = "filtre par filtre"
-            # Écart minimal optionnel par filtre (0 = aussi vite que la pause adaptative le permet).
-            gap = max(client.delay or 1.0, cfg["direct_intervalle_filtre_s"] / len(names))
-            STATE["cycle_s"] = gap * len(names)
-            time.sleep(max(0, gap - (time.time() - t0)))
+    def step(self):
+        self.cfg = T.load_config()
+        if self.clock() - self.loaded_at > 10:
+            self.reload()
+        STATE["on"] = bool(self.watches)
+        STATE["primed"] = sum(1 for w in self.watches.values() if w.primed)
+        if not self.watches:
+            return 2
+        if STATE["backoff_until"] and STATE["backoff_until"] > self.clock():
+            return min(5, STATE["backoff_until"] - self.clock())
+        if self.client is None:
+            domain = next(iter(self.watches.values())).domain
+            self.client = self.client_factory(domain, dict(self.cfg, pause_min_s=self.cfg["direct_pause_s"]))
+        self.client.cfg["pause_min_s"] = self.cfg["direct_pause_s"]
+
+        # Les filtres pas encore amorcés passent en priorité, sans alerte.
+        pending = [w for w in self.watches.values() if not w.primed]
+        if pending:
+            self.poll(pending[0], notify=False)
+            return 0
+        names = sorted(self.watches)
+        w = self.watches[names[self.gi % len(names)]]
+        self.gi += 1
+        t0 = self.clock()
+        fresh = self.poll(w)
+        if fresh:
+            self.announce(w, fresh)
+        STATE["last"] = self.clock()
+        STATE["mode"] = "filtre par filtre"
+        gap = max((self.client.delay if self.client else 1.0) or 1.0,
+                  self.cfg["direct_intervalle_filtre_s"] / len(names))
+        STATE["cycle_s"] = gap * len(names)
+        return max(0, gap - (self.clock() - t0))
+
+
+def run(log, on_new=None):
+    """Boucle sans fin : ne laisse jamais le flux direct mourir."""
+    feed = None
+    while True:
+        try:
+            if feed is None:
+                feed = Feed(log, on_new=on_new)
+            time.sleep(feed.step())
         except Exception as e:
             STATE["errors"] += 1
-            STATE["last_error"] = str(e)
-            if time.time() - last_err > 60:
-                log(f"Flux direct : {e}")
-                last_err = time.time()
-            time.sleep(3)
+            STATE["last_error"] = f"{type(e).__name__}: {e}"[:160]
+            log(f"Flux direct redémarré après une erreur : {e}")
+            feed = None  # nouvelle connexion base + nouvelle session Vinted
+            time.sleep(5)

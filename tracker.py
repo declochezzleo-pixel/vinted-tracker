@@ -52,6 +52,10 @@ DEFAULT_CONFIG = {
     "alerte_marge_min_eur": 15,      # bonne affaire si marge >= ce montant…
     "alerte_marge_min_pct": 25,      # … et >= ce % du prix payé
     "notif_mac": "toutes",           # toutes | affaires | aucune
+    "notifications": True,           # interrupteur général (bouton du flux direct)
+    "notif_max_par_passage": 5,      # notifications macOS au plus par lecture d'un filtre
+    "mac_secours": "ouvrir",         # sans terminal-notifier : ouvrir l'annonce | aucun
+    "direct_backoff_max_s": 120,     # attente maximale après des erreurs répétées
 }
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -72,15 +76,42 @@ def parse_iso(s):
     return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
+_cfg_warned = [0]
+
+
 def load_config():
+    """Valeurs par défaut + config.json. Un config.json illisible n'arrête rien : les défauts s'appliquent."""
     cfg = dict(DEFAULT_CONFIG)
     if os.path.exists(CONFIG_PATH):
-        with open(CONFIG_PATH, encoding="utf-8") as f:
-            cfg.update(json.load(f))
+        try:
+            with open(CONFIG_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                cfg.update(data)
+        except (OSError, ValueError) as e:
+            if time.time() - _cfg_warned[0] > 300:
+                log(f"config.json illisible ({e}) : réglages par défaut utilisés")
+                _cfg_warned[0] = time.time()
     else:
-        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            json.dump(DEFAULT_CONFIG, f, indent=2, ensure_ascii=False)
+        save_config({})
     return cfg
+
+
+def save_config(updates):
+    """Écrit des réglages sans perdre les clés déjà présentes dans config.json (écriture atomique)."""
+    data = dict(DEFAULT_CONFIG)
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, encoding="utf-8") as f:
+                data.update(json.load(f))
+        except (OSError, ValueError):
+            pass
+    data.update(updates)
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, CONFIG_PATH)
+    return data
 
 
 def log(msg):
@@ -148,7 +179,18 @@ def _db():
             con.execute("ALTER TABLE trackers ADD COLUMN live INTEGER DEFAULT 1")
         except sqlite3.OperationalError:
             pass
+    if "live_seq" not in cols:
+        # Ordre d'apparition dans le flux direct (indépendant du rowid : une annonce déjà collectée par
+        # l'analyse de fond doit quand même arriver après les précédentes dans le navigateur).
+        try:
+            con.execute("ALTER TABLE items ADD COLUMN live_seq INTEGER")
+            con.execute("ALTER TABLE items ADD COLUMN live_at TEXT")
+            con.execute("UPDATE items SET live_seq=rowid, live_at=first_seen WHERE live_seen=1")
+            con.commit()
+        except sqlite3.OperationalError:
+            pass
     con.execute("CREATE INDEX IF NOT EXISTS idx_items_live ON items(live_seen)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_items_live_seq ON items(live_seq)")
     return con
 
 
@@ -276,8 +318,10 @@ def url_to_params(url):
     netloc = u.netloc.lower()
     if netloc.startswith("vinted."):
         netloc = "www." + netloc
-    if "vinted." not in netloc:
+    if not re.fullmatch(r"(www\.)?vinted\.[a-z.]{2,6}", netloc):
         raise ValueError("L'URL doit être une recherche Vinted (ex. https://www.vinted.fr/catalog?...)")
+    if re.match(r"/(items|member|inbox|settings|checkout)\b", u.path):
+        raise ValueError("Cette page Vinted n'est pas une recherche : ouvre une page de résultats (/catalog?...) et copie son URL")
     q = parse_qs(u.query)
     attrs, params = {}, {}
     for key, vals in q.items():
@@ -373,11 +417,20 @@ def insert_item(con, tracker, domain, d, stamp, live=False):
         """INSERT OR IGNORE INTO items
            (id, tracker, domain, title, brand, size, condition, price, currency, url, photo, photos,
             favs, total, seller_id, seller_login, first_seen, last_seen, live_seen)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)""",
         (d["id"], tracker, domain, d["title"], d["brand"], d["size"], d["condition"], d["price"],
          d["currency"], d["url"], d["photo"], d["photos"], d["favs"], d.get("total"), d["seller_id"],
-         d["seller_login"], stamp, stamp, 1 if live else 0))
+         d["seller_login"], stamp, stamp))
+    if live and cur.rowcount == 1:
+        mark_live(con, d["id"], tracker)
     return cur.rowcount == 1
+
+
+def mark_live(con, item_id, tracker):
+    """Publie l'annonce dans le flux direct (numéro d'ordre croissant)."""
+    con.execute("""UPDATE items SET live_seen=1, live_at=?,
+                   live_seq=(SELECT COALESCE(MAX(live_seq), 0) + 1 FROM items)
+                   WHERE id=? AND tracker=?""", (iso(now()), item_id, tracker))
 
 
 def collect(con, cfg):
@@ -755,7 +808,10 @@ def cmd_add(con, args):
     except ValueError as e:
         print(e)
         sys.exit(1)
-    con.execute("INSERT OR REPLACE INTO trackers (name, url, created_at) VALUES (?,?,?)",
+    if con.execute("SELECT 1 FROM trackers WHERE name=? COLLATE NOCASE", (args.name,)).fetchone():
+        print(f"Un tracker « {args.name} » existe déjà (supprime-le d'abord pour le remplacer).")
+        sys.exit(1)
+    con.execute("INSERT INTO trackers (name, url, created_at) VALUES (?,?,?)",
                 (args.name, args.url.strip(), iso(now())))
     con.commit()
     log(f"Tracker « {args.name} » ajouté")
