@@ -1,0 +1,744 @@
+#!/usr/bin/env python3
+"""
+Vinted Tracker : site local.
+Lance `python3 server.py` puis ouvre http://localhost:8765
+La collecte et la vérification tournent en arrière-plan tant que le site est lancé.
+"""
+import collections
+import html
+import json
+import os
+import statistics
+import sys
+import threading
+import time
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, quote, urlparse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import tracker as T  # noqa: E402
+import live as L  # noqa: E402
+
+PORT = 8765
+LOGS = collections.deque(maxlen=300)
+STATE = {"running": False, "last_end": None, "next": None}
+WAKE = threading.Event()
+
+
+def log(msg):
+    line = f"[{datetime.now().strftime('%d/%m %H:%M:%S')}] {msg}"
+    print(line, flush=True)
+    LOGS.append(line)
+
+
+T.log = log
+
+
+# ================================================================ travail en fond
+
+def worker():
+    try:
+        con = T.db()
+        row = con.execute("SELECT url FROM trackers LIMIT 1").fetchone()
+        con.close()
+        T.diag(T.load_config(), row["url"] if row else None)
+    except Exception as e:
+        log(f"Diagnostic impossible : {e}")
+    while True:
+        cfg = T.load_config()
+        STATE["running"] = True
+        try:
+            con = T.db()
+            live_count = con.execute(
+                "SELECT COUNT(*) FROM trackers WHERE COALESCE(live,1)=1"
+            ).fetchone()[0]
+            if live_count:
+                # Le flux direct est prioritaire : l'analyse lourde ouvrait
+                # des dizaines de pages et provoquait des 429, ce qui créait
+                # artificiellement des trous de plusieurs minutes.
+                log("Analyse classique reportée : flux direct prioritaire")
+            elif con.execute("SELECT COUNT(*) FROM trackers").fetchone()[0]:
+                log("Analyse démarrée")
+                T.collect(con, cfg)
+                T.check(con, cfg)
+                log("Analyse terminée")
+            con.close()
+        except Exception as e:
+            log(f"Erreur d'analyse : {e}")
+        finally:
+            STATE["running"] = False
+            STATE["last_end"] = time.time()
+        wait = cfg["intervalle_cycle_minutes"] * 60
+        STATE["next"] = time.time() + wait
+        WAKE.wait(wait)
+        WAKE.clear()
+
+
+# ================================================================ données
+
+def esc(x):
+    return html.escape(str(x)) if x is not None else ""
+
+
+def eur(x):
+    return "—" if x is None else f"{x:,.2f} €".replace(",", " ").replace(".", ",")
+
+
+def pct(x):
+    return "—" if x is None else f"{x*100:.1f} %".replace(".", ",")
+
+
+def duration(days):
+    if days is None:
+        return "—"
+    mins = days * 1440
+    if mins < 60:
+        return f"{max(1, round(mins))} min"
+    if mins < 1440:
+        return f"{mins/60:.0f} h"
+    hours = round(days * 24)
+    d, h = divmod(hours, 24)
+    return f"{d} j {h} h" if h else f"{d} j"
+
+
+def med(xs):
+    xs = [x for x in xs if x is not None]
+    return statistics.median(xs) if xs else None
+
+
+def days_between(a, b):
+    return (T.parse_iso(b) - T.parse_iso(a)).total_seconds() / 86400
+
+
+def tracker_data(con, name, cfg):
+    rows = con.execute("SELECT * FROM items WHERE tracker=?", (name,)).fetchall()
+    sold = [r for r in rows if r["status"] == "sold"]
+    sell_days = [days_between(r["first_seen"], r["sold_at"]) for r in sold if r["sold_at"]]
+    stats = T.tracker_stats(rows, cfg["min_annonces_marque"])
+    # ventes par jour sur 14 jours
+    today = datetime.now().date()
+    per_day = collections.OrderedDict(((today - timedelta(days=i)).isoformat(), 0) for i in range(13, -1, -1))
+    for r in sold:
+        if r["sold_at"]:
+            d = T.parse_iso(r["sold_at"]).astimezone().date().isoformat()
+            if d in per_day:
+                per_day[d] += 1
+    now = T.now()
+    cards = []
+    for r in sorted(sold, key=lambda r: r["sold_at"] or "", reverse=True)[:600]:
+        try:
+            photos = json.loads(r["photos"] or "[]")
+        except ValueError:
+            photos = []
+        if not photos and r["photo"]:
+            photos = [r["photo"]]
+        cards.append({
+            "title": r["title"], "brand": r["brand"], "size": r["size"], "cond": r["condition"],
+            "price": r["price"], "url": r["url"], "photos": photos[:3], "favs": r["favs"],
+            "ago": (now - T.parse_iso(r["sold_at"])).total_seconds() / 86400 if r["sold_at"] else None,
+            "in": days_between(r["first_seen"], r["sold_at"]) if r["sold_at"] else None,
+        })
+    return {
+        "total": len(rows), "sold": len(sold), "active": stats["active"], "gone": stats["gone"],
+        "unsold": stats["unsold"], "rate": stats["rate"], "median_price": stats["median_price"],
+        "median_listed": stats["median_price_all"], "median_days": med(sell_days),
+        "brands": stats["brands"], "per_day": per_day, "cards": cards,
+    }
+
+
+# ================================================================ styles
+
+CSS = """
+:root{--bg:#f3f4f1;--card:#fff;--line:#e5e7e2;--ink:#151816;--mute:#6d736e;--soft:#f6f7f4;
+--g:#43c22b;--g2:#2f9e1c;--gs:#eaf8e3;--blue:#3d5fd8;--bs:#e9eefe;--red:#d64535}
+*{box-sizing:border-box}html,body{margin:0}
+body{font:14px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);
+-webkit-font-smoothing:antialiased}
+a{color:inherit}
+.app{display:grid;grid-template-columns:248px 1fr;min-height:100vh}
+aside{background:var(--card);border-right:1px solid var(--line);padding:18px 14px;display:flex;flex-direction:column;gap:6px;
+position:sticky;top:0;height:100vh;overflow:auto}
+.logo{display:flex;align-items:center;gap:10px;padding:4px 8px 16px;font-weight:700;font-size:15.5px;text-decoration:none}
+.mark{width:30px;height:30px;border-radius:9px;background:var(--g);display:grid;place-items:center;color:#0d2a07;
+font-weight:800;font-size:13px;letter-spacing:-.5px;box-shadow:inset 0 -2px 0 rgba(0,0,0,.12)}
+.navh{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);padding:14px 10px 6px}
+.nav{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:9px;
+text-decoration:none;color:var(--ink);font-weight:500}
+.nav:hover{background:var(--soft)}
+.nav.on{background:var(--g);color:#0d2a07;font-weight:600}
+.nav .n{font-size:11.5px;background:var(--soft);color:var(--mute);border-radius:20px;padding:1px 8px;font-weight:600}
+.nav.on .n{background:rgba(255,255,255,.45);color:#0d2a07}
+.nav span.t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.newbtn{margin:8px 2px 0;display:block;text-align:center;border:1px dashed #cfd3cc;border-radius:9px;padding:8px;
+text-decoration:none;color:var(--mute);font-weight:500}
+.newbtn:hover{border-color:var(--g);color:var(--g2)}
+.side-foot{margin-top:auto;border-top:1px solid var(--line);padding:14px 8px 2px;font-size:12.5px;color:var(--mute)}
+.dot{width:8px;height:8px;border-radius:50%;background:#b9bdb7;display:inline-block;margin-right:7px}
+.dot.on{background:var(--g);box-shadow:0 0 0 4px var(--gs);animation:p 1.2s infinite}
+@keyframes p{50%{opacity:.35}}
+.side-foot form{margin-top:10px}
+main{padding:28px 34px 60px;min-width:0}
+.top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:22px}
+h1{font-size:24px;margin:0;letter-spacing:-.02em}
+.sub{color:var(--mute);margin:4px 0 0;font-size:13.5px}
+.sub a{color:var(--g2);text-decoration:none;font-weight:500}
+.btn{font:inherit;font-size:13px;font-weight:500;border:1px solid var(--line);background:var(--card);color:var(--ink);
+padding:8px 14px;border-radius:9px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+.btn:hover{border-color:#cfd3cc}
+.btn.pri{background:var(--g);border-color:var(--g);color:#0d2a07;font-weight:600}
+.btn.pri:hover{background:#4fd136}
+.btn.dan{color:var(--red)}
+.btn.full{width:100%;justify-content:center}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px 22px;margin-bottom:18px}
+.card h2{font-size:15px;margin:0 0 2px}
+.card .h2s{color:var(--mute);font-size:12.5px;margin:0 0 14px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:18px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.kpi b{display:block;font-size:24px;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:6px}
+.kpi span{font-size:12.5px;color:var(--mute)}
+.kpi small{display:block;font-size:11.5px;color:var(--mute);margin-top:2px}
+.kpi.hl b{color:var(--g2)}
+.msg{border-radius:10px;padding:11px 14px;margin-bottom:18px;font-size:13.5px}
+.msg.ok{background:var(--gs);color:#1f6b12}.msg.err{background:#fdecea;color:#9b2a1f}
+.warn{background:#fff6e0;color:#7a5a00;border-radius:10px;padding:10px 14px;font-size:13px;margin-bottom:18px}
+.chart{display:flex;align-items:flex-end;gap:6px;height:150px;padding-top:10px}
+.bar{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;height:100%;justify-content:flex-end}
+.bar i{display:block;width:100%;max-width:38px;border-radius:7px 7px 3px 3px;background:linear-gradient(180deg,#5fd645,#43c22b);
+min-height:3px;position:relative}
+.bar i.z{background:#e9ebe6}
+.bar em{font-style:normal;font-size:11px;color:var(--mute)}
+.bar b{font-size:11px;font-weight:600;color:var(--ink)}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);font-size:13.5px}
+th{font-size:12px;color:var(--mute);font-weight:500}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+.sc{display:flex;align-items:center;gap:8px;justify-content:flex-end}
+.sc .tr{width:70px;height:6px;border-radius:6px;background:#eceee9;overflow:hidden}
+.sc .tr i{display:block;height:100%;background:var(--g);border-radius:6px}
+.filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;align-items:center}
+.filters select,.filters input{font:inherit;font-size:13px;border:1px solid var(--line);border-radius:9px;padding:7px 10px;
+background:var(--card);color:var(--ink)}
+.filters input{width:92px}
+.filters .count{margin-left:auto;color:var(--mute);font-size:12.5px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(400px,1fr));gap:12px}
+.it{display:grid;grid-template-columns:auto 1fr auto;gap:14px;border:1px solid var(--line);border-radius:13px;padding:11px;
+background:var(--card);transition:box-shadow .2s,border-color .2s}
+.it:hover{border-color:#cfd6cb;box-shadow:0 4px 18px rgba(20,30,15,.06)}
+.it.fresh{border-color:var(--g);box-shadow:0 0 0 3px var(--gs),0 6px 24px rgba(67,194,43,.18)}
+.ph{display:grid;grid-template-columns:78px 40px;grid-template-rows:1fr 1fr;gap:4px;height:106px;position:relative}
+.ph img{width:100%;height:100%;object-fit:cover;border-radius:8px;background:#eef0ec;display:block}
+.ph img:first-child{grid-row:1/3}
+.ph.one{grid-template-columns:78px}
+.fav{position:absolute;top:5px;left:5px;background:rgba(255,255,255,.92);border-radius:20px;font-size:10.5px;font-weight:600;
+padding:1px 6px;color:#d0344a}
+.inf{min-width:0;display:flex;flex-direction:column;gap:3px}
+.row1{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.brand{font-weight:700;font-size:13.5px}
+.pill{font-size:11px;background:var(--soft);border:1px solid var(--line);color:var(--mute);border-radius:20px;padding:0 7px}
+.ttl{font-size:12.5px;color:#3c423d;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meta{font-size:11.5px;color:var(--mute)}
+.pr{font-weight:700;font-size:15px;margin-top:auto}
+.lk{font-size:12px;color:var(--blue);text-decoration:none;font-weight:500}
+.lk:hover{text-decoration:underline}
+.rt{display:flex;flex-direction:column;align-items:flex-end;justify-content:space-between;gap:6px;text-align:right}
+.ago{font-size:11.5px;color:var(--mute);white-space:nowrap}
+.in{font-size:11.5px;background:var(--bs);color:var(--blue);border-radius:20px;padding:2px 9px;font-weight:600;white-space:nowrap}
+.new{font-size:10px;font-weight:700;background:var(--g);color:#0d2a07;border-radius:6px;padding:1px 6px;letter-spacing:.04em}
+.empty{color:var(--mute);text-align:center;padding:36px 10px}
+.tg{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+.tc{display:block;text-decoration:none;border:1px solid var(--line);border-radius:13px;padding:16px;background:var(--card)}
+.tc:hover{border-color:var(--g)}
+.tc h3{margin:0 0 10px;font-size:14.5px}
+.tc .l{display:flex;justify-content:space-between;font-size:12.5px;color:var(--mute);padding:3px 0}
+.tc .l b{color:var(--ink);font-variant-numeric:tabular-nums}
+.form label{display:block;font-size:12.5px;color:var(--mute);margin:0 0 5px;font-weight:500}
+.form input{width:100%;font:inherit;font-size:14px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;
+background:var(--soft);margin-bottom:14px}
+.form input:focus{outline:2px solid var(--gs);border-color:var(--g);background:#fff}
+.steps{margin:0 0 18px;padding-left:18px;color:var(--mute);font-size:13px}
+.steps li{margin:3px 0}
+.logs{font:11.5px/1.6 ui-monospace,Menlo,monospace;color:var(--mute);max-height:220px;overflow:auto;white-space:pre-wrap;margin:0}
+.foot{color:var(--mute);font-size:12px;margin-top:6px}
+.livedot{width:8px;height:8px;border-radius:50%;background:var(--g);box-shadow:0 0 0 3px var(--gs);animation:p 1.4s infinite}
+.nav.on .livedot{background:#0d2a07;box-shadow:none}
+.lbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px}
+.lstat{font-size:13px;color:var(--mute);display:flex;align-items:center;gap:8px}
+.chk{font-size:13px;color:var(--mute);display:flex;align-items:center;gap:6px;cursor:pointer}
+.fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:12px}
+.fc{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;animation:in .35s ease}
+@keyframes in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+.fc.deal{border-color:var(--g);box-shadow:0 0 0 3px var(--gs),0 8px 26px rgba(67,194,43,.2)}
+.fimg{position:relative;aspect-ratio:4/5;background:#e9ebe6}
+.fimg img{width:100%;height:100%;object-fit:cover;display:block}
+.chip{position:absolute;top:9px;font-size:11.5px;font-weight:600;background:rgba(20,22,20,.72);color:#fff;border-radius:20px;
+padding:3px 9px;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip.l{left:9px}.chip.r{right:9px}
+.chip.d{top:auto;bottom:9px;left:9px;background:var(--g);color:#0d2a07}
+.fb{padding:11px 12px 12px;display:flex;flex-direction:column;gap:6px;flex:1}
+.ft{font-weight:600;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fp{display:flex;align-items:baseline;gap:7px}.fp b{font-size:17px}.fp span{font-size:12px;color:var(--mute)}
+.tags{display:flex;flex-wrap:wrap;gap:5px}
+.tags span{font-size:11px;background:var(--soft);border:1px solid var(--line);border-radius:20px;padding:1px 8px;color:#4a514b}
+.est{font-size:12px;color:var(--mute);border-top:1px dashed var(--line);padding-top:7px;margin-top:auto}
+.est b{color:var(--ink)}.est .pos{color:var(--g2);font-weight:700}.est .neg{color:var(--red);font-weight:600}
+.buy{display:block;text-align:center;background:var(--g);color:#0d2a07;font-weight:700;text-decoration:none;padding:10px;font-size:13.5px}
+.buy:hover{background:#4fd136}
+@media(max-width:900px){.app{grid-template-columns:1fr}aside{position:static;height:auto}.grid{grid-template-columns:1fr}}
+"""
+
+
+# ================================================================ gabarit
+
+def status_text():
+    if STATE["running"]:
+        return True, "Analyse en cours…"
+    if STATE["next"]:
+        mins = max(0, round((STATE["next"] - time.time()) / 60))
+        return False, f"Prochaine analyse dans {mins} min"
+    return False, "Démarrage…"
+
+
+def layout(con, active, title, body, msg="", kind="ok"):
+    trackers = con.execute(
+        """SELECT t.name, COALESCE(SUM(i.status='sold'),0) AS s FROM trackers t
+           LEFT JOIN items i ON i.tracker=t.name GROUP BY t.name ORDER BY t.name""").fetchall()
+    nav = "".join(
+        f'<a class="nav {"on" if active == t["name"] else ""}" href="/t?name={quote(t["name"])}">'
+        f'<span class="t">{esc(t["name"])}</span><span class="n">{t["s"]}</span></a>' for t in trackers)
+    running, stxt = status_text()
+    banner = f'<div class="msg {kind}">{esc(msg)}</div>' if msg else ""
+    return f"""<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)} · Vinted Tracker</title>
+<style>{CSS}</style></head><body><div class="app">
+<aside>
+  <a class="logo" href="/"><span class="mark">VT</span>Vinted Tracker</a>
+  <a class="nav {'on' if active == '__feed' else ''}" href="/feed"><span class="t">Flux direct</span><span class="livedot"></span></a>
+  <a class="nav {'on' if active == '__home' else ''}" href="/"><span class="t">Vue d'ensemble</span></a>
+  <div class="navh">Trackers</div>
+  {nav or '<div class="sub" style="padding:0 10px">Aucun tracker</div>'}
+  <a class="newbtn" href="/new">+ Nouveau tracker</a>
+  <div class="side-foot">
+    <div><span class="dot {'on' if running else ''}" id="dot"></span><span id="stxt">{esc(stxt)}</span></div>
+    <form method="post" action="/run"><button class="btn full" type="submit">Analyser maintenant</button></form>
+  </div>
+</aside>
+<main>{banner}{body}</main></div>
+<script>
+let wasRunning={str(running).lower()};
+async function poll(){{try{{const s=await (await fetch('/api/state')).json();
+document.getElementById('stxt').textContent=s.text;
+document.getElementById('dot').className='dot'+(s.running?' on':'');
+const lg=document.getElementById('logs');if(lg){{const b=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-10;
+lg.textContent=s.logs.join('\\n');if(b)lg.scrollTop=lg.scrollHeight;}}
+const typing=[...document.querySelectorAll('input')].some(i=>i===document.activeElement||(i.type!=='hidden'&&i.value));
+if(wasRunning&&!s.running&&!typing)location.reload();wasRunning=s.running;}}catch(e){{}}}}
+setInterval(poll,5000);
+const lg=document.getElementById('logs');if(lg)lg.scrollTop=lg.scrollHeight;
+</script></body></html>"""
+
+
+def chart(per_day):
+    mx = max(per_day.values()) or 1
+    bars = []
+    for d, n in per_day.items():
+        h = max(3, round(n / mx * 120)) if n else 3
+        lab = datetime.fromisoformat(d).strftime("%d/%m")
+        bars.append(f'<div class="bar" title="{n} vente(s) le {lab}"><b>{n or ""}</b>'
+                    f'<i class="{"" if n else "z"}" style="height:{h}px"></i><em>{lab}</em></div>')
+    return f'<div class="chart">{"".join(bars)}</div>'
+
+
+# ================================================================ pages
+
+def page_home(con, cfg):
+    trackers = [r["name"] for r in con.execute("SELECT name FROM trackers ORDER BY name")]
+    if not trackers:
+        body = """<div class="top"><div><h1>Bienvenue</h1>
+        <p class="sub">Crée ton premier tracker pour voir ce qui se vend vraiment sur Vinted.</p></div></div>
+        <div class="card"><h2>Comment ça marche</h2><ol class="steps">
+        <li>Sur vinted.fr, règle une recherche : marque, catégorie, prix, état…</li>
+        <li>Copie l'adresse de la page de résultats et colle-la dans un nouveau tracker.</li>
+        <li>L'outil relève les nouvelles annonces toutes les 30 min et repère celles qui se vendent.</li>
+        <li>Après quelques jours, tu vois les marques qui partent, à quel prix et en combien de temps.</li></ol>
+        <a class="btn pri" href="/new">+ Créer un tracker</a></div>"""
+        return layout(con, "__home", "Vue d'ensemble", body + logs_card())
+    datas = {n: tracker_data(con, n, cfg) for n in trackers}
+    tot = sum(d["total"] for d in datas.values())
+    sold = sum(d["sold"] for d in datas.values())
+    per_day = collections.OrderedDict()
+    for d in datas.values():
+        for k, v in d["per_day"].items():
+            per_day[k] = per_day.get(k, 0) + v
+    all_cards = sorted((c for d in datas.values() for c in d["cards"]), key=lambda c: c["ago"] if c["ago"] is not None else 1e9)
+    prices = [c["price"] for c in all_cards]
+    tcards = "".join(f"""<a class="tc" href="/t?name={quote(n)}"><h3>{esc(n)}</h3>
+      <div class="l">Ventes détectées<b>{d['sold']}</b></div>
+      <div class="l">Taux de vente<b>{pct(d['rate'])}</b></div>
+      <div class="l">Prix médian vendu<b>{eur(d['median_price'])}</b></div>
+      <div class="l">Délai médian<b>{duration(d['median_days'])}</b></div>
+      <div class="l">Meilleure marque<b>{esc(d['brands'][0]['brand']) if d['brands'] else '—'}</b></div></a>"""
+                     for n, d in datas.items())
+    body = f"""<div class="top"><div><h1>Vue d'ensemble</h1>
+      <p class="sub">{len(trackers)} tracker(s) · mis à jour en continu</p></div>
+      <a class="btn pri" href="/new">+ Nouveau tracker</a></div>
+    <div class="kpis">
+      <div class="kpi"><span>Annonces suivies</span><b>{tot}</b></div>
+      <div class="kpi hl"><span>Ventes détectées</span><b>{sold}</b></div>
+      <div class="kpi"><span>Taux de vente</span><b>{pct(sold / tot if tot else None)}</b></div>
+      <div class="kpi"><span>Prix médian vendu</span><b>{eur(med(prices))}</b></div>
+    </div>
+    <div class="card"><h2>Ventes détectées</h2><p class="h2s">14 derniers jours, tous trackers</p>{chart(per_day)}</div>
+    <div class="card"><h2>Tes trackers</h2><p class="h2s">Clique pour le détail</p><div class="tg">{tcards}</div></div>
+    <div class="card"><h2>Dernières ventes</h2><p class="h2s">Tous trackers confondus</p>
+      {cards_block(all_cards[:12], with_filters=False)}</div>
+    {logs_card()}"""
+    return layout(con, "__home", "Vue d'ensemble", body)
+
+
+def page_tracker(con, cfg, name):
+    t = con.execute("SELECT * FROM trackers WHERE name=?", (name,)).fetchone()
+    if not t:
+        return None
+    d = tracker_data(con, name, cfg)
+    live_on = (t["live"] if "live" in t.keys() else 1) != 0
+    warn = ""
+    if d["total"] == 0:
+        warn = '<div class="warn">Première collecte en cours : les annonces arrivent dans quelques minutes.</div>'
+    elif d["sold"] < 10:
+        warn = ('<div class="warn">Moins de 10 ventes détectées : laisse tourner quelques jours avant de te fier '
+                'aux chiffres.</div>')
+    brands = "".join(
+        f"<tr><td>{esc(b['brand'])}</td>"
+        f"<td class='n'><div class='sc'><div class='tr'><i style='width:{b['score']}%'></i></div>{b['score']}</div></td>"
+        f"<td class='n'>{b['sold']} / {b['total']}</td><td class='n'>{pct(b['rate'])}</td>"
+        f"<td class='n'>{eur(b['median_price'])}</td><td class='n'>{duration(b['median_days'])}</td></tr>"
+        for b in d["brands"][:25]) or (
+        f"<tr><td colspan='6' class='empty'>Pas encore de marque avec au moins "
+        f"{cfg['min_annonces_marque']} annonces suivies.</td></tr>")
+    body = f"""<div class="top"><div><h1>{esc(name)}</h1>
+      <p class="sub"><a href="{esc(t['url'])}" target="_blank" rel="noopener">Ouvrir la recherche sur Vinted ↗</a>
+      · suivi depuis le {T.parse_iso(t['created_at']).astimezone().strftime('%d/%m/%Y')}</p></div>
+      <div style="display:flex;gap:8px">
+      <form method="post" action="/live"><input type="hidden" name="name" value="{esc(name)}">
+      <button class="btn {'pri' if live_on else ''}" type="submit">Flux direct : {'activé' if live_on else 'désactivé'}</button></form>
+      <form method="post" action="/remove" onsubmit="return confirm('Supprimer ce tracker et toutes ses données ?')">
+      <input type="hidden" name="name" value="{esc(name)}"><button class="btn dan" type="submit">Supprimer</button></form></div></div>
+    {warn}
+    <div class="kpis">
+      <div class="kpi"><span>Annonces suivies</span><b>{d['total']}</b><small>{d['active']} en vente · {d['gone']} disparues</small></div>
+      <div class="kpi hl"><span>Ventes détectées</span><b>{d['sold']}</b><small>{d['unsold']} invendues après {cfg['duree_suivi_jours']} j</small></div>
+      <div class="kpi"><span>Taux de vente</span><b>{pct(d['rate'])}</b><small>vendues / suivies</small></div>
+      <div class="kpi"><span>Prix médian vendu</span><b>{eur(d['median_price'])}</b><small>affiché : {eur(d['median_listed'])}</small></div>
+      <div class="kpi"><span>Délai de vente médian</span><b>{duration(d['median_days'])}</b><small>depuis la mise en ligne</small></div>
+    </div>
+    <div class="card"><h2>Évolution des ventes</h2><p class="h2s">Ventes détectées par jour, 14 derniers jours</p>{chart(d['per_day'])}</div>
+    <div class="card"><h2>Marques qui se vendent</h2>
+      <p class="h2s">Score 0-100 : taux de vente pondéré par le nombre de ventes</p>
+      <table><thead><tr><th>Marque</th><th class="n">Score</th><th class="n">Vendues / suivies</th><th class="n">Taux</th>
+      <th class="n">Prix médian vendu</th><th class="n">Délai médian</th></tr></thead><tbody>{brands}</tbody></table></div>
+    <div class="card"><h2>Dernières ventes</h2><p class="h2s">Annonces vendues récemment sur ce tracker ({d['sold']} au total)</p>
+      {cards_block(d['cards'], with_filters=True)}</div>"""
+    return layout(con, name, name, body)
+
+
+def cards_block(cards, with_filters):
+    if not cards:
+        return '<div class="empty">Aucune vente détectée pour l\'instant. Les premières apparaissent après quelques heures.</div>'
+    data = json.dumps(cards, ensure_ascii=False).replace("</", "<\\/")
+    filters = ""
+    if with_filters:
+        filters = """<div class="filters">
+      <select id="fb"><option value="">Toutes les marques</option></select>
+      <select id="fc"><option value="">Tous les états</option></select>
+      <input id="fmin" type="number" min="0" placeholder="Prix min">
+      <input id="fmax" type="number" min="0" placeholder="Prix max">
+      <select id="fs"><option value="recent">Plus récent</option><option value="fast">Vendu le plus vite</option>
+        <option value="pdesc">Prix décroissant</option><option value="pasc">Prix croissant</option></select>
+      <span class="count" id="fn"></span></div>"""
+    uid = f"g{abs(hash(data)) % 100000}"
+    return f"""{filters}<div class="grid" id="{uid}"></div>
+<div style="text-align:center;margin-top:14px"><button class="btn" id="{uid}m" style="display:none">Voir plus</button></div>
+<script>(()=>{{
+const D={data};const G=document.getElementById('{uid}'),M=document.getElementById('{uid}m');let lim=24;
+const e=s=>(s??'').toString().replace(/[&<>"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[c]);
+const eur=x=>x==null?'—':x.toFixed(2).replace('.',',')+' €';
+const dur=d=>{{if(d==null)return'—';const m=d*1440;if(m<60)return Math.max(1,Math.round(m))+' min';if(m<1440)return Math.round(m/60)+' h';
+const H=Math.round(d*24),j=Math.floor(H/24),h=H%24;return h?j+' j '+h+' h':j+' j';}};
+const sel=id=>document.getElementById(id);
+if(sel('fb')){{[...new Set(D.map(c=>c.brand))].sort().forEach(b=>sel('fb').add(new Option(b,b)));
+[...new Set(D.map(c=>c.cond).filter(Boolean))].sort().forEach(b=>sel('fc').add(new Option(b,b)));
+['fb','fc','fmin','fmax','fs'].forEach(i=>sel(i).addEventListener('input',()=>{{lim=24;draw();}}));}}
+function card(c,i){{const p=c.photos||[];const ph=p.length?`<div class="ph ${{p.length<2?'one':''}}">${{p.map((u,k)=>`<img loading="lazy" src="${{e(u)}}" alt="">`).join('')}}${{c.favs?`<span class="fav">♥ ${{c.favs}}</span>`:''}}</div>`:'<div class="ph one"><img alt=""></div>';
+const fresh=c.ago!=null&&c.ago<1/24;
+return `<div class="it ${{fresh&&i===0?'fresh':''}}">${{ph}}<div class="inf"><div class="row1"><span class="brand">${{e(c.brand)}}</span>
+${{c.cond?`<span class="pill">${{e(c.cond)}}</span>`:''}}${{fresh?'<span class="new">NEW</span>':''}}</div>
+<div class="ttl">${{e(c.title)}}</div><div class="meta">${{c.size?'Taille '+e(c.size):''}}</div>
+<div class="pr">${{eur(c.price)}}</div><a class="lk" href="${{e(c.url)}}" target="_blank" rel="noopener">Voir l'annonce ↗</a></div>
+<div class="rt"><span class="ago">Vendu il y a ${{dur(c.ago)}}</span><span class="in">Vendu en ${{dur(c.in)}}</span></div></div>`;}}
+function draw(){{let L=D.slice();if(sel('fb')){{const b=sel('fb').value,cd=sel('fc').value,mn=parseFloat(sel('fmin').value),mx=parseFloat(sel('fmax').value),s=sel('fs').value;
+L=L.filter(c=>(!b||c.brand===b)&&(!cd||c.cond===cd)&&(isNaN(mn)||c.price>=mn)&&(isNaN(mx)||c.price<=mx));
+if(s==='fast')L.sort((a,b)=>(a.in??1e9)-(b.in??1e9));if(s==='pdesc')L.sort((a,b)=>(b.price??0)-(a.price??0));
+if(s==='pasc')L.sort((a,b)=>(a.price??0)-(b.price??0));sel('fn').textContent=L.length+' vente(s)';}}
+G.innerHTML=L.slice(0,lim).map(card).join('')||'<div class="empty">Aucune vente avec ces filtres.</div>';
+M.style.display=L.length>lim?'':'none';}}
+M.onclick=()=>{{lim+=24;draw();}};draw();}})();</script>"""
+
+
+def feed_rows(con, cfg, after=0, limit=80):
+    rows = con.execute(
+        """SELECT i.rowid AS rid, i.* FROM items i JOIN trackers t ON t.name=i.tracker
+           WHERE i.live_seen=1 AND i.rowid>? ORDER BY i.rowid DESC LIMIT ?""", (after, limit)).fetchall()
+    out = []
+    for r in rows:
+        try:
+            photos = json.loads(r["photos"] or "[]")
+        except ValueError:
+            photos = []
+        est, n, scope, margin, deal = L.appraise(con, cfg, r["tracker"], r["brand"], r["price"], r["total"])
+        out.append({"rid": r["rid"], "tracker": r["tracker"], "title": r["title"], "brand": r["brand"],
+                    "size": r["size"], "cond": r["condition"], "price": r["price"], "total": r["total"],
+                    "url": r["url"], "photo": (photos[0] if photos else r["photo"]), "favs": r["favs"],
+                    "seen": T.parse_iso(r["first_seen"]).timestamp(), "status": r["status"],
+                    "est": est, "n": n, "scope": scope, "margin": margin, "deal": deal})
+    return out
+
+
+def live_status():
+    S = L.STATE
+    if not S["on"]:
+        return "Aucun filtre en direct"
+    cyc = S.get("cycle_s") or (S["filters"] * (S["delay"] or 1.0))
+    txt = f"En direct · {S['filters']} filtre(s) · chaque filtre relu toutes les ~{cyc:.0f} s"
+    if S.get("last_new"):
+        sec = int(time.time() - S["last_new"])
+        txt += f" · dernière nouveauté il y a {sec // 60} min {sec % 60:02d} s" if sec >= 60 else f" · dernière nouveauté il y a {sec} s"
+    if S["last"] and time.time() - S["last"] > 30:
+        txt = "En pause : Vinted freine, reprise automatique…"
+    return txt.replace(".", ",")
+
+
+def page_feed(con, cfg):
+    data = json.dumps(feed_rows(con, cfg), ensure_ascii=False).replace("</", "<\\/")
+    body = f"""<div class="top"><div><h1>Flux direct</h1>
+      <p class="sub">Les nouvelles annonces de tous tes filtres, dès qu'elles sont mises en ligne.</p></div></div>
+    <div class="lbar">
+      <span class="lstat"><span class="dot on" id="ldot"></span><span id="lstat">Connexion…</span></span>
+      <label class="chk"><input type="checkbox" id="onlydeal"> Bonnes affaires seulement</label>
+      <label class="chk"><input type="checkbox" id="snd" checked> Son</label>
+      <button class="btn" id="notif">Activer les notifications du navigateur</button>
+    </div>
+    <div class="fgrid" id="feed"></div>
+    <div class="empty" id="fempty" style="display:none">Rien pour l'instant. Les nouvelles annonces de tes filtres apparaîtront ici en direct.</div>
+<script>(()=>{{
+let D={data};let last=D.length?Math.max(...D.map(x=>x.rid)):0;
+const F=document.getElementById('feed'),E=document.getElementById('fempty'),OD=document.getElementById('onlydeal');
+const e=s=>(s??'').toString().replace(/[&<>"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[c]);
+const eur=x=>x==null?'—':(Math.round(x*100)/100).toFixed(2).replace('.',',')+' €';
+const ago=t=>{{const s=Math.max(0,Date.now()/1000-t);if(s<60)return'il y a '+Math.round(s)+' s';if(s<3600)return'il y a '+Math.round(s/60)+' min';
+if(s<86400)return'il y a '+Math.round(s/3600)+' h';return'il y a '+Math.round(s/86400)+' j';}};
+try{{OD.checked=localStorage.getItem('od')==='1';}}catch(_){{}}
+function card(c){{
+ const est=c.est==null?`<div class="est">Revente : pas encore de données sur ce filtre</div>`:
+  `<div class="est">Revente ~<b>${{eur(c.est)}}</b> <span style="opacity:.7">(${{c.n}} ${{c.scope}})</span><br>
+   Marge <span class="${{c.margin>=0?'pos':'neg'}}">${{c.margin>=0?'+':''}}${{eur(c.margin)}}</span></div>`;
+ return `<div class="fc ${{c.deal?'deal':''}}"><div class="fimg">${{c.photo?`<img loading="lazy" src="${{e(c.photo)}}" alt="">`:''}}
+ <span class="chip l">${{e(c.tracker)}}</span><span class="chip r" data-t="${{c.seen}}">${{ago(c.seen)}}</span>
+ ${{c.deal?'<span class="chip d">Bonne affaire</span>':''}}</div>
+ <div class="fb"><div class="ft" title="${{e(c.title)}}">${{e(c.title)}}</div>
+ <div class="fp"><b>${{eur(c.price)}}</b>${{c.total?`<span>~${{eur(c.total)}} avec protection</span>`:''}}</div>
+ <div class="tags">${{[c.brand,c.size,c.cond].filter(Boolean).map(x=>`<span>${{e(x)}}</span>`).join('')}}${{c.status==='sold'?'<span style="color:var(--red)">Vendu</span>':''}}</div>
+ ${{est}}</div><a class="buy" href="${{e(c.url)}}" target="_blank" rel="noopener">Voir sur Vinted ↗</a></div>`;}}
+function draw(){{const Lst=OD.checked?D.filter(c=>c.deal):D;F.innerHTML=Lst.slice(0,150).map(card).join('');E.style.display=Lst.length?'none':'';}}
+OD.onchange=()=>{{try{{localStorage.setItem('od',OD.checked?'1':'0');}}catch(_){{}}draw();}};
+const AC=window.AudioContext?new AudioContext():null;
+function beep(deal){{if(!document.getElementById('snd').checked||!AC)return;try{{const o=AC.createOscillator(),g=AC.createGain();
+o.frequency.value=deal?1046:660;g.gain.setValueAtTime(.12,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+.35);
+o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+.35);}}catch(_){{}}}}
+document.getElementById('notif').onclick=()=>{{if('Notification' in window)Notification.requestPermission();if(AC)AC.resume();}};
+async function tick(){{try{{const r=await(await fetch('/api/feed?after='+last)).json();
+ document.getElementById('lstat').textContent=r.status;
+ document.getElementById('ldot').className='dot'+(r.on?' on':'');
+ if(r.items.length){{last=Math.max(last,...r.items.map(x=>x.rid));D=r.items.concat(D).slice(0,500);draw();
+  const show=OD.checked?r.items.filter(c=>c.deal):r.items;if(show.length)beep(show.some(c=>c.deal));
+  if('Notification' in window&&Notification.permission==='granted'&&document.hidden){{show.slice(0,3).forEach(c=>{{
+   const n=new Notification((c.deal?'Bonne affaire · ':'')+c.brand+' · '+eur(c.price),{{body:c.title+(c.est?' — revente ~'+eur(c.est):''),icon:c.photo||undefined}});
+   n.onclick=()=>window.open(c.url,'_blank');}});}}}}
+}}catch(_){{}}}}
+setInterval(tick,1000);tick();
+setInterval(()=>document.querySelectorAll('[data-t]').forEach(x=>x.textContent=ago(+x.dataset.t)),1000);
+draw();}})();</script>"""
+    return layout(con, "__feed", "Flux direct", body)
+
+
+def logs_card():
+    return f"""<div class="card"><h2>Journal</h2><p class="h2s">Ce que fait l'outil en ce moment</p>
+<pre class="logs" id="logs">{esc(chr(10).join(list(LOGS)[-60:]))}</pre></div>"""
+
+
+def page_new(con):
+    body = """<div class="top"><div><h1>Nouveau tracker</h1>
+      <p class="sub">Suis une recherche Vinted et repère ce qui s'y vend.</p></div></div>
+    <div class="card form" style="max-width:720px"><ol class="steps">
+      <li>Sur <b>vinted.fr</b>, fais ta recherche et règle les filtres (marque, catégorie, taille, prix, état…).</li>
+      <li>Copie l'adresse de la page de résultats (barre d'adresse du navigateur).</li>
+      <li>Colle-la ci-dessous et donne un nom au tracker.</li></ol>
+      <form method="post" action="/add">
+        <label>Nom du tracker</label><input name="name" placeholder="ex. Cuir Ralph Lauren" required autofocus>
+        <label>URL de la recherche Vinted</label><input name="url" placeholder="https://www.vinted.fr/catalog?search_text=..." required>
+        <button class="btn pri" type="submit">Créer le tracker</button>
+      </form></div>"""
+    return layout(con, "__new", "Nouveau tracker", body)
+
+
+# ================================================================ serveur
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send_html(self, body, code=200):
+        data = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def redirect(self, to="/", msg="", kind="ok"):
+        self.send_response(303)
+        sep = "&" if "?" in to else "?"
+        self.send_header("Location", to + (f"{sep}msg={quote(msg)}&kind={kind}" if msg else ""))
+        self.end_headers()
+
+    def form(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        q = parse_qs(self.rfile.read(n).decode("utf-8"))
+        return {k: v[0].strip() for k, v in q.items()}
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if u.path == "/api/state":
+            running, text = status_text()
+            data = json.dumps({"running": running, "text": text, "logs": list(LOGS)[-60:]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        cfg = T.load_config()
+        con = T.db()
+        try:
+            if u.path == "/api/feed":
+                try:
+                    after = int(q.get("after", "0"))
+                except ValueError:
+                    after = 0
+                data = json.dumps({"items": feed_rows(con, cfg, after, 60), "status": live_status(),
+                                   "on": L.STATE["on"], "debug": L.STATE}, ensure_ascii=False, default=str).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if u.path == "/feed":
+                html_ = page_feed(con, cfg)
+            elif u.path == "/":
+                html_ = page_home(con, cfg)
+            elif u.path == "/new":
+                html_ = page_new(con)
+            elif u.path == "/t":
+                html_ = page_tracker(con, cfg, q.get("name", ""))
+                if html_ is None:
+                    return self.redirect("/", "Tracker introuvable.", "err")
+            else:
+                return self.send_html("Introuvable", 404)
+            if q.get("msg"):
+                html_ = html_.replace("<main>", f'<main><div class="msg {esc(q.get("kind", "ok"))}">{esc(q["msg"])}</div>', 1)
+            self.send_html(html_)
+        finally:
+            con.close()
+
+    def do_POST(self):
+        origin = self.headers.get("Origin") or ""
+        if origin and not origin.startswith(("http://localhost", "http://127.0.0.1")):
+            return self.send_html("Refusé", 403)
+        f = self.form()
+        if self.path == "/add":
+            name, url = f.get("name", ""), f.get("url", "")
+            if not name:
+                return self.redirect("/new", "Donne un nom au tracker.", "err")
+            try:
+                T.url_to_params(url)
+            except ValueError as e:
+                return self.redirect("/new", str(e), "err")
+            try:
+                con = T.db()
+                con.execute("INSERT OR REPLACE INTO trackers (name, url, created_at) VALUES (?,?,?)",
+                            (name, url, T.iso(T.now())))
+                con.commit()
+                con.close()
+            except Exception as e:
+                log(f"Création impossible : {e}")
+                return self.redirect("/new", "Base occupée, réessaie dans quelques secondes.", "err")
+            log(f"Tracker « {name} » créé")
+            WAKE.set()
+            return self.redirect(f"/t?name={quote(name)}", "Tracker créé : suivi des ventes lancé et ajouté au flux direct.")
+        if self.path == "/remove":
+            name = f.get("name", "")
+            try:
+                con = T.db()
+                con.execute("DELETE FROM trackers WHERE name=?", (name,))
+                con.execute("DELETE FROM items WHERE tracker=?", (name,))
+                con.commit()
+                con.close()
+            except Exception as e:
+                log(f"Suppression impossible : {e}")
+                return self.redirect("/", "Base occupée, réessaie dans quelques secondes.", "err")
+            log(f"Tracker « {name} » supprimé")
+            return self.redirect("/", f"« {name} » supprimé.")
+        if self.path == "/live":
+            name = f.get("name", "")
+            try:
+                con = T.db()
+                con.execute("UPDATE trackers SET live = 1 - COALESCE(live, 1) WHERE name=?", (name,))
+                con.commit()
+                con.close()
+            except Exception:
+                return self.redirect(f"/t?name={quote(name)}", "Base occupée, réessaie.", "err")
+            return self.redirect(f"/t?name={quote(name)}")
+        if self.path == "/run":
+            if not STATE["running"]:
+                WAKE.set()
+            ref = urlparse(self.headers.get("Referer") or "/")
+            return self.redirect((ref.path or "/") + (f"?{ref.query.split('&msg=')[0]}" if ref.query and not ref.query.startswith("msg=") else ""), "Analyse lancée.")
+        self.send_html("Introuvable", 404)
+
+
+def main():
+    if not T.HAS_CFFI:
+        log("Attention : curl_cffi absent, Vinted risque de bloquer.")
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    threading.Thread(target=worker, name="analysis", daemon=True).start()
+    # Le flux direct doit être lancé indépendamment de l'analyse lente.  Le
+    # wrapper rend une panne de démarrage visible dans le journal au lieu de
+    # laisser le site afficher un faux état « en direct ».
+    def direct_worker():
+        log("Flux direct démarré")
+        try:
+            L.run(log)
+        except Exception as e:
+            log(f"Flux direct arrêté : {e}")
+
+    threading.Thread(target=direct_worker, name="live-feed", daemon=True).start()
+    log(f"Site lancé sur http://localhost:{PORT}")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
