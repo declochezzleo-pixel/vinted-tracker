@@ -641,7 +641,7 @@ o.frequency.value=deal?1046:660;g.gain.setValueAtTime(.12,AC.currentTime);g.gain
 o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+.35);}}catch(_){{}}}}
 document.getElementById('notif').onclick=()=>{{if('Notification' in window)Notification.requestPermission();if(AC)AC.resume();}};
 function browserNotify(c){{
- if(!notificationsOn||!('Notification' in window)||Notification.permission!=='granted'||!document.hidden)return;
+ if(!notificationsOn||!('Notification' in window)||Notification.permission!=='granted')return;
  const n=new Notification((c.deal?'Bonne affaire · ':'Nouvelle annonce · ')+c.brand+' · '+eur(c.price),{{body:c.title+(c.est?' — revente ~'+eur(c.est):''),icon:c.photo||undefined,tag:'vinted-'+c.rid,renotify:true}});
  n.onclick=()=>{{window.focus();window.open(c.url,'_blank','noopener,noreferrer');n.close();}};
 }}
