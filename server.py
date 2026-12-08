@@ -877,7 +877,7 @@ const notified=new Set();const SHARED='vt-notified';
 function sharedSeen(id){{try{{const a=JSON.parse(localStorage.getItem(SHARED)||'[]');if(a.includes(id))return true;
  a.push(id);localStorage.setItem(SHARED,JSON.stringify(a.slice(-500)));}}catch(_){{}}return false;}}
 const exactUrl=u=>{{try{{const x=new URL(u);return x.protocol==='https:'&&/^(www\\.)?vinted\\.[a-z.]{{2,6}}$/.test(x.hostname)&&/^\\/items\\/\\d+/.test(x.pathname)?x.href:null;}}catch(_){{return null;}}}};
-function browserNotify(c){{
+function browserNotify(c){{try{{
  if(!browserReady()||notified.has(c.id))return;
  if(!(MODE==='toutes'||(MODE==='affaires'&&c.deal)))return;
  notified.add(c.id);
@@ -886,11 +886,11 @@ function browserNotify(c){{
  const n=new Notification((c.deal?'Bonne affaire · ':'')+c.brand+' · '+eur(c.price),
   {{body:c.title+' · '+c.tracker+(c.est?' — revente ~'+eur(c.est):''),icon:c.photo||undefined,tag:'vinted-'+c.id}});
  n.onclick=ev=>{{ev.preventDefault();const w=window.open(url,'_blank');if(w)w.opener=null;else location.href=url;n.close();}};
-}}
+}}catch(_){{/* Une permission refusée ne doit jamais bloquer la file. */}}}}
 window.__vt={{browserNotify,notified}};
 function drain(){{if(draining||!Q.length)return;draining=true;const c=Q.shift();
- const show=!OD.checked||c.deal;if(show){{D=[c].concat(D).slice(0,500);draw();beep(c.deal);}}browserNotify(c);
- setTimeout(()=>{{draining=false;drain();}},90);
+ try{{const show=!OD.checked||c.deal;if(show){{D=[c].concat(D).slice(0,500);draw();beep(c.deal);}}browserNotify(c);}}
+ finally{{setTimeout(()=>{{draining=false;drain();}},90);}}
 }}
 async function tick(){{try{{
  // bn=1 : cette page se charge des notifications ; le serveur évite alors le doublon macOS.
