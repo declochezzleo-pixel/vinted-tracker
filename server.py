@@ -342,6 +342,14 @@ h1{font-size:27px;font-weight:720;letter-spacing:-.035em}
 .filter-form-grid select{width:100%;font:inherit;font-size:14px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--soft);color:var(--ink);margin-bottom:14px}
 details summary{user-select:none}
 @media(max-width:640px){.filter-form-grid{grid-template-columns:1fr}}
+.filters-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:16px}
+.filters-toolbar input{flex:1;min-width:220px;font:inherit;padding:10px 13px;border:1px solid var(--line);border-radius:10px;background:#fff}
+.filter-table{width:100%;overflow:auto;border:1px solid var(--line);border-radius:14px;background:#fff}
+.filter-row{display:grid;grid-template-columns:minmax(180px,1.3fr) minmax(230px,2fr) 120px 130px 100px 82px;align-items:center;gap:14px;padding:14px 16px;border-bottom:1px solid var(--line);min-width:900px}
+.filter-row:last-child{border-bottom:0}.filter-head{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--mute);background:#fafbfa;padding-top:11px;padding-bottom:11px}
+.filter-name{font-weight:650}.filter-criteria{display:flex;gap:6px;flex-wrap:wrap}.filter-criteria span{font-size:11px;padding:4px 8px;border-radius:7px;background:var(--soft);border:1px solid var(--line);color:#55635a;white-space:nowrap;max-width:150px;overflow:hidden;text-overflow:ellipsis}
+.filter-activity{color:var(--mute);font-variant-numeric:tabular-nums}.filter-activity b{color:var(--ink)}
+.switch{position:relative;width:42px;height:24px;display:inline-block}.switch input{opacity:0;width:0;height:0}.slider{position:absolute;inset:0;border-radius:20px;background:#dfe4e0;cursor:pointer}.slider:before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;border-radius:50%;background:#fff;transition:.18s;box-shadow:0 1px 3px #0002}.switch input:checked+.slider{background:#baff35}.switch input:checked+.slider:before{transform:translateX(18px);background:#17201b}
 """
 
 
@@ -371,6 +379,7 @@ def layout(con, active, title, body, msg="", kind="ok"):
 <aside>
   <a class="logo" href="/"><span class="mark">VT</span>Vinted Tracker</a>
   <a class="nav {'on' if active == '__feed' else ''}" href="/feed"><span class="t">Flux direct</span><span class="livedot"></span></a>
+  <a class="nav {'on' if active == '__filters' else ''}" href="/filters"><span class="t">Filtres</span></a>
   <a class="nav {'on' if active == '__home' else ''}" href="/"><span class="t">Vue d'ensemble</span></a>
   <div class="navh">Trackers</div>
   {nav or '<div class="sub" style="padding:0 10px">Aucun tracker</div>'}
@@ -692,6 +701,39 @@ def page_new(con):
     return layout(con, "__new", "Nouveau tracker", body)
 
 
+def page_filters(con):
+    rows = con.execute("SELECT * FROM trackers ORDER BY name COLLATE NOCASE").fetchall()
+    items = []
+    for t in rows:
+        count = con.execute("SELECT COUNT(*) FROM items WHERE tracker=?", (t["name"],)).fetchone()[0]
+        recent = con.execute("SELECT COUNT(*) FROM items WHERE tracker=? AND live_seen=1 AND first_seen >= datetime('now','-24 hours')", (t["name"],)).fetchone()[0]
+        live = (t["live"] if "live" in t.keys() else 1) != 0
+        params = T.url_to_params(t["url"])[1]
+        criteria = []
+        for key, label in (("search_text", "Recherche"), ("brand_ids[]", "Marque"), ("catalog_ids[]", "Catégorie"),
+                           ("size_ids[]", "Taille"), ("status_ids[]", "État"), ("color_ids[]", "Couleur"),
+                           ("material_ids[]", "Matière")):
+            value = params.get(key) or params.get(key.replace("[]", ""))
+            if value: criteria.append(f"{label} : {value}")
+        if params.get("price_from") or params.get("price_to"):
+            criteria.append(f"Prix : {params.get('price_from','0')}–{params.get('price_to','∞')} €")
+        if not criteria: criteria.append("URL personnalisée")
+        items.append(f"""<div class="filter-row" data-name="{esc(t['name'].lower())}">
+          <div class="filter-name"><a href="/t?name={quote(t['name'])}">{esc(t['name'])}</a></div>
+          <div class="filter-criteria">{''.join(f'<span title="{esc(c)}">{esc(c)}</span>' for c in criteria[:6])}</div>
+          <div class="filter-activity"><b>{recent}</b> nouvelles<br><small>{count} suivies</small></div>
+          <div class="filter-activity">{esc(t['created_at'][:10])}</div>
+          <div><form method="post" action="/live"><input type="hidden" name="name" value="{esc(t['name'])}"><label class="switch" title="Activer ou désactiver le direct"><input type="checkbox" onchange="this.form.submit()" {'checked' if live else ''}><span class="slider"></span></label></form></div>
+          <div><a class="btn" href="/t?name={quote(t['name'])}">Ouvrir</a></div>
+        </div>""")
+    body = f"""<div class="top"><div><h1>Filtres</h1><p class="sub">Gère tes recherches, leur activité et leur flux direct.</p></div><a class="btn pri" href="/new">+ Nouveau filtre</a></div>
+    <div class="filters-toolbar"><input id="filterSearch" placeholder="Rechercher un filtre…"><span class="sub">{len(rows)} filtre(s)</span></div>
+    <div class="filter-table"><div class="filter-row filter-head"><div>Nom</div><div>Critères</div><div>Activité</div><div>Créé le</div><div>Direct</div><div></div></div>
+    {''.join(items) or '<div class="empty">Aucun filtre. Crée ton premier filtre pour commencer.</div>'}</div>
+    <script>(()=>{{const q=document.getElementById('filterSearch');q.oninput=()=>document.querySelectorAll('.filter-row[data-name]').forEach(r=>r.style.display=r.dataset.name.includes(q.value.toLowerCase())?'':'none')}})();</script>"""
+    return layout(con, "__filters", "Filtres", body)
+
+
 # ================================================================ serveur
 
 class Handler(BaseHTTPRequestHandler):
@@ -751,6 +793,8 @@ class Handler(BaseHTTPRequestHandler):
                 html_ = page_home(con, cfg)
             elif u.path == "/new":
                 html_ = page_new(con)
+            elif u.path == "/filters":
+                html_ = page_filters(con)
             elif u.path == "/t":
                 html_ = page_tracker(con, cfg, q.get("name", ""))
                 if html_ is None:
