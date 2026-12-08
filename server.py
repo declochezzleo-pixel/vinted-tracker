@@ -571,7 +571,7 @@ def feed_rows(con, cfg, after=0, limit=80):
         except ValueError:
             photos = []
         est, n, scope, margin, deal = L.appraise(con, cfg, r["tracker"], r["brand"], r["price"], r["total"])
-        out.append({"rid": r["rid"], "tracker": r["tracker"], "title": r["title"], "brand": r["brand"],
+        out.append({"id": r["id"], "rid": r["rid"], "tracker": r["tracker"], "title": r["title"], "brand": r["brand"],
                     "size": r["size"], "cond": r["condition"], "price": r["price"], "total": r["total"],
                     "url": r["url"], "photo": (photos[0] if photos else r["photo"]), "favs": r["favs"],
                     "seen": T.parse_iso(r["first_seen"]).timestamp(), "status": r["status"],
@@ -612,6 +612,7 @@ def page_feed(con, cfg):
 let D={data};let last=D.length?Math.max(...D.map(x=>x.rid)):0;
 const F=document.getElementById('feed'),E=document.getElementById('fempty'),OD=document.getElementById('onlydeal');
 const Q=[];let draining=false;
+const seenIds=new Set();D=D.filter(c=>{{if(seenIds.has(c.id))return false;seenIds.add(c.id);return true;}});
 let notificationsOn=true;try{{notificationsOn=localStorage.getItem('notifications')!=='0';}}catch(_){{}}
 const NT=document.getElementById('notifToggle');
 function paintNotifications(){{NT.textContent='Notifications : '+(notificationsOn?'activées':'coupées');NT.classList.toggle('pri',notificationsOn);}}
@@ -653,7 +654,7 @@ function drain(){{if(draining||!Q.length)return;draining=true;const c=Q.shift();
 async function tick(){{try{{const r=await(await fetch('/api/feed?after='+last+'&_='+Date.now(),{{cache:'no-store'}})).json();
  document.getElementById('lstat').textContent=r.status;
  document.getElementById('ldot').className='dot'+(r.on?' on':'');
- if(r.items.length){{last=Math.max(last,...r.items.map(x=>x.rid));Q.push(...r.items.sort((a,b)=>a.rid-b.rid));drain();}}
+ if(r.items.length){{last=Math.max(last,...r.items.map(x=>x.rid));r.items.sort((a,b)=>a.rid-b.rid).forEach(c=>{{if(!seenIds.has(c.id)){{seenIds.add(c.id);Q.push(c);}}}});drain();}}
 }}catch(_){{}}}}
 setInterval(tick,1000);tick();
 setInterval(()=>document.querySelectorAll('[data-t]').forEach(x=>x.textContent=ago(+x.dataset.t)),1000);
