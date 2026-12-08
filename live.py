@@ -27,7 +27,8 @@ import unicodedata
 import tracker as T
 
 STATE = {"on": False, "mode": "—", "delay": None, "filters": 0, "per_sec": None, "gaps": 0,
-         "last": None, "confirms": 0}
+         "last": None, "confirms": 0, "requests": 0, "new_items": 0, "errors": 0,
+         "last_error": None, "last_status": None, "last_request": None}
 _est_cache = {}
 
 
@@ -84,13 +85,10 @@ def appraise(con, cfg, tracker, brand, price, total):
 
 
 def mac_notify(title, text, url=None):
-    clean = lambda x: str(x).replace("\\", " ").replace('"', "'")[:200]
-    try:
-        subprocess.Popen(["osascript", "-e",
-                          f'display notification "{clean(text)}" with title "{clean(title)}" sound name "Glass"'],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:
-        pass
+    # Les notifications osascript affichent « Afficher » mais ne transportent
+    # pas l'URL de l'annonce. Le flux navigateur gère l'alerte cliquable et
+    # ouvre directement l'article Vinted dans un nouvel onglet.
+    return
 
 
 # ---------------------------------------------------------------- filtres en local
@@ -178,9 +176,14 @@ def _run(log, on_new=None):
         # Demande à Vinted la fenêtre des nouveautés plutôt que de réutiliser
         # une page de catalogue ancienne.
         params["new_since"] = int(time.time()) - 300
+        STATE["requests"] += 1
+        STATE["last_request"] = time.time()
         r = client.search(params)
         STATE["delay"] = client.delay
+        STATE["last_status"] = r.status_code
         if r.status_code != 200:
+            STATE["errors"] += 1
+            STATE["last_error"] = f"HTTP {r.status_code}"
             return None
         return [it for it in (r.json() or {}).get("items") or [] if not it.get("promoted")]
 
@@ -218,6 +221,7 @@ def _run(log, on_new=None):
             return
         log(f"Direct « {m.name} » : {len(fresh)} nouvelle(s) annonce(s)")
         STATE["last_new"] = time.time()
+        STATE["new_items"] += len(fresh)
         mode = cfg.get("notif_mac", "toutes")
         for d in fresh:
             est, n, scope, margin, deal = appraise(con, cfg, m.name, d["brand"], d["price"], d.get("total"))
@@ -277,6 +281,8 @@ def _run(log, on_new=None):
             STATE["mode"] = "filtre par filtre"
             STATE["cycle_s"] = len(names) * (client.delay or 1.0)
         except Exception as e:
+            STATE["errors"] += 1
+            STATE["last_error"] = str(e)
             if time.time() - last_err > 60:
                 log(f"Flux direct : {e}")
                 last_err = time.time()
