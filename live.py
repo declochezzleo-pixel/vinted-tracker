@@ -22,6 +22,7 @@ import subprocess
 import time
 
 import tracker as T
+from purchase.service import on_new_item as purchase_on_new_item
 
 STATE = {"on": False, "mode": "—", "delay": None, "filters": 0, "primed": 0,
          "last": None, "confirms": 0, "requests": 0, "new_items": 0, "errors": 0, "dupes": 0,
@@ -436,6 +437,16 @@ class Feed:
         sent = 0
         for d in fresh:
             est, n, scope, margin, deal = appraise(self.con, self.cfg, w.name, d["brand"], d["price"], d.get("total"))
+            try:
+                purchase_on_new_item(self.con, self.log, {
+                    "id": d.get("id"), "title": d.get("title"), "brand": d.get("brand"),
+                    "size": d.get("size"), "condition": d.get("condition"), "price": d.get("price"),
+                    "currency": d.get("currency") or "EUR", "url": d.get("url"),
+                    "seller_country": d.get("seller_country"), "seller_rating": d.get("seller_rating"),
+                    "category": str(d.get("catalog_id") or ""),
+                })
+            except Exception:
+                pass
             if sent >= limit or not should_notify(self.cfg, deal):
                 continue
             if time.time() - (STATE.get("browser_notif_at") or 0) < 15:

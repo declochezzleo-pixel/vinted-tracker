@@ -53,20 +53,12 @@ def fallen_cell(f):
         parts.append(f"doublons comptés une fois · total {f['total']}")
     tip = " · ".join(parts)
     src = '<span class="src l" title="Collecte locale">L</span>' if f["local"] else ""
-    src += "".join(f'<span class="src b-{b}" title="{esc(B.ADAPTERS[b].label)}">{BOT_ICON.get(b, "?")}</span>'
-                   for b in sorted(f["bots"]) if f["bots"][b] and b in B.ADAPTERS)
     return f'<div class="fall" title="{esc(tip)}"><b>{f["total"]}</b><span class="srcs">{src}</span></div>'
 
 
 def bots_cell(d):
     out = [f'<span class="bico lv {"on" if d["live"] and d["active"] else "off"}" '
            f'title="Flux direct local {"activé" if d["live"] else "désactivé"}">⚡</span>']
-    for bot, s in d["sync"].items():
-        state = s["state"]
-        cls = {"off": "off", "ok": "on", "en_cours": "on wait", "attente": "on wait", "erreur": "on err"}[state]
-        if not d["active"] and state != "off":
-            cls = "off"
-        out.append(f'<span class="bico b-{bot} {cls}" title="{esc(s["text"])}">{BOT_ICON[bot]}</span>')
     return '<div class="bots">' + "".join(out) + "</div>"
 
 
@@ -207,14 +199,12 @@ def page_list(con, cfg):
       <a class="btn pri" href="/filters/new">+ Nouveau filtre</a></div></div>"""
     body = f"""<div class="top"><div><h1>Filtres d'achat</h1>
       <p class="sub">Ce que tes bots surveillent, et les annonces tombées sur 7 jours.</p></div>
-      <div class="tactions">{''.join(bot_chip(k, s) for k, s in statuses.items())}
+      <div class="tactions">
       <button class="btn" type="button" data-open-imp>Importer</button>
       <a class="btn pri" href="/filters/new">+ Nouveau filtre</a></div></div>
     <div class="kpis">
       <div class="kpi"><span>Filtres actifs</span><b>{n_act}<small class="of"> / {len(datas)}</small></b><small>collecte, direct et bots</small></div>
       <div class="kpi hl"><span>Tombées · 7 jours</span><b>{total_fallen}</b><small>{esc(prov)}</small></div>
-      <div class="kpi"><span>Bots connectés</span><b>{connected}<small class="of"> / {len(statuses)}</small></b>
-        <small>{'via le pont local' if connected else 'aucune extension détectée'}</small></div>
       <div class="kpi"><span>Prix à ajuster</span><b>{recos}</b><small>d'après la revente constatée</small></div>
     </div>
     <div class="ftools">
@@ -235,7 +225,7 @@ def page_list(con, cfg):
     <p class="foot">« 7 jours » = annonces nouvelles détectées par la collecte locale (hors premier relevé du filtre)
     + annonces remontées par les bots connectés ; une annonce vue par plusieurs sources compte une fois.
     Revente = médiane des ventes détectées sur le filtre.</p>
-    {connections_panel(con, statuses)}{import_dialog(con)}
+    {import_dialog(con)}
 <script>{LIST_JS}</script>"""
     return body
 
@@ -367,8 +357,6 @@ def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None):
       <div class="swgrid">
         {sw('active', 'Actif', data['active'], 'collecte, direct et bots')}
         {sw('live', 'Flux direct local', data.get('live', True), 'notifications de cet outil')}
-        {sw('bot_vtools', 'V-Tools', data['bot_vtools'], statuses['vtools']['text'])}
-        {sw('bot_kops', 'Kops', data['bot_kops'], statuses['kops']['text'])}
       </div>
       <div class="step"><span>3</span>Critères</div>
       <label for="fs">Mots-clés</label><input id="fs" name="search_text" value="{esc(c.get('search_text') or '')}" placeholder="ex. veste detroit">
