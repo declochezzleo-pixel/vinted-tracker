@@ -203,6 +203,9 @@ PRODUCT_TYPES = ("doudoune", "manteau", "blouson", "veste", "parka", "gilet", "c
                  "chemise", "pull", "sweat", "hoodie", "tshirt", "t-shirt", "jean", "pantalon",
                  "short", "robe", "jupe", "sac", "bottes", "chaussures", "baskets", "derbies")
 PRODUCT_DETAIL_STOP = NICHE_STOP | {"ralph", "lauren", "polo", "moncler", "schott", "barbour", "lacoste"}
+PRODUCT_DETAILS = {"maya", "bady", "badia", "everest", "grenoble", "armstrong", "wax", "ciré", "cuir",
+                   "laine", "cachemire", "soie", "fourrure", "longue", "court", "courte", "oversize",
+                   "vintage", "militaire", "camionneur", "quart", "zip", "torsadé", "teddy", "matelassé"}
 
 
 def opportunity_rows(con, limit=30):
@@ -254,7 +257,7 @@ def product_trend_rows(con, cfg=None, limit=30):
         brand = (r["brand"] or "Sans marque").strip()
         brand_words = set(re.findall(r"[a-zà-ÿ]+", brand.lower()))
         details = [w for w in re.findall(r"[A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9'-]{2,}", title)
-                   if w not in PRODUCT_DETAIL_STOP and w not in brand_words and not w.isdigit()]
+                   if w in PRODUCT_DETAILS and w not in brand_words]
         detail = " ".join(dict.fromkeys(details[:2]))
         for typ in dict.fromkeys(types):
             groups[(brand, typ, detail)].append(r)
