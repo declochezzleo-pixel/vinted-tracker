@@ -132,6 +132,7 @@ def pepite_worker(stop, factory=None):
                 log(f"Pépites : {res['error']} (pause)")
             elif res.get("action") == "mesure":
                 verdict = {"grand_public": "grand public, exclue", "observation": "mise en observation",
+                           "trop_bon_marche": "trop bon marché, exclue", "confidentielle": "trop confidentielle",
                            "introuvable": "introuvable"}.get(res["status"], res["status"])
                 log(f"Pépites : « {res['brand']} » {res['supply']} annonces sur Vinted → {verdict}")
             elif res.get("action") == "decouverte" and res.get("new"):
@@ -270,17 +271,38 @@ SEX_TERMS = ("homme", "femme", "garçon", "fille", "enfant", "bébé", "unisex",
 SEMANTIC_WORDS = set(PRODUCT_TYPES) | PRODUCT_DETAILS | set(SEX_TERMS)
 
 
-def opportunity_rows(con, limit=30):
+def big_brands(con, cfg=None):
+    """Marques grand public : liste `marques_grand_public` + marques mesurées au-dessus de pepite_offre_max."""
+    cfg = cfg or T.load_config()
+    out = set(P.mainstream(cfg))
+    try:
+        P.ensure(con)
+        out |= {r[0] for r in con.execute("SELECT key FROM pep_brands WHERE status='grand_public'")}
+    except Exception:
+        pass
+    return out
+
+
+def prix_min(cfg=None):
+    """Prix médian minimum pour qu'une niche ou une marque soit proposée : en dessous, pas de bénéfice possible."""
+    return float((cfg or T.load_config()).get("opportunite_prix_min", 25))
+
+
+def opportunity_rows(con, limit=30, cfg=None, include_big=False):
     """Classe les niches observées localement, sans prétendre extrapoler tout Vinted.
 
     Le score favorise une demande mesurée (vendues / toutes les annonces
     observées), un délai court et un volume suffisant. Les actives restent dans
     le dénominateur : une niche avec beaucoup d'offre ne peut pas dominer.
     """
+    pmin = prix_min(cfg)
+    big = set() if include_big else big_brands(con, cfg)
     rows = con.execute("SELECT title, brand, price, status, first_seen, sold_at, tracker FROM items").fetchall()
     groups = collections.defaultdict(list)
     for r in rows:
         brand = (r["brand"] or "Sans marque").strip()
+        if P.norm(brand) in big:
+            continue  # objectif : des marques moins connues (lien « afficher les grandes marques » sur la page)
         groups[("marque", brand)].append(r)
         words = re.findall(r"[A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9'-]{2,}", (r["title"] or "").lower())
         for word in dict.fromkeys(words):
@@ -301,6 +323,8 @@ def opportunity_rows(con, limit=30):
         volume = min(1, math.log1p(len(sold)) / math.log1p(30))
         score = round(100 * rate * speed * volume)
         prices = [r["price"] for r in sold if r["price"] is not None]
+        if med(prices) is None or med(prices) < pmin:
+            continue  # se vend, mais trop bon marché pour dégager un bénéfice
         out.append({"kind": kind, "name": name, "total": len(rs), "closed": len(rs), "sold": len(sold),
                     "active": sum(r["status"] == "active" for r in rs), "rate": rate, "days": med(days),
                     "price": med(prices), "score": score,
@@ -309,7 +333,7 @@ def opportunity_rows(con, limit=30):
     return out[:limit]
 
 
-def product_trend_rows(con, cfg=None, limit=30):
+def product_trend_rows(con, cfg=None, limit=30, include_big=False):
     """Niches produit fines : marque + public + catégorie + détail discriminant.
 
     Les couleurs, tailles et états ne participent jamais à la signature : ils
@@ -318,10 +342,13 @@ def product_trend_rows(con, cfg=None, limit=30):
     rows = con.execute("SELECT title, brand, price, status, first_seen, sold_at, tracker FROM items").fetchall()
     groups = collections.defaultdict(list)
     cfg = cfg or {}
+    big = set() if include_big else big_brands(con, cfg or None)
     for r in rows:
         title = (r["title"] or "").lower()
         types = [p for p in PRODUCT_TYPES if re.search(r"(?<![a-z])" + re.escape(p) + r"(?![a-z])", title)]
         brand = (r["brand"] or "Sans marque").strip()
+        if P.norm(brand) in big:
+            continue
         brand_words = set(re.findall(r"[a-zà-ÿ]+", brand.lower()))
         sex = next((s for s in SEX_TERMS if re.search(r"(?<![a-z])" + re.escape(s) + r"(?![a-z])", title)), "mixte")
         details = [w for w in re.findall(r"[A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9'-]{2,}", title)
@@ -335,6 +362,8 @@ def product_trend_rows(con, cfg=None, limit=30):
         if len(sold) < 3 or len(rs) < 20:
             continue
         resale = med([r["price"] for r in sold])
+        if resale is None or resale < prix_min(cfg):
+            continue
         days = []
         for r in sold:
             try:
@@ -363,7 +392,7 @@ def product_trend_rows(con, cfg=None, limit=30):
     return out[:limit]
 
 
-def category_trend_rows(con, limit=12):
+def category_trend_rows(con, limit=12, cfg=None):
     """Signaux de tendance récents par catégorie et public.
 
     La fenêtre glissante évite qu'un vieux stock domine le diagnostic « en ce
@@ -394,13 +423,15 @@ def category_trend_rows(con, limit=12):
             except (TypeError, ValueError, OverflowError):
                 pass
         prices = [r["price"] for r in sold if r["price"] is not None]
+        if med(prices) is None or med(prices) < prix_min(cfg):
+            continue  # catégorie trop bon marché pour revendre avec bénéfice
         rate = (len(sold) + 1) / (len(rs) + 2)
         out.append({"name": f"{typ} · {sex}", "type": typ, "sex": sex, "sold": len(sold),
                     "observed": len(rs), "rate": rate, "days": med(days), "price": med(prices)})
     return sorted(out, key=lambda x: (x["rate"], x["sold"], -x["observed"]), reverse=True)[:limit]
 
 
-def discovery_candidates(con, limit=12):
+def discovery_candidates(con, limit=12, cfg=None, include_big=False):
     """Pistes inédites découvertes hors des filtres, sans les vendre comme des faits.
 
     Le signal est une combinaison d'offre observée, favoris moyens et prix
@@ -421,6 +452,8 @@ def discovery_candidates(con, limit=12):
         explicit.add(text)
     rows = con.execute("""SELECT brand, title, price, favs FROM items
                          WHERE tracker='__exploration__' AND status='active'""").fetchall()
+    big = set() if include_big else big_brands(con, cfg)
+    rows = [r for r in rows if P.norm(r["brand"]) not in big]
     groups = collections.defaultdict(list)
     for r in rows:
         brand = (r["brand"] or "Sans marque").strip()
@@ -436,6 +469,8 @@ def discovery_candidates(con, limit=12):
     out = []
     for (brand, typ), rs in groups.items():
         prices = [float(r["price"]) for r in rs if r["price"] is not None]
+        if med(prices) is None or med(prices) < prix_min(cfg):
+            continue  # prix affichés trop bas : pas de bénéfice possible
         favs = [int(r["favs"]) for r in rs if r["favs"] is not None]
         # Une découverte doit avoir un minimum de profondeur avant d'être
         # proposée à quelqu'un qui débute : une ou deux annonces ne suffisent
@@ -904,11 +939,14 @@ def page_home(con, cfg):
     return layout(con, "__home", "Vue d'ensemble", body)
 
 
-def page_opportunities(con, cfg):
-    rows = opportunity_rows(con, 40)
-    trends = product_trend_rows(con, cfg, 30)
-    categories = category_trend_rows(con, 12)
-    candidates = discovery_candidates(con, 12)
+def page_opportunities(con, cfg, include_big=False):
+    rows = opportunity_rows(con, 40, cfg, include_big)
+    trends = product_trend_rows(con, cfg, 30, include_big)
+    categories = category_trend_rows(con, 12, cfg)
+    candidates = discovery_candidates(con, 12, cfg, include_big)
+    big_toggle = ('<a class="lk" href="/opportunities">Masquer les grandes marques</a>' if include_big else
+                  '<a class="lk" href="/opportunities?grandes=1">Afficher aussi les grandes marques</a>')
+    pmin_txt = f"{prix_min(cfg):.0f} €"
     coverage = D.coverage(con)
     brand = [r for r in rows if r["kind"] == "marque"]
     words = [r for r in rows if r["kind"] == "mot"]
@@ -1007,10 +1045,13 @@ def page_opportunities(con, cfg):
                 f"{pep_counts.get('observation', 0)} marque(s) en observation · "
                 f"{pep_counts.get('grand_public', 0)} grand public exclue(s) · "
                 f"{pep_counts.get('confidentielle', 0)} trop confidentielle(s) · "
+                f"{pep_counts.get('trop_bon_marche', 0)} trop bon marché · "
                 f"{pep_counts.get('candidat', 0)} à mesurer · {pep_counts.get('annonces', 0)} annonces suivies, "
                 f"{pep_counts.get('verifiees', 0)} vérifiées")
     body = f'''<div class="top"><div><h1>Opportunités de niches</h1>
-      <p class="sub">Classement construit sur les annonces et ventes réellement observées dans ta collecte.</p></div>
+      <p class="sub">Classement construit sur les annonces et ventes réellement observées dans ta collecte.
+      Seules les niches et marques dont le prix médian atteint {pmin_txt} sont proposées (en dessous, pas de bénéfice possible).
+      {'Grandes marques incluses.' if include_big else 'Grandes marques exclues (Ralph Lauren, Barbour, Schott, Nike…).'} {big_toggle}</p></div>
       <a class="btn" href="/filters/new">+ Créer un filtre</a></div>
     <div class="warn">Exploration publique indépendante : {coverage['queries']} catégories tournées ({esc(coverage['categories'])}), {coverage['items']} annonces hors filtres observées, {coverage['brands']} marques découvertes. Les annonces actives sont des signaux d'offre ; seules les pages vérifiées sont comptées comme ventes. La couverture s'élargit progressivement, elle n'est pas une promesse d'exhaustivité instantanée.</div>
     <div class="kpis"><div class="kpi hl"><span>Meilleure marque</span><b>{esc(brand[0]["name"]) if brand else '—'}</b><small>{brand[0]["score"] if brand else '—'}/100</small></div>
@@ -1018,7 +1059,7 @@ def page_opportunities(con, cfg):
     <div class="kpi"><span>Niches classées</span><b>{len(rows)}</b><small>avec au moins 2 ventes</small></div></div>
     <div class="card pep"><h2>Pépites · marques peu connues à forte demande</h2>
       <p class="h2s">Marques un peu connues mais pas grand public : entre {offre_min_txt} et {offre_max_txt} annonces sur Vinted
-      (grandes marques exclues),
+      (grandes marques exclues), avec un prix médian d’au moins {pmin_txt},
       mais une forte part vendue en moins de 7 jours, vite, avec beaucoup de favoris. Mesuré en suivant un échantillon de
       chaque marque et en vérifiant ses annonces. Prix affiché seulement avec au moins {int(cfg.get("pepite_ventes_prix", 8))} ventes.</p>
       <p class="foot" style="margin:-6px 0 12px">{esc(pep_info)}</p>{pepite_table(pep)}
@@ -1820,7 +1861,7 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/filters":
                 html_ = layout(con, "__filters", "Filtres d'achat", UF.page_list(con, cfg))
             elif u.path == "/opportunities":
-                html_ = page_opportunities(con, cfg)
+                html_ = page_opportunities(con, cfg, include_big=q.get("grandes") == "1")
             elif u.path == "/t":
                 html_ = page_tracker(con, cfg, q.get("name", ""))
                 if html_ is None:

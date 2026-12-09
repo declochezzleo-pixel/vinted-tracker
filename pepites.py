@@ -10,6 +10,8 @@ Une pépite coche trois cases, mesurées et non supposées :
                      en moins de 7 jours, délai médian de vente, favoris par annonce.
   3. Prix fiable   : prix de vente affiché seulement avec assez de ventes observées (`pepite_ventes_prix`) ;
                      sinon « prix non fiable ».
+  4. Rentable      : prix médian d'au moins `opportunite_prix_min` (25 €). Une marque dont les annonces
+                     s'affichent en dessous n'est même pas suivie (« trop bon marché », re-mesurée plus tard).
 
 Fonctionnement : une seule action par tour, espacée de `pepite_pause_s`, en rotation continue :
 vérifier quelques annonces suivies, mesurer une marque, ou chercher de nouvelles marques. La recherche est
@@ -41,6 +43,8 @@ GRAND_PUBLIC = (
     "stone island", "moncler", "burberry", "gucci", "louis vuitton", "dior", "chanel", "prada",
     "timberland", "dr. martens", "ugg", "superdry", "napapijri", "champion", "fred perry", "guess",
     "michael kors", "longchamp", "ellesse", "umbro", "le coq sportif", "salomon", "quechua", "disney",
+    "lauren ralph lauren", "polo by ralph lauren", "tommy jeans", "levis", "barbour", "schott", "schott nyc",
+    "armor lux", "petit bateau", "aigle", "k-way", "eastpak", "kickers", "clarks", "birkenstock", "veja",
 )
 STATE = {"next_at": 0, "requests": 0, "errors": 0, "last_action": None, "last_error": None, "tick": 0}
 
@@ -54,7 +58,7 @@ CREATE TABLE IF NOT EXISTS pep_brands (
     supply_exact INTEGER DEFAULT 1,  -- 0 = recherche texte (approximation)
     supply_at TEXT,
     sample_at TEXT,
-    status TEXT DEFAULT 'candidat',  -- candidat | observation | grand_public | confidentielle | introuvable
+    status TEXT DEFAULT 'candidat',  -- candidat | observation | grand_public | confidentielle | trop_bon_marche | introuvable
     first_seen TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS pep_items (
@@ -133,6 +137,16 @@ def brand_params(row):
     return {"search_text": row["name"], "order": "newest_first", "per_page": 96, "page": 1}, False
 
 
+def prix_min(cfg):
+    return float(cfg.get("opportunite_prix_min", 25))
+
+
+def cheap(cfg, prices, min_n=5):
+    """Prix affichés trop bas pour revendre avec bénéfice (médiane sous le seuil, sur assez d'annonces)."""
+    prices = [p for p in prices if p is not None]
+    return len(prices) >= min_n and statistics.median(prices) < prix_min(cfg)
+
+
 def measure(con, cfg, v, row):
     """Une requête : offre totale de la marque + échantillon de ses annonces les plus récentes."""
     params, exact = brand_params(row)
@@ -161,10 +175,13 @@ def measure(con, cfg, v, row):
         status = "introuvable"
     elif int(total) > int(cfg.get("pepite_offre_max", 15000)):
         status = "grand_public"
+    elif cheap(cfg, [d["price"] for d in parsed]):
+        # Les annonces de la marque s'affichent trop bas : même vendue vite, pas de bénéfice possible.
+        status = "trop_bon_marche"
     elif int(total) < int(cfg.get("pepite_offre_min", 300)) and exact:
         # Trop confidentielle : trop peu d'annonces pour acheter régulièrement. Re-mesurée plus tard (elle peut grandir).
         status = "confidentielle"
-    elif status in ("candidat", "observation", "confidentielle"):
+    elif status in ("candidat", "observation", "confidentielle", "trop_bon_marche"):
         status = "observation"
     con.execute("""UPDATE pep_brands SET supply=?, supply_exact=?, supply_at=?, sample_at=?, status=?,
                    brand_id=COALESCE(brand_id, ?) WHERE key=?""",
@@ -223,7 +240,8 @@ def next_brand(con, cfg):
     if row:
         return row
     later = T.iso(T.now() - timedelta(days=float(cfg.get("pepite_remesure_jours", 14))))
-    return con.execute("""SELECT * FROM pep_brands WHERE status='confidentielle' AND COALESCE(supply_at,'') <= ?
+    return con.execute("""SELECT * FROM pep_brands WHERE status IN ('confidentielle','trop_bon_marche')
+                          AND COALESCE(supply_at,'') <= ?
                           ORDER BY COALESCE(supply_at,'') LIMIT 1""", (later,)).fetchone()
 
 
@@ -406,6 +424,7 @@ def brand_metrics(con, cfg, row, now=None):
         elif it["status"] == "gone" or now - first >= horizon:
             resolved += 1                # retirée, ou toujours en vente après 7 jours : pas une vente rapide
     favs = [it["favs"] for it in items if it["favs"] is not None]
+    listed = [it["price"] for it in items if it["price"] is not None]
     rate = (sold7 + 1) / (resolved + 2) if resolved else None      # lissé : 2/2 n'écrase pas 30/40
     n_price = int(cfg.get("pepite_ventes_prix", 8))
     reliable = len(sold_prices) >= n_price
@@ -416,7 +435,7 @@ def brand_metrics(con, cfg, row, now=None):
             "price": statistics.median(sold_prices) if reliable else None,
             "price_low": _pct(sold_prices, 0.25) if reliable else None,
             "price_high": _pct(sold_prices, 0.75) if reliable else None,
-            "price_reliable": reliable, "confidence": min(100, round(100 * resolved / 30)),
+            "price_reliable": reliable, "listed": statistics.median(listed) if listed else None, "confidence": min(100, round(100 * resolved / 30)),
             "since": row["first_seen"], "sample_at": row["sample_at"]}
 
 
@@ -453,7 +472,11 @@ def ranking(con, cfg, limit=20):
     fav_ref = statistics.median(favs_all) if favs_all else 0
     min_res = int(cfg.get("pepite_resolues_min", 10))
     ranked, watching = [], []
+    pmin = prix_min(cfg)
     for m in ms:
+        if (m["price_reliable"] and m["price"] < pmin) or (not m["price_reliable"] and m["listed"] is not None
+                                                           and m["listed"] < pmin):
+            continue  # trop bon marché : pas de bénéfice possible, quelle que soit la demande
         if m["resolved"] >= min_res and m["rate"] is not None:
             m["score"] = score(m, cfg, fav_ref)
             m["fav_ratio"] = (m["favs"] / fav_ref) if fav_ref else None

@@ -69,6 +69,7 @@ DEFAULT_CONFIG = {
     "niche_risque_invendu_pct": 0.10,# réserve pour les pièces qui ne partent pas
     "niche_couts_pct": 0.05,         # coûts opérationnels estimés
     "exploration_pause_s": 20,       # exploration publique hors filtres : une recherche à la fois
+    "opportunite_prix_min": 25,      # Opportunités et pépites : prix médian minimum (en dessous, pas de bénéfice)
     "pepite_pause_s": 45,            # pépites : une action (mesure ou vérifications) toutes les N s
     "pepite_offre_max": 15000,       # au-delà de N annonces sur Vinted, la marque est « grand public »
     "pepite_offre_min": 300,         # en dessous, trop confidentielle (trop peu d'annonces pour acheter)
