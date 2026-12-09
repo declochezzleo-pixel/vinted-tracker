@@ -139,9 +139,24 @@ class Discovery(Base):
         # la recherche utilise l'identifiant de marque (filtre strict)
         self.assertTrue(any(p.get("attribute_ids[brand]") == "4242" for k, p in self.m.calls if k == "search"))
 
+    def test_too_confidential_brands_are_set_aside_then_remeasured(self):
+        self.seen("Microbrand", 5, brand_id=31)
+        self.m.add("Microbrand", 120, [(i, 50, 30) for i in range(1000, 1010)], brand_id=31)
+        self.tick(1)
+        self.assertEqual(self.brand("microbrand")["status"], "confidentielle")
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM pep_items").fetchone()[0], 0, "pas suivie")
+        self.tick(1)
+        self.assertEqual(len([c for c in self.m.calls if c[0] == "search"]), 1, "pas re-mesurée tout de suite")
+        # 15 jours plus tard, la marque a grandi : elle entre en observation
+        self.m.brands["Microbrand"]["supply"] = 900
+        self.con.execute("UPDATE pep_brands SET supply_at=strftime('%Y-%m-%dT%H:%M:%SZ', supply_at, '-15 days')")
+        self.con.commit()
+        self.tick(2)
+        self.assertEqual(self.brand("microbrand")["status"], "observation")
+
     def test_text_search_fallback_keeps_only_that_brand(self):
         self.seen("Sans Id", 5)
-        self.m.add("Sans Id", 120, [(i, 25, 3) for i in range(30000, 30012)])
+        self.m.add("Sans Id", 320, [(i, 25, 3) for i in range(30000, 30012)])
         self.tick(1)
         row = self.brand("sans id")
         self.assertEqual((row["status"], row["supply_exact"]), ("observation", 0))
@@ -183,7 +198,7 @@ class Demand(Base):
     def test_rarer_brand_wins_at_equal_demand(self):
         self.seen("Rare", 5, brand_id=1)
         self.seen("Moins", 5, brand_id=2, start=100)
-        self.m.add("Rare", 200, [(i, 50, 10) for i in range(1000, 1020)], brand_id=1)
+        self.m.add("Rare", 350, [(i, 50, 10) for i in range(1000, 1020)], brand_id=1)
         self.m.add("Moins", 12000, [(i, 50, 10) for i in range(2000, 2020)], brand_id=2)
         self.tick(2)
         self.m.sold |= set(range(1000, 1012)) | set(range(2000, 2012))
@@ -195,7 +210,7 @@ class Demand(Base):
 
     def test_small_samples_stay_in_observation(self):
         self.seen("Mini", 5, brand_id=3)
-        self.m.add("Mini", 40, [(i, 50, 30) for i in range(1000, 1004)], brand_id=3)
+        self.m.add("Mini", 400, [(i, 50, 30) for i in range(1000, 1004)], brand_id=3)
         self.tick(1)
         self.m.sold |= {1000, 1001, 1002, 1003}
         self.age(1.1)
@@ -258,7 +273,7 @@ class Page(Base):
         self.seen("Fulsap", 5, brand_id=4242)
         self.m.add("Fulsap", 800, [(i, 60, 20) for i in range(1000, 1030)], brand_id=4242)
         self.seen("Watchme", 5, brand_id=77, start=200)
-        self.m.add("Watchme", 50, [(i, 30, 2) for i in range(3000, 3003)], brand_id=77)
+        self.m.add("Watchme", 500, [(i, 30, 2) for i in range(3000, 3003)], brand_id=77)
         self.tick(2)
         self.m.sold |= set(range(1000, 1012))
         self.age(1.1)
@@ -278,7 +293,7 @@ class Page(Base):
         self.assertIn("<b>Fulsap</b>", sec)
         self.assertIn("/filters/new?discover=Fulsap&amp;brand_id=4242", sec)
         self.assertIn("brand_ids[]=4242", sec)
-        self.assertIn("15\u202f000", sec)                  # nombres au format français
+        self.assertIn("entre 300 et 15\u202f000 annonces", sec)    # seuils affichés, format français
         self.assertNotIn("20.0", sec)
         self.assertIn("En observation (1)", sec)
         self.assertIn("Watchme", sec)
@@ -289,7 +304,7 @@ class Page(Base):
 
     def test_unreliable_price_is_said_not_invented(self):
         self.seen("Peu", 5, brand_id=9)
-        self.m.add("Peu", 100, [(i, 90, 5) for i in range(1000, 1012)], brand_id=9)
+        self.m.add("Peu", 400, [(i, 90, 5) for i in range(1000, 1012)], brand_id=9)
         self.tick(1)
         self.m.sold |= {1000, 1001, 1002}
         self.age(1.1)

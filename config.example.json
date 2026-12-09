@@ -35,5 +35,7 @@
   "pepite_verif_heures": 8,
   "pepite_rafraichir_heures": 12,
   "pepite_resolues_min": 10,
-  "pepite_ventes_prix": 8
+  "pepite_ventes_prix": 8,
+  "pepite_offre_min": 300,
+  "pepite_remesure_jours": 14
 }

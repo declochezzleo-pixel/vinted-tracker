@@ -2,9 +2,10 @@
 Pépites : marques peu connues à forte demande.
 
 Une pépite coche trois cases, mesurées et non supposées :
-  1. Peu connue    : peu d'annonces de la marque sur Vinted au total (pagination.total_entries d'une recherche
-                     par marque). Au-delà de `pepite_offre_max`, ou si elle figure dans `marques_grand_public`,
-                     la marque est exclue (Nike, Carhartt, Zara…).
+  1. Peu connue    : entre `pepite_offre_min` et `pepite_offre_max` annonces de la marque sur Vinted
+                     (pagination.total_entries d'une recherche par marque). Au-dessus, ou dans `marques_grand_public` :
+                     grand public, exclue (Nike, Carhartt, Zara…). En dessous : trop confidentielle (trop peu
+                     d'annonces pour acheter régulièrement), re-mesurée tous les `pepite_remesure_jours`.
   2. Forte demande : on suit un échantillon de ses annonces récentes et on vérifie leur page : part vendue
                      en moins de 7 jours, délai médian de vente, favoris par annonce.
   3. Prix fiable   : prix de vente affiché seulement avec assez de ventes observées (`pepite_ventes_prix`) ;
@@ -47,7 +48,7 @@ CREATE TABLE IF NOT EXISTS pep_brands (
     supply_exact INTEGER DEFAULT 1,  -- 0 = recherche texte (approximation)
     supply_at TEXT,
     sample_at TEXT,
-    status TEXT DEFAULT 'candidat',  -- candidat | observation | grand_public | introuvable
+    status TEXT DEFAULT 'candidat',  -- candidat | observation | grand_public | confidentielle | introuvable
     first_seen TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS pep_items (
@@ -139,7 +140,10 @@ def measure(con, cfg, v, row):
         status = "introuvable"
     elif int(total) > int(cfg.get("pepite_offre_max", 15000)):
         status = "grand_public"
-    elif status in ("candidat", "observation"):
+    elif int(total) < int(cfg.get("pepite_offre_min", 300)) and exact:
+        # Trop confidentielle : trop peu d'annonces pour acheter régulièrement. Re-mesurée plus tard (elle peut grandir).
+        status = "confidentielle"
+    elif status in ("candidat", "observation", "confidentielle"):
         status = "observation"
     con.execute("""UPDATE pep_brands SET supply=?, supply_exact=?, supply_at=?, sample_at=?, status=?,
                    brand_id=COALESCE(brand_id, ?) WHERE key=?""",
@@ -191,8 +195,13 @@ def next_brand(con, cfg):
     if row:
         return row
     due = T.iso(T.now() - timedelta(hours=float(cfg.get("pepite_rafraichir_heures", 12))))
-    return con.execute("""SELECT * FROM pep_brands WHERE status='observation' AND COALESCE(sample_at,'') <= ?
-                          ORDER BY COALESCE(sample_at,'') LIMIT 1""", (due,)).fetchone()
+    row = con.execute("""SELECT * FROM pep_brands WHERE status='observation' AND COALESCE(sample_at,'') <= ?
+                         ORDER BY COALESCE(sample_at,'') LIMIT 1""", (due,)).fetchone()
+    if row:
+        return row
+    later = T.iso(T.now() - timedelta(days=float(cfg.get("pepite_remesure_jours", 14))))
+    return con.execute("""SELECT * FROM pep_brands WHERE status='confidentielle' AND COALESCE(supply_at,'') <= ?
+                          ORDER BY COALESCE(supply_at,'') LIMIT 1""", (later,)).fetchone()
 
 
 _clients = {}

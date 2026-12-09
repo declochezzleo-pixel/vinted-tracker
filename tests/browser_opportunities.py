@@ -28,7 +28,7 @@ class Seed(Base):
         self.seen("Atelier Noir", 5, brand_id=51, start=100)
         self.m.add("Atelier Noir", 2400, [(i, 45, 9) for i in range(2000, 2025)], brand_id=51)
         self.seen("Petite", 5, brand_id=77, start=200)
-        self.m.add("Petite", 60, [(i, 30, 3) for i in range(3000, 3004)], brand_id=77)
+        self.m.add("Petite", 600, [(i, 30, 3) for i in range(3000, 3004)], brand_id=77)
         self.seen("Gros", 5, brand_id=8, start=300)
         self.m.add("Gros", 400000, [(i, 30, 3) for i in range(4000, 4004)], brand_id=8)
         self.tick(4)

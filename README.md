@@ -95,7 +95,7 @@ But : trouver des **marques peu connues mais très demandées**, celles que pers
 
 Une pépite coche trois cases, toutes **mesurées** :
 
-1. **Peu connue** : peu d'annonces de la marque sur Vinted au total (au plus `pepite_offre_max`, 15 000 par défaut). Les grandes marques de `marques_grand_public` (liste modifiable) sont exclues d'office.
+1. **Un peu connue, pas grand public** : entre `pepite_offre_min` (300) et `pepite_offre_max` (15 000) annonces de la marque sur Vinted. Au-dessus, ou dans `marques_grand_public` (liste modifiable) : grand public, exclue. En dessous : trop confidentielle (trop peu d'annonces pour acheter régulièrement), re-mesurée tous les 14 jours car elle peut grandir. Ces seuils sont des estimations de départ : la colonne « Offre » de la page permet de les ajuster dans `config.json`.
 2. **Forte demande** : l'outil suit un échantillon des annonces récentes de chaque marque et vérifie leur page. Il mesure la part vendue en moins de 7 jours, le délai médian et les favoris par annonce (comparés aux autres marques suivies).
 3. **Prix de vente fiable** : prix médian et fourchette affichés seulement à partir de `pepite_ventes_prix` ventes (8) ; sinon « prix non fiable ».
 

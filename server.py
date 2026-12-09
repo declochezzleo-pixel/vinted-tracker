@@ -987,8 +987,11 @@ def page_opportunities(con, cfg):
                       f'<td class="n">{pct(r["rate"])}</td><td class="n">{duration(r["days"])}</td><td class="n">{eur(r["price"])}</td></tr>' for r in data)
         return '<div class="table-scroll"><table><thead><tr><th>Catégorie / public</th><th class="n">Ventes / annonces</th><th class="n">Taux observé</th><th class="n">Délai médian</th><th class="n">Prix vendu médian</th></tr></thead><tbody>'+trs+'</tbody></table></div>'
     pep, pep_watch, pep_counts = P.ranking(con, cfg, 20)
+    offre_max_txt = f"{int(cfg.get('pepite_offre_max', 15000)):,}".replace(",", "\u202f")  # hors f-string : Python 3.11
+    offre_min_txt = f"{int(cfg.get('pepite_offre_min', 300)):,}".replace(",", "\u202f")
     pep_info = (f"{pep_counts.get('observation', 0)} marque(s) en observation · "
                 f"{pep_counts.get('grand_public', 0)} grand public exclue(s) · "
+                f"{pep_counts.get('confidentielle', 0)} trop confidentielle(s) · "
                 f"{pep_counts.get('candidat', 0)} à mesurer · {pep_counts.get('annonces', 0)} annonces suivies, "
                 f"{pep_counts.get('verifiees', 0)} vérifiées")
     body = f'''<div class="top"><div><h1>Opportunités de niches</h1>
@@ -999,7 +1002,8 @@ def page_opportunities(con, cfg):
     <div class="kpi"><span>Meilleur mot-clé</span><b>{esc(words[0]["name"]) if words else '—'}</b><small>{words[0]["score"] if words else '—'}/100</small></div>
     <div class="kpi"><span>Niches classées</span><b>{len(rows)}</b><small>avec au moins 2 ventes</small></div></div>
     <div class="card pep"><h2>Pépites · marques peu connues à forte demande</h2>
-      <p class="h2s">Peu d’annonces sur Vinted (≤ {f"{int(cfg.get('pepite_offre_max', 15000)):,}".replace(",", "\u202f")} ; grandes marques exclues),
+      <p class="h2s">Marques un peu connues mais pas grand public : entre {offre_min_txt} et {offre_max_txt} annonces sur Vinted
+      (grandes marques exclues),
       mais une forte part vendue en moins de 7 jours, vite, avec beaucoup de favoris. Mesuré en suivant un échantillon de
       chaque marque et en vérifiant ses annonces. Prix affiché seulement avec au moins {int(cfg.get("pepite_ventes_prix", 8))} ventes.</p>
       <p class="foot" style="margin:-6px 0 12px">{esc(pep_info)}</p>{pepite_table(pep)}
