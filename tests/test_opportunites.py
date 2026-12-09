@@ -168,3 +168,27 @@ class PepitesPrice(PepBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Rotation(unittest.TestCase):
+    def test_all_clothing_types_and_styles(self):
+        import discovery as Dv
+        import pepites as P2
+        for qs in ([q for q, _ in Dv.QUERIES], list(P2.BASE_QUERIES)):
+            for q in ("pull", "jean", "baskets", "sac", "streetwear", "techwear", "japonais"):
+                self.assertIn(q, qs)
+            self.assertLessEqual(sum("doudoune" in q for q in qs), 1)
+
+    def test_exploration_resumes_with_least_recent_query(self):
+        import discovery as Dv
+        env = TempEnv()
+        self.addCleanup(env.close)
+        if True:
+            con = T.db()
+            first = Dv.next_query(con)
+            con.execute("INSERT INTO discovery_runs(query, started_at, status) VALUES (?,?, 'ok')", (first, "2026-01-01T00:00:00"))
+            for q, _ in Dv.QUERIES:
+                if q != first:
+                    con.execute("INSERT INTO discovery_runs(query, started_at, status) VALUES (?,?, 'ok')", (q, "2026-02-01T00:00:00"))
+            con.commit()
+            self.assertEqual(Dv.next_query(con), first, "la plus ancienne repasse, même après redémarrage")

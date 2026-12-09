@@ -95,6 +95,8 @@ Les marques d'abord, en cartes : **uniquement des marques absentes de tes filtre
 Chaque carte indique sa source (Pépite = ventes vérifiées, Vendue dans ta collecte, En observation, Signal = offre et favoris sans vente mesurée), un score, la part vendue en moins de 7 jours, la rareté sur Vinted, le prix médian, le délai et les favoris, avec « Créer le filtre » et « Vinted ».
 Graphique Demande × rareté cliquable, filtres par type, recherche, tri, curseur de prix minimum et panneau de détail. Produits, catégories, mots-clés et fonctionnement de la recherche sont repliés en bas de page.
 
+Recherche des marques : tous les types de vêtements et accessoires (manteau, pull, jean, chemise, robe, sac, baskets, bottes, lunettes…), plus des recherches de style où sortent les marques pointues (streetwear, skate, techwear, gorpcore, archive, y2k, made in Japan, scandinave, créateur, petite marque…). L'exploration reprend après un redémarrage par la recherche la moins récente ; elle ne repart plus de « doudoune ».
+
 ## Pépites (page Opportunités)
 
 But : trouver des **marques peu connues mais très demandées**, celles que personne ne surveille encore (pas Nike, Carhartt, Zara…).

@@ -6,23 +6,23 @@ le tracker. Ses annonces sont marquées ``__exploration__`` afin de ne pas
 fausser les statistiques d'un filtre personnel. Une annonce active observée ici
 ne devient jamais automatiquement une vente confirmée.
 """
+import random
 import time
 
 import tracker as T
 
 TRACKER = "__exploration__"
-QUERIES = (
-    ("doudoune", "doudoune"), ("manteau", "manteau"), ("veste", "veste"),
-    ("blouson", "blouson"), ("pull", "pull"), ("sweat", "sweat"),
-    ("chemise", "chemise"), ("jean", "jean"), ("robe", "robe"),
-    ("sac", "sac"), ("chaussures", "chaussures"), ("baskets", "baskets"),
-    ("doudoune femme", "doudoune femme"), ("doudoune homme", "doudoune homme"),
-    ("doudoune enfant", "doudoune enfant"), ("veste femme", "veste femme"),
-    ("veste homme", "veste homme"), ("veste enfant", "veste enfant"),
-    ("pull femme", "pull femme"), ("pull homme", "pull homme"),
-    ("pull enfant", "pull enfant"), ("chaussures femme", "chaussures femme"),
-    ("chaussures homme", "chaussures homme"), ("chaussures enfant", "chaussures enfant"),
-)
+# Tous les types de vêtements et accessoires, plus des recherches de style où sortent les marques pointues.
+# Rotation : la recherche la moins récemment faite passe en premier (reprise après redémarrage).
+QUERIES = tuple((q, q) for q in (
+    "manteau", "doudoune", "veste", "blouson", "parka", "trench", "gilet", "pull", "cardigan", "sweat",
+    "hoodie", "chemise", "surchemise", "polo", "t-shirt", "débardeur", "jean", "pantalon", "cargo", "chino",
+    "short", "jogging", "survêtement", "robe", "jupe", "combinaison", "salopette", "costume", "blazer",
+    "sac", "sac à dos", "sac banane", "casquette", "bonnet", "écharpe", "ceinture", "lunettes", "bijoux",
+    "baskets", "bottes", "boots", "mocassins", "derbies", "sandales",
+    "streetwear", "skate", "techwear", "gorpcore", "outdoor", "workwear", "vintage", "archive", "y2k",
+    "made in italy", "made in france", "made in japan", "japonais", "scandinave", "créateur", "upcycling",
+))
 STATE = {"index": 0, "last_run": None, "last_query": None, "last_new": 0,
          "requests": 0, "errors": 0, "next_at": 0}
 _clients = {}
@@ -55,7 +55,17 @@ def coverage(con):
     return {"runs": row["runs"], "queries": row["queries"], "last_finished": row["last_finished"],
             "received": row["received"], "new_items": row["new_items"], "items": items["n"],
             "brands": items["brands"], "oldest": items["oldest"], "newest": items["newest"],
-            "next_query": QUERIES[STATE["index"] % len(QUERIES)][0], "categories": cats}
+            "next_query": next_query(con), "categories": cats}
+
+
+def next_query(con):
+    """Recherche jamais faite d'abord (au hasard), sinon la moins récemment faite."""
+    _ensure(con)
+    last = {r[0]: r[1] for r in con.execute("SELECT query, MAX(started_at) FROM discovery_runs GROUP BY query")}
+    fresh = [q for q, _ in QUERIES if q not in last]
+    if fresh:
+        return random.Random(len(last)).choice(fresh)
+    return min((q for q, _ in QUERIES), key=lambda q: last[q])
 
 
 def run_once(con, cfg, force=False):
@@ -69,7 +79,8 @@ def run_once(con, cfg, force=False):
     pause = float(cfg.get("exploration_pause_s", 20))
     if not force and now < STATE["next_at"]:
         return {"ran": False, "reason": "cooldown"}
-    label, text = QUERIES[STATE["index"] % len(QUERIES)]
+    label = next_query(con)
+    text = dict(QUERIES)[label]
     STATE["index"] += 1
     STATE["last_query"] = label
     stamp = T.iso(T.now())

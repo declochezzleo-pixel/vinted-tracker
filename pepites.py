@@ -23,6 +23,7 @@ direct ni l'analyse. Les données vivent dans leurs propres tables : elles ne fa
 """
 import json
 import math
+import random
 import re
 import statistics
 import time
@@ -247,10 +248,16 @@ def next_brand(con, cfg):
 
 # ---------------------------------------------------------------- 4. chercher de nouvelles marques, en continu
 
-BASE_QUERIES = ("doudoune", "manteau", "veste", "blouson", "parka", "gilet", "pull", "cardigan", "sweat", "hoodie",
-                "chemise", "polo", "t-shirt", "jean", "pantalon", "short", "robe", "jupe", "sac", "sac à main",
-                "bottes", "chaussures", "baskets", "mocassins", "lunettes", "montre", "bijoux", "ceinture",
-                "veste vintage", "workwear", "outdoor", "made in italy", "made in france", "japonais")
+BASE_QUERIES = (
+    # tous les types de vêtements et accessoires
+    "manteau", "doudoune", "veste", "blouson", "parka", "trench", "gilet", "pull", "cardigan", "sweat", "hoodie",
+    "chemise", "surchemise", "polo", "t-shirt", "jean", "pantalon", "cargo", "short", "jogging", "robe", "jupe",
+    "combinaison", "blazer", "sac", "sac à dos", "casquette", "bonnet", "écharpe", "ceinture", "lunettes", "bijoux",
+    "montre", "baskets", "bottes", "boots", "mocassins", "derbies",
+    # styles où sortent les marques pointues
+    "streetwear", "skate", "techwear", "gorpcore", "outdoor", "workwear", "vintage", "archive", "y2k", "minimaliste",
+    "made in italy", "made in france", "made in japan", "japonais", "scandinave", "créateur", "upcycling",
+    "marque indépendante", "petite marque", "édition limitée")
 
 
 def _qkey(kind, params):
@@ -305,7 +312,9 @@ def pick_query(con, cfg):
     if not rows:
         return None
     total = con.execute("SELECT COALESCE(SUM(runs),0) FROM pep_queries").fetchone()[0]
-    return max(rows, key=lambda q: (query_value(con, q, total, cfg), -(q["runs"] or 0)))
+    # À égalité (au démarrage, toutes à zéro), ordre au hasard : pas toujours « doudoune » en premier.
+    rng = random.Random()
+    return max(rows, key=lambda q: (round(query_value(con, q, total, cfg), 9), -(q["runs"] or 0), rng.random()))
 
 
 def discover(con, cfg, v):

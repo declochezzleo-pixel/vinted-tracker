@@ -317,6 +317,7 @@ class ContinuousDiscovery(Base):
         q = self.con.execute("SELECT * FROM pep_queries WHERE kind='categorie'").fetchone()
         self.assertEqual(json.loads(q["params"]), {"catalog[]": "2050"})
         self.m.add_pool("Voisine", 3, brand_id=12, catalog_id=2050)
+        P.seed_queries(self.con)
         self.con.execute("UPDATE pep_queries SET last_run=? WHERE kind!='categorie'", (T.iso(T.now() + timedelta(days=1)),))
         self.con.commit()
         res = P.discover(self.con, T.load_config(), self.client())
