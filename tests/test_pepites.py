@@ -25,8 +25,9 @@ class Market:
         for i in range(n):
             self.pool.append((start + i, brand, brand_id, catalog_id, f"{title} {brand}"))
 
-    def add(self, name, supply, items, brand_id=None, catalog=None):
-        self.brands[name] = {"id": brand_id, "supply": supply, "items": items, "catalog": catalog}
+    def add(self, name, supply, items, brand_id=None, catalog=None, step_h=None):
+        """step_h : écart en heures entre deux mises en ligne (dates de photo), None = pas de date."""
+        self.brands[name] = {"id": brand_id, "supply": supply, "items": items, "catalog": catalog, "step_h": step_h}
 
     def factory(self, domain, cfg):
         market = self
@@ -67,6 +68,9 @@ class Market:
                 live = [x for x in b["items"] if x[0] not in market.sold | market.gone]
                 items = [{"id": i, "title": f"{name} veste", "price": str(p), "favourite_count": f,
                           "brand_title": name, "brand_id": b["id"], "catalog_id": b.get("catalog")} for i, p, f in live[:96]]
+                if b.get("step_h"):
+                    for k, it in enumerate(items):
+                        it["photo"] = {"url": "x", "high_resolution": {"timestamp": 1_800_000_000 - k * b["step_h"] * 3600}}
                 if not bid:   # recherche texte : du bruit d'autres marques
                     items.append({"id": 999999, "title": f"style {name}", "price": "5", "brand_title": "Autre"})
                 return Resp(200, {"items": items, "pagination": {"total_entries": b["supply"]}})
@@ -471,3 +475,46 @@ class Supervisor(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VintedCap(Base):
+    """Vinted plafonne total_entries à 960 : ce n'est pas l'offre réelle."""
+
+    def setUp(self):
+        super().setUp()
+        self.seen("Gemo", 5, brand_id=11, start=7000)
+        self.seen("Niche", 5, brand_id=12, start=7100)
+        self.seen("Mystere", 5, brand_id=13, start=7200)
+
+    def test_saturated_total_is_replaced_by_listing_flow(self):
+        many = [(i, 60, 3) for i in range(1, 97)]
+        self.m.add("Gemo", 960, many, brand_id=11, step_h=0.05)          # 96 annonces en ~5 h : énorme
+        self.m.add("Niche", 960, [(i + 200, 60, 3) for i in range(96)], brand_id=12, step_h=24)  # 96 en 95 jours
+        self.m.add("Mystere", 960, [(i + 400, 60, 3) for i in range(96)], brand_id=13)          # pas de date
+        self.measure_all()
+        self.assertEqual(self.brand("gemo")["status"], "grand_public")
+        niche = self.brand("niche")
+        self.assertEqual(niche["status"], "observation")
+        self.assertLess(niche["supply"], 960)
+        self.assertEqual(niche["supply_exact"], 0)
+        self.assertEqual(self.brand("mystere")["status"], "grand_public", "plafond sans date : prudence")
+
+    def test_helpers(self):
+        self.assertTrue(P.saturated(960, {"per_page": 96}))
+        self.assertFalse(P.saturated(959, {"per_page": 96}))
+        self.assertFalse(P.saturated(12000, {"per_page": 96}), "un vrai total multiple de 96 n'est pas le plafond")
+        self.assertFalse(P.saturated(800, {}))
+        self.assertIsNone(P.flow_estimate([{"id": 1}] * 50))
+
+    def test_old_measurements_at_cap_are_redone(self):
+        P.sync_brands(self.con, T.load_config())
+        self.con.execute("UPDATE pep_brands SET status='observation', supply=960, supply_exact=1 WHERE key='niche'")
+        self.con.commit()
+        P.ensure(self.con)
+        self.assertEqual(self.brand("niche")["status"], "candidat")
+        self.assertIsNone(self.brand("niche")["supply"])
+
+    def test_cheap_chains_are_mainstream(self):
+        big = P.mainstream({"marques_grand_public": ["Maison Test"]})
+        for n in ("gémo", "jennyfer", "pimkie", "okaïdi", "sergent major", "orchestra", "maison test", "nike"):
+            self.assertIn(n, big)
