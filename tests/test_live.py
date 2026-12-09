@@ -238,10 +238,10 @@ class MacNotifyCase(unittest.TestCase):
 
     def test_fallback_opens_listing_or_nothing(self):
         L._notifier_path = lambda: None
-        self.assertEqual(L.mac_notify("T", "x", url="https://www.vinted.fr/items/42"), "ouvrir")
-        self.assertEqual(self.calls[-1], ["open", "https://www.vinted.fr/items/42"])
+        # Le fallback ne doit jamais ouvrir Vinted automatiquement.
+        self.assertEqual(L.mac_notify("T", "x", url="https://www.vinted.fr/items/42"), "aucun")
         self.assertEqual(L.mac_notify("T", "x", url="https://www.vinted.fr/items/43", fallback="aucun"), "aucun")
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.calls), 0)
 
 
 if __name__ == "__main__":
