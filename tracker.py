@@ -55,7 +55,7 @@ DEFAULT_CONFIG = {
     "notif_mac": "toutes",           # toutes | affaires | aucune
     "notifications": True,           # interrupteur général (bouton du flux direct)
     "notif_max_par_passage": 5,      # notifications macOS au plus par lecture d'un filtre
-    "mac_secours": "ouvrir",         # sans terminal-notifier : ouvrir l'annonce | aucun
+    "mac_secours": "aucun",          # aucune ouverture automatique ; le clic sur la notification ouvre l'annonce
     "direct_backoff_max_s": 120,     # attente maximale après des erreurs répétées
     "direct_retry_after_max_s": 600, # Retry-After de Vinted respecté jusqu'à cette durée
     "direct_reprise_max_min": 30,    # après une interruption plus courte : rattrapage sans perte
@@ -68,6 +68,7 @@ DEFAULT_CONFIG = {
     "niche_marge_cible_pct": 0.25,   # marge cible minimale pour le prix d'achat conseillé
     "niche_risque_invendu_pct": 0.10,# réserve pour les pièces qui ne partent pas
     "niche_couts_pct": 0.05,         # coûts opérationnels estimés
+    "exploration_pause_s": 20,       # exploration publique hors filtres : une recherche à la fois
 }
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
