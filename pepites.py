@@ -139,7 +139,7 @@ def ensure(con):
             con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
     # Offres mesurées avant la détection du plafond de Vinted (960) : à re-mesurer. Lecture d'abord,
     # pour ne pas prendre de verrou en écriture à chaque affichage de page.
-    cap = f"supply={SATURATION} AND supply_exact=1 AND status!='grand_public'"
+    cap = f"supply={SATURATION} AND status!='grand_public'"
     if con.execute(f"SELECT 1 FROM pep_brands WHERE {cap} LIMIT 1").fetchone():
         con.execute(f"UPDATE pep_brands SET status='candidat', supply=NULL, supply_at=NULL WHERE {cap}")
         con.commit()

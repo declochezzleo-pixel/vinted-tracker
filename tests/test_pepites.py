@@ -508,7 +508,7 @@ class VintedCap(Base):
 
     def test_old_measurements_at_cap_are_redone(self):
         P.sync_brands(self.con, T.load_config())
-        self.con.execute("UPDATE pep_brands SET status='observation', supply=960, supply_exact=1 WHERE key='niche'")
+        self.con.execute("UPDATE pep_brands SET status='observation', supply=960, supply_exact=0 WHERE key='niche'")
         self.con.commit()
         P.ensure(self.con)
         self.assertEqual(self.brand("niche")["status"], "candidat")
