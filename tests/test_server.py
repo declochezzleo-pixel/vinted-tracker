@@ -68,7 +68,8 @@ class ServerCase(unittest.TestCase):
     # -- pages ---------------------------------------------------------------------
     def test_pages_render(self):
         for path, marker in (("/", "Vue d'ensemble"), ("/feed", "Flux direct"), ("/filters", "Carhartt homme"),
-                             ("/new", "Ce filtre suivra"), ("/t?name=Carhartt%20homme", "Prix qui se vendent")):
+                             ("/new", "Ce filtre suivra"), ("/t?name=Carhartt%20homme", "Prix qui se vendent"),
+                             ("/opportunities", "Top tendances produit")):
             code, html, _ = self.get(path)
             self.assertEqual(code, 200, path)
             self.assertIn(marker, html, path)
@@ -77,7 +78,7 @@ class ServerCase(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node absent : contrôle de syntaxe JavaScript ignoré")
     def test_inline_javascript_is_valid(self):
         """Une apostrophe mal échappée dans une f-string casse tout le script de la page sans erreur Python."""
-        for path in ("/", "/feed", "/filters", "/new", "/t?name=Carhartt%20homme"):
+        for path in ("/", "/feed", "/filters", "/new", "/t?name=Carhartt%20homme", "/opportunities"):
             html = self.get(path)[1]
             for n, js in enumerate(re.findall(r"<script>(.*?)</script>", html, re.S)):
                 with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
