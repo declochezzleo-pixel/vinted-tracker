@@ -69,6 +69,19 @@ DEFAULT_CONFIG = {
     "niche_risque_invendu_pct": 0.10,# réserve pour les pièces qui ne partent pas
     "niche_couts_pct": 0.05,         # coûts opérationnels estimés
     "exploration_pause_s": 20,       # exploration publique hors filtres : une recherche à la fois
+    "pepite_pause_s": 45,            # pépites : une action (mesure ou vérifications) toutes les N s
+    "pepite_offre_max": 15000,       # au-delà de N annonces sur Vinted, la marque est « grand public »
+    "pepite_offre_min": 300,         # en dessous, trop confidentielle (trop peu d'annonces pour acheter)
+    "pepite_remesure_jours": 14,     # une marque confidentielle est re-mesurée après N jours
+    "pepite_pages_max": 5,           # découverte : pages lues par recherche avant de recommencer
+    "pepite_requete_pause_h": 3,     # découverte : délai minimal avant de relancer la même recherche
+    "pepite_exploration": 1.0,       # découverte : part d'essai des recherches peu tentées (0 = que les meilleures)
+    "pepite_vues_min": 3,            # annonces vues avant de mesurer une marque
+    "pepite_verifs_par_tour": 3,     # pages d'annonces vérifiées par tour
+    "pepite_verif_heures": 8,        # délai avant de vérifier une annonce suivie (puis entre deux vérifications)
+    "pepite_rafraichir_heures": 12,  # rafraîchissement de l'échantillon d'une marque en observation
+    "pepite_resolues_min": 10,       # annonces « résolues » (vendues, retirées ou > 7 j) avant de classer
+    "pepite_ventes_prix": 8,         # ventes minimum pour afficher un prix de vente
 }
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "

@@ -78,6 +78,10 @@ jobs:
         id: domaines
         continue-on-error: true
         run: python tests/browser_domains.py
+      - name: Scénario opportunités (pépites)
+        id: opportunites
+        continue-on-error: true
+        run: python tests/browser_opportunities.py
       - name: Résumé
         if: always()
         run: |
@@ -101,7 +105,7 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
       - name: Échec si un scénario a échoué
-        if: steps.notifications.outcome != 'success' || steps.filtres.outcome != 'success' || steps.domaines.outcome != 'success'
+        if: steps.notifications.outcome != 'success' || steps.filtres.outcome != 'success' || steps.domaines.outcome != 'success' || steps.opportunites.outcome != 'success'
         run: |
-          echo "notifications=${{ steps.notifications.outcome }} filtres=${{ steps.filtres.outcome }} domaines=${{ steps.domaines.outcome }}"
+          echo "notifications=${{ steps.notifications.outcome }} filtres=${{ steps.filtres.outcome }} domaines=${{ steps.domaines.outcome }} opportunites=${{ steps.opportunites.outcome }}"
           exit 1
