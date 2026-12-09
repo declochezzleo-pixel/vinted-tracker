@@ -93,12 +93,12 @@ def _notifier_path():
     return None
 
 
-def mac_notify(title, text, url=None, group=None, fallback="ouvrir"):
+def mac_notify(title, text, url=None, group=None, fallback="aucun"):
     """Une notification par annonce. Renvoie le canal utilisé : terminal-notifier | ouvrir | aucun.
 
     * terminal-notifier (brew install terminal-notifier) : vraie notification ; un clic ouvre l'URL exacte.
-    * Sans lui, AppleScript ne sait pas ouvrir une URL au clic (son bouton relance Éditeur de script) :
-      en secours (`mac_secours` = "ouvrir"), l'annonce est ouverte directement dans le navigateur.
+    * Sans lui, aucune page n'est ouverte automatiquement : l'annonce ne s'ouvre
+      que depuis la notification navigateur, au clic de l'utilisateur.
     """
     clean = lambda x: str(x or "").replace("\n", " ")[:220]
     try:
@@ -444,7 +444,7 @@ class Feed:
             price = f"{d['price']:.0f} €" if d["price"] is not None else "prix ?"
             self.notifier(("Bonne affaire · " if deal else "") + w.name,
                           f"{d['brand']} · {d['title']} · {price}{extra}",
-                          url=d["url"], group=f"vinted-{d['id']}", fallback=self.cfg.get("mac_secours", "ouvrir"))
+                          url=d["url"], group=f"vinted-{d['id']}", fallback=self.cfg.get("mac_secours", "aucun"))
             sent += 1
         STATE["notified"] += sent
         if len(fresh) > sent and sent == limit and limit:
