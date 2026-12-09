@@ -40,5 +40,6 @@
   "pepite_remesure_jours": 14,
   "pepite_pages_max": 5,
   "pepite_requete_pause_h": 3,
-  "pepite_exploration": 1.0
+  "pepite_exploration": 1.0,
+  "opportunite_prix_min": 25
 }

@@ -89,6 +89,14 @@ POST /api/bots/<vtools|kops>/hits    {"hits": [{"filter": "…", "id": 123, "url
 
 Chaque modification d'un filtre (critères, activation) augmente sa révision ; le bot est « à jour » quand il a confirmé la dernière. Une erreur renvoyée par `ack` s'affiche sur le filtre et dans l'en-tête. Ajouter un bot = une entrée dans `bots.ADAPTERS`.
 
+## Page Opportunités
+
+Les marques d'abord, en cartes : **uniquement des marques absentes de tes filtres** (nom de filtre, mots recherchés ou marque ciblée par identifiant, y compris les variantes comme « Barbour International »), hors grandes marques et hors marques à moins de 25 € de prix médian.
+Chaque carte indique sa source (Pépite = ventes vérifiées, Vendue dans ta collecte, En observation, Signal = offre et favoris sans vente mesurée), un score, la part vendue en moins de 7 jours, la rareté sur Vinted, le prix médian, le délai et les favoris, avec « Créer le filtre » et « Vinted ».
+Graphique Demande × rareté cliquable, filtres par type, recherche, tri, curseur de prix minimum et panneau de détail. Produits, catégories, mots-clés et fonctionnement de la recherche sont repliés en bas de page.
+
+Recherche des marques : tous les types de vêtements et accessoires (manteau, pull, jean, chemise, robe, sac, baskets, bottes, lunettes…), plus des recherches de style où sortent les marques pointues (streetwear, skate, techwear, gorpcore, archive, y2k, made in Japan, scandinave, créateur, petite marque…). L'exploration reprend après un redémarrage par la recherche la moins récente ; elle ne repart plus de « doudoune ».
+
 ## Pépites (page Opportunités)
 
 But : trouver des **marques peu connues mais très demandées**, celles que personne ne surveille encore (pas Nike, Carhartt, Zara…).
@@ -98,6 +106,7 @@ Une pépite coche trois cases, toutes **mesurées** :
 1. **Un peu connue, pas grand public** : entre `pepite_offre_min` (300) et `pepite_offre_max` (15 000) annonces de la marque sur Vinted. Au-dessus, ou dans `marques_grand_public` (liste modifiable) : grand public, exclue. En dessous : trop confidentielle (trop peu d'annonces pour acheter régulièrement), re-mesurée tous les 14 jours car elle peut grandir. Ces seuils sont des estimations de départ : la colonne « Offre » de la page permet de les ajuster dans `config.json`.
 2. **Forte demande** : l'outil suit un échantillon des annonces récentes de chaque marque et vérifie leur page. Il mesure la part vendue en moins de 7 jours, le délai médian et les favoris par annonce (comparés aux autres marques suivies).
 3. **Prix de vente fiable** : prix médian et fourchette affichés seulement à partir de `pepite_ventes_prix` ventes (8) ; sinon « prix non fiable ».
+4. **Rentable** : prix médian d'au moins `opportunite_prix_min` (25 €). Une marque dont les annonces s'affichent en dessous n'est pas suivie (« trop bon marché », re-mesurée plus tard). Le même seuil s'applique à tous les tableaux de la page Opportunités (marques, mots-clés, produits, catégories, marques à découvrir). Les grandes marques (liste `marques_grand_public`, dont Ralph Lauren, Barbour, Schott, + celles mesurées au-dessus de `pepite_offre_max`) sont aussi exclues de tous les tableaux par défaut ; « Afficher aussi les grandes marques » les remet.
 
 Fonctionnement :
 
