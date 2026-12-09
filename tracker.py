@@ -83,6 +83,10 @@ DEFAULT_CONFIG = {
     "pepite_rafraichir_heures": 12,  # rafraîchissement de l'échantillon d'une marque en observation
     "pepite_resolues_min": 10,       # annonces « résolues » (vendues, retirées ou > 7 j) avant de classer
     "pepite_ventes_prix": 8,         # ventes minimum pour afficher un prix de vente
+    # Achat automatique : volontairement désactivé tant que l'utilisateur ne l'active pas.
+    "purchase_enabled": False,
+    "purchase_poll_seconds": 2,
+    "purchase_global_kill_switch": False,
 }
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -219,6 +223,11 @@ def _db():
     con.execute("CREATE INDEX IF NOT EXISTS idx_items_live ON items(live_seen)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_items_live_seq ON items(live_seq)")
     migrate_filters(con, cols, tcols)
+    try:
+        from purchase.db import migrate_purchase
+        migrate_purchase(con)
+    except Exception as e:
+        log(f"Migration achat auto: {e}")
     return con
 
 
@@ -1037,3 +1046,4 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         print("\nArrêt.")
+
