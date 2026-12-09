@@ -1,0 +1,316 @@
+"""
+Pépites : marques peu connues à forte demande.
+
+Une pépite coche trois cases, mesurées et non supposées :
+  1. Peu connue    : peu d'annonces de la marque sur Vinted au total (pagination.total_entries d'une recherche
+                     par marque). Au-delà de `pepite_offre_max`, ou si elle figure dans `marques_grand_public`,
+                     la marque est exclue (Nike, Carhartt, Zara…).
+  2. Forte demande : on suit un échantillon de ses annonces récentes et on vérifie leur page : part vendue
+                     en moins de 7 jours, délai médian de vente, favoris par annonce.
+  3. Prix fiable   : prix de vente affiché seulement avec assez de ventes observées (`pepite_ventes_prix`) ;
+                     sinon « prix non fiable ».
+
+Fonctionnement : une seule action par tour (mesurer une marque, rafraîchir son échantillon ou vérifier
+quelques annonces), espacée de `pepite_pause_s`. Session Vinted propre : un 429 ici ne ralentit ni le flux
+direct ni l'analyse. Les données vivent dans leurs propres tables : elles ne faussent pas tes filtres.
+"""
+import math
+import re
+import statistics
+import time
+from datetime import timedelta
+
+import tracker as T
+
+DOMAIN = "www.vinted.fr"
+# Marques grand public exclues d'office (en plus du seuil d'offre). Modifiable dans config.json.
+GRAND_PUBLIC = (
+    "nike", "adidas", "jordan", "puma", "reebok", "new balance", "asics", "converse", "vans", "fila", "kappa",
+    "carhartt", "carhartt wip", "dickies", "the north face", "patagonia", "columbia", "levi's", "lee", "wrangler",
+    "ralph lauren", "polo ralph lauren", "lacoste", "tommy hilfiger", "calvin klein", "hugo boss", "boss",
+    "zara", "h&m", "mango", "bershka", "pull & bear", "pull&bear", "stradivarius", "primark", "shein", "kiabi",
+    "decathlon", "uniqlo", "asos", "jules", "celio", "promod", "camaïeu", "c&a", "gap", "esprit", "vero moda",
+    "jack & jones", "only", "sézane", "the kooples", "zadig & voltaire", "sandro", "maje", "ba&sh",
+    "stone island", "moncler", "burberry", "gucci", "louis vuitton", "dior", "chanel", "prada",
+    "timberland", "dr. martens", "ugg", "superdry", "napapijri", "champion", "fred perry", "guess",
+    "michael kors", "longchamp", "ellesse", "umbro", "le coq sportif", "salomon", "quechua", "disney",
+)
+STATE = {"next_at": 0, "requests": 0, "errors": 0, "last_action": None, "last_error": None, "tick": 0}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS pep_brands (
+    key TEXT PRIMARY KEY,            -- nom normalisé
+    name TEXT NOT NULL,
+    brand_id INTEGER,                -- identifiant Vinted (filtre strict) si connu
+    market_count INTEGER DEFAULT 0,  -- annonces vues dans la collecte et l'exploration
+    supply INTEGER,                  -- annonces de la marque sur Vinted (total_entries)
+    supply_exact INTEGER DEFAULT 1,  -- 0 = recherche texte (approximation)
+    supply_at TEXT,
+    sample_at TEXT,
+    status TEXT DEFAULT 'candidat',  -- candidat | observation | grand_public | introuvable
+    first_seen TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pep_items (
+    id INTEGER PRIMARY KEY,
+    brand_key TEXT NOT NULL,
+    title TEXT, price REAL, favs INTEGER, url TEXT,
+    first_seen TEXT NOT NULL,        -- première fois que l'outil voit l'annonce
+    status TEXT DEFAULT 'active',    -- active | sold | gone | reserved
+    sold_at TEXT, checked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_pep_items_brand ON pep_items(brand_key);
+CREATE INDEX IF NOT EXISTS idx_pep_items_check ON pep_items(status, checked_at);
+"""
+
+
+def norm(name):
+    return re.sub(r"\s+", " ", str(name or "").strip().lower())
+
+
+def ensure(con):
+    con.executescript(SCHEMA)
+
+
+def mainstream(cfg):
+    extra = cfg.get("marques_grand_public")
+    names = extra if isinstance(extra, list) else GRAND_PUBLIC
+    return {norm(n) for n in names}
+
+
+# ---------------------------------------------------------------- 1. repérer les marques (sans requête)
+
+def sync_brands(con, cfg):
+    """Marques vues dans la collecte et l'exploration → candidates. Aucune requête Vinted."""
+    ensure(con)
+    rows = con.execute("""SELECT brand, MAX(brand_id) AS bid, COUNT(DISTINCT id) AS n FROM items
+                          WHERE brand IS NOT NULL AND TRIM(brand) != '' AND LOWER(brand) != 'sans marque'
+                          GROUP BY LOWER(TRIM(brand))""").fetchall()
+    big = mainstream(cfg)
+    stamp = T.iso(T.now())
+    for r in rows:
+        key = norm(r["brand"])
+        if len(key) < 2:
+            continue
+        con.execute("""INSERT INTO pep_brands (key, name, brand_id, market_count, status, first_seen)
+                       VALUES (?,?,?,?,?,?)
+                       ON CONFLICT(key) DO UPDATE SET market_count=excluded.market_count,
+                       brand_id=COALESCE(pep_brands.brand_id, excluded.brand_id)""",
+                    (key, r["brand"].strip(), r["bid"], r["n"], "grand_public" if key in big else "candidat", stamp))
+    if big:
+        con.execute(f"UPDATE pep_brands SET status='grand_public' WHERE key IN ({','.join('?' * len(big))})", tuple(big))
+    con.commit()
+
+
+# ---------------------------------------------------------------- 2. mesurer et échantillonner (requêtes)
+
+def brand_params(row):
+    """Paramètres API d'une recherche par marque : identifiant strict si connu, sinon texte."""
+    if row["brand_id"]:
+        _, p = T.url_to_params(f"https://{DOMAIN}/catalog?brand_ids[]={int(row['brand_id'])}")
+        return dict(p, per_page=96, page=1), True
+    return {"search_text": row["name"], "order": "newest_first", "per_page": 96, "page": 1}, False
+
+
+def measure(con, cfg, v, row):
+    """Une requête : offre totale de la marque + échantillon de ses annonces les plus récentes."""
+    params, exact = brand_params(row)
+    r = v.search(params)
+    STATE["requests"] += 1
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}", T.retry_after(r))
+    js = r.json() or {}
+    items = [it for it in js.get("items") or [] if not it.get("promoted")]
+    stamp = T.iso(T.now())
+    pg = js.get("pagination") or {}
+    total = pg.get("total_entries")
+    parsed = []
+    for it in items:
+        try:
+            d = T.parse_item(it, v.base)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not exact and norm(d["brand"]) != row["key"]:
+            continue                      # recherche texte : on ne garde que les annonces de la marque
+        parsed.append(d)
+    if total is None:                     # API sans total : approximation par ce qu'on voit
+        total, exact = len(parsed), False
+    status = row["status"]
+    if not parsed and total == 0:
+        status = "introuvable"
+    elif int(total) > int(cfg.get("pepite_offre_max", 15000)):
+        status = "grand_public"
+    elif status in ("candidat", "observation"):
+        status = "observation"
+    con.execute("""UPDATE pep_brands SET supply=?, supply_exact=?, supply_at=?, sample_at=?, status=?,
+                   brand_id=COALESCE(brand_id, ?) WHERE key=?""",
+                (int(total), 1 if exact else 0, stamp, stamp, status,
+                 next((d["brand_id"] for d in parsed if d.get("brand_id")), None), row["key"]))
+    added = 0
+    if status == "observation":
+        for d in parsed:
+            cur = con.execute("""INSERT OR IGNORE INTO pep_items (id, brand_key, title, price, favs, url, first_seen)
+                                 VALUES (?,?,?,?,?,?,?)""",
+                              (d["id"], row["key"], d["title"], d["price"], d["favs"], d["url"], stamp))
+            added += cur.rowcount
+            con.execute("UPDATE pep_items SET favs=? WHERE id=? AND ? IS NOT NULL", (d["favs"], d["id"], d["favs"]))
+    con.commit()
+    return {"action": "mesure", "brand": row["name"], "supply": int(total), "status": status, "added": added}
+
+
+def check_items(con, cfg, v, limit):
+    """Vérifie la page des annonces suivies : vendue, retirée ou toujours en vente."""
+    due = T.iso(T.now() - timedelta(hours=float(cfg.get("pepite_verif_heures", 8))))
+    rows = con.execute("""SELECT id FROM pep_items WHERE status IN ('active','reserved')
+                          AND first_seen <= ? AND COALESCE(checked_at,'') <= ?
+                          ORDER BY COALESCE(checked_at,''), first_seen LIMIT ?""", (due, due, limit)).fetchall()
+    out = {}
+    for row in rows:
+        st = T.check_one(v, row["id"])
+        STATE["requests"] += 1
+        if v.last_status == 429:
+            raise RuntimeError("HTTP 429", None)
+        stamp = T.iso(T.now())
+        if st is None:
+            con.execute("UPDATE pep_items SET checked_at=? WHERE id=?", (stamp, row["id"]))
+            continue
+        out[st] = out.get(st, 0) + 1
+        if st == "sold":
+            con.execute("UPDATE pep_items SET status='sold', sold_at=?, checked_at=? WHERE id=? AND status!='sold'",
+                        (stamp, stamp, row["id"]))
+        else:
+            con.execute("UPDATE pep_items SET status=?, checked_at=? WHERE id=?", (st, stamp, row["id"]))
+        con.commit()
+    return {"action": "verification", "checked": sum(out.values()), "result": out} if rows else None
+
+
+def next_brand(con, cfg):
+    """Marque à mesurer (jamais mesurée, la plus vue d'abord) ou à rafraîchir (échantillon ancien)."""
+    row = con.execute("""SELECT * FROM pep_brands WHERE status='candidat' AND supply IS NULL
+                         AND market_count >= ? ORDER BY market_count DESC, first_seen LIMIT 1""",
+                      (int(cfg.get("pepite_vues_min", 3)),)).fetchone()
+    if row:
+        return row
+    due = T.iso(T.now() - timedelta(hours=float(cfg.get("pepite_rafraichir_heures", 12))))
+    return con.execute("""SELECT * FROM pep_brands WHERE status='observation' AND COALESCE(sample_at,'') <= ?
+                          ORDER BY COALESCE(sample_at,'') LIMIT 1""", (due,)).fetchone()
+
+
+_clients = {}
+
+
+def client(cfg, factory=None):
+    v = _clients.get(DOMAIN)
+    if v is None:
+        v = (factory or T.Vinted)(DOMAIN, cfg)
+        v.inline_retry = False            # l'attente est gérée ici (cooldown), sans bloquer
+        _clients[DOMAIN] = v
+    return v
+
+
+def run_once(con, cfg, factory=None, force=False):
+    """Une action par tour, en alternant vérifications et mesures pour avancer sur les deux fronts."""
+    ensure(con)
+    now = time.time()
+    if not force and now < STATE["next_at"]:
+        return {"ran": False, "reason": "pause"}
+    pause = float(cfg.get("pepite_pause_s", 45))
+    STATE["tick"] += 1
+    sync_brands(con, cfg)
+    v = client(cfg, factory)
+    try:
+        res = None
+        if STATE["tick"] % 2 == 0:
+            res = check_items(con, cfg, v, int(cfg.get("pepite_verifs_par_tour", 3)))
+        if res is None:
+            row = next_brand(con, cfg)
+            if row is not None:
+                res = measure(con, cfg, v, row)
+        if res is None:
+            res = check_items(con, cfg, v, int(cfg.get("pepite_verifs_par_tour", 3)))
+        STATE.update(next_at=time.time() + pause, last_action=res, last_error=None)
+        return {"ran": res is not None, **(res or {"reason": "rien à faire"})}
+    except Exception as e:
+        STATE["errors"] += 1
+        wait = e.args[1] if len(e.args) > 1 and e.args[1] else 0
+        STATE.update(next_at=time.time() + max(pause, 120, min(wait or 0, 900)), last_error=str(e.args[0])[:120])
+        if not str(e.args[0]).startswith("HTTP"):
+            _clients.pop(DOMAIN, None)    # erreur réseau : nouvelle session au prochain tour
+        return {"ran": True, "error": str(e.args[0])}
+
+
+# ---------------------------------------------------------------- 3. classer
+
+def _pct(xs, q):
+    xs = sorted(xs)
+    if not xs:
+        return None
+    k = (len(xs) - 1) * q
+    lo, hi = math.floor(k), math.ceil(k)
+    return xs[lo] + (xs[hi] - xs[lo]) * (k - lo)
+
+
+def brand_metrics(con, cfg, row, now=None):
+    now = now or T.now()
+    items = con.execute("SELECT * FROM pep_items WHERE brand_key=?", (row["key"],)).fetchall()
+    horizon = timedelta(days=7)
+    sold7, resolved, days, sold_prices = 0, 0, [], []
+    for it in items:
+        first = T.parse_iso(it["first_seen"])
+        if it["status"] == "sold" and it["sold_at"]:
+            d = (T.parse_iso(it["sold_at"]) - first).total_seconds() / 86400
+            days.append(d)
+            if it["price"] is not None:
+                sold_prices.append(it["price"])
+            resolved += 1
+            if d <= 7:
+                sold7 += 1
+        elif it["status"] == "gone" or now - first >= horizon:
+            resolved += 1                # retirée, ou toujours en vente après 7 jours : pas une vente rapide
+    favs = [it["favs"] for it in items if it["favs"] is not None]
+    rate = (sold7 + 1) / (resolved + 2) if resolved else None      # lissé : 2/2 n'écrase pas 30/40
+    n_price = int(cfg.get("pepite_ventes_prix", 8))
+    reliable = len(sold_prices) >= n_price
+    return {"name": row["name"], "key": row["key"], "brand_id": row["brand_id"], "supply": row["supply"],
+            "supply_exact": bool(row["supply_exact"]), "tracked": len(items), "resolved": resolved, "sold": len(days),
+            "sold7": sold7, "rate": rate, "days": statistics.median(days) if days else None,
+            "favs": statistics.mean(favs) if favs else 0.0,
+            "price": statistics.median(sold_prices) if reliable else None,
+            "price_low": _pct(sold_prices, 0.25) if reliable else None,
+            "price_high": _pct(sold_prices, 0.75) if reliable else None,
+            "price_reliable": reliable, "confidence": min(100, round(100 * resolved / 30)),
+            "since": row["first_seen"], "sample_at": row["sample_at"]}
+
+
+def score(m, cfg, fav_ref):
+    """Demande (vente rapide, vitesse, favoris) × rareté. 0–100, explicable."""
+    offre_max = float(cfg.get("pepite_offre_max", 15000))
+    speed = 1 / (1 + (m["days"] if m["days"] is not None else 7) / 3)
+    favs = min(1.0, m["favs"] / (2 * fav_ref)) if fav_ref else 0
+    demand = 0.6 * (m["rate"] or 0) + 0.25 * speed + 0.15 * favs
+    rarity = 1 - math.log1p(m["supply"] or 0) / math.log1p(offre_max)
+    return round(100 * demand * (0.75 + 0.25 * max(0.0, rarity)))
+
+
+def ranking(con, cfg, limit=20):
+    """(pépites classées, marques en observation, compteurs). Classées seulement avec assez d'annonces résolues."""
+    ensure(con)
+    rows = con.execute("SELECT * FROM pep_brands WHERE status='observation'").fetchall()
+    ms = [brand_metrics(con, cfg, r) for r in rows]
+    favs_all = [m["favs"] for m in ms if m["tracked"]]
+    fav_ref = statistics.median(favs_all) if favs_all else 0
+    min_res = int(cfg.get("pepite_resolues_min", 10))
+    ranked, watching = [], []
+    for m in ms:
+        if m["resolved"] >= min_res and m["rate"] is not None:
+            m["score"] = score(m, cfg, fav_ref)
+            m["fav_ratio"] = (m["favs"] / fav_ref) if fav_ref else None
+            ranked.append(m)
+        else:
+            m["needed"] = max(0, min_res - m["resolved"])
+            watching.append(m)
+    ranked.sort(key=lambda m: (m["score"], m["sold7"]), reverse=True)
+    watching.sort(key=lambda m: (m["resolved"], m["tracked"]), reverse=True)
+    counts = {r["status"]: r["n"] for r in con.execute("SELECT status, COUNT(*) n FROM pep_brands GROUP BY status")}
+    counts["annonces"] = con.execute("SELECT COUNT(*) FROM pep_items").fetchone()[0]
+    counts["verifiees"] = con.execute("SELECT COUNT(*) FROM pep_items WHERE checked_at IS NOT NULL").fetchone()[0]
+    return ranked[:limit], watching[:limit], counts
