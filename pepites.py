@@ -46,6 +46,13 @@ GRAND_PUBLIC = (
     "michael kors", "longchamp", "ellesse", "umbro", "le coq sportif", "salomon", "quechua", "disney",
     "lauren ralph lauren", "polo by ralph lauren", "tommy jeans", "levis", "barbour", "schott", "schott nyc",
     "armor lux", "petit bateau", "aigle", "k-way", "eastpak", "kickers", "clarks", "birkenstock", "veja",
+    # chaînes et enseignes à bas prix : énormément d'offre, aucune marge
+    "gémo", "gemo", "jennyfer", "pimkie", "okaïdi", "okaidi", "obaïdi", "sergent major", "tape à l'œil",
+    "tape à l'oeil", "tao", "orchestra", "chaps", "cache cache", "bonobo", "naf naf", "etam", "undiz",
+    "kaporal", "pepe jeans", "jacadi", "du pareil au même", "dpam", "vertbaudet", "cyrillus", "monoprix",
+    "tex", "in extenso", "la redoute", "grain de malice", "morgan", "breal", "devred", "brice", "springfield",
+    "new look", "forever 21", "lefties", "springfield", "s.oliver", "tom tailor", "benetton", "united colors of benetton",
+    "ikks", "desigual", "vila", "pieces", "jdy", "object", "noisy may", "name it", "lc waikiki", "defacto",
 )
 STATE = {"next_at": 0, "requests": 0, "errors": 0, "last_action": None, "last_error": None, "tick": 0}
 
@@ -90,17 +97,57 @@ def norm(name):
     return re.sub(r"\s+", " ", str(name or "").strip().lower())
 
 
+SATURATION = 960   # Vinted plafonne total_entries (10 pages de 96) : au-delà, le total ne dit plus rien
+
+
+def saturated(total, pg):
+    """Le total renvoyé est le plafond de pagination de Vinted, pas l'offre réelle."""
+    try:
+        total = int(total)
+    except (TypeError, ValueError):
+        return False
+    per = int(pg.get("per_page") or 96)
+    return total == SATURATION or (total >= per * 10 and int(pg.get("total_pages") or 0) == 10 and total == per * 10)
+
+
+def listed_at(it):
+    """Date de mise en ligne (secondes) : horodatage de la photo principale, faute d'autre champ."""
+    for v in (it.get("created_at_ts"), ((it.get("photo") or {}).get("high_resolution") or {}).get("timestamp")):
+        try:
+            if v:
+                return float(v)
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def flow_estimate(items, life_days=60):
+    """Offre estimée par le rythme de mise en ligne : n annonces récentes publiées en `span` jours
+    → n/span par jour, une annonce restant en ligne ~60 jours. None si les dates manquent."""
+    ts = sorted(t for t in (listed_at(it) for it in items) if t)
+    if len(ts) < 20:
+        return None
+    span = max((ts[-1] - ts[0]) / 86400, 1 / 24)
+    return int(len(ts) / span * life_days)
+
+
 def ensure(con):
     con.executescript(SCHEMA)
     for table, col, typ in (("pep_brands", "source_query", "TEXT"), ("pep_items", "catalog_id", "INTEGER")):
         cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
         if col not in cols:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+    # Offres mesurées avant la détection du plafond de Vinted (960) : à re-mesurer. Lecture d'abord,
+    # pour ne pas prendre de verrou en écriture à chaque affichage de page.
+    cap = f"supply={SATURATION} AND supply_exact=1 AND status!='grand_public'"
+    if con.execute(f"SELECT 1 FROM pep_brands WHERE {cap} LIMIT 1").fetchone():
+        con.execute(f"UPDATE pep_brands SET status='candidat', supply=NULL, supply_at=NULL WHERE {cap}")
+        con.commit()
 
 
 def mainstream(cfg):
     extra = cfg.get("marques_grand_public")
-    names = extra if isinstance(extra, list) else GRAND_PUBLIC
+    names = list(GRAND_PUBLIC) + (extra if isinstance(extra, list) else [])   # la config ajoute, ne remplace pas
     return {norm(n) for n in names}
 
 
@@ -134,7 +181,7 @@ def brand_params(row):
     """Paramètres API d'une recherche par marque : identifiant strict si connu, sinon texte."""
     if row["brand_id"]:
         _, p = T.url_to_params(f"https://{DOMAIN}/catalog?brand_ids[]={int(row['brand_id'])}")
-        return dict(p, per_page=96, page=1), True
+        return dict(p, order="newest_first", per_page=96, page=1), True
     return {"search_text": row["name"], "order": "newest_first", "per_page": 96, "page": 1}, False
 
 
@@ -171,6 +218,10 @@ def measure(con, cfg, v, row):
         parsed.append(d)
     if total is None:                     # API sans total : approximation par ce qu'on voit
         total, exact = len(parsed), False
+    elif saturated(total, pg):
+        # Plafond de Vinted atteint : on estime l'offre par le rythme de mise en ligne des annonces récentes.
+        est = flow_estimate(items)
+        total, exact = (est, False) if est is not None else (int(cfg.get("pepite_offre_max", 15000)) + 1, False)
     status = row["status"]
     if not parsed and total == 0:
         status = "introuvable"
