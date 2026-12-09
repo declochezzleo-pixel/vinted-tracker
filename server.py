@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tracker as T  # noqa: E402
 import live as L  # noqa: E402
 import discovery as D  # noqa: E402
+import pepites as P  # noqa: E402
 import filtres as F  # noqa: E402
 import bots as B  # noqa: E402
 import ui_filtres as UF  # noqa: E402
@@ -119,6 +120,30 @@ def exploration_worker(stop):
         stop.wait(min(10, max(1, int(T.load_config().get("exploration_pause_s", 20)))))
 
 
+def pepite_worker(stop, factory=None):
+    """Pépites : marques peu connues à forte demande. Une action par tour, à rythme lent (pepites.py)."""
+    while not stop.is_set():
+        con = None
+        try:
+            cfg = T.load_config()
+            con = T.db()
+            res = P.run_once(con, cfg, factory=factory)
+            if res.get("error"):
+                log(f"Pépites : {res['error']} (pause)")
+            elif res.get("action") == "mesure":
+                verdict = {"grand_public": "grand public, exclue", "observation": "mise en observation",
+                           "introuvable": "introuvable"}.get(res["status"], res["status"])
+                log(f"Pépites : « {res['brand']} » {res['supply']} annonces sur Vinted → {verdict}")
+            elif res.get("action") == "verification" and res.get("checked"):
+                log("Pépites : " + ", ".join(f"{k} {v}" for k, v in sorted(res["result"].items())))
+        except Exception as e:
+            log(f"Erreur pépites : {e}")
+        finally:
+            if con is not None:
+                con.close()
+        stop.wait(min(10, max(1, float(T.load_config().get("pepite_pause_s", 45)))))
+
+
 class Background:
     """Analyse des ventes + flux direct, supervisés : un fil qui meurt est relancé (et compté), un fil figé
     est signalé dans /api/health. `start()` après un redémarrage reprend où les données s'étaient arrêtées
@@ -128,10 +153,12 @@ class Background:
         self.stop_event = threading.Event()
         self.check_every = check_every
         self.threads = {}
-        self.restarts = {"analysis": 0, "live": 0}
         self.targets = {"analysis": lambda: worker(self.stop_event),
                         "live": lambda: L.run(log, stop=self.stop_event),
-                        "exploration": lambda: exploration_worker(self.stop_event)}
+                        "exploration": lambda: exploration_worker(self.stop_event),
+                        "pepites": lambda: pepite_worker(self.stop_event)}
+        # Un compteur par fil : un fil ajouté plus tard ne doit jamais faire planter le superviseur.
+        self.restarts = {name: 0 for name in self.targets}
 
     def _spawn(self, name):
         def run():
@@ -158,7 +185,7 @@ class Background:
         while not self.stop_event.wait(self.check_every):
             for name, t in list(self.threads.items()):
                 if not t.is_alive() and not self.stop_event.is_set():
-                    self.restarts[name] += 1
+                    self.restarts[name] = self.restarts.get(name, 0) + 1
                     log(f"Fil « {name} » relancé automatiquement ({self.restarts[name]} fois)")
                     self._spawn(name)
 
@@ -184,6 +211,8 @@ class Background:
             "live": {"alive": self.threads.get("live") is not None and self.threads["live"].is_alive(),
                      "restarts": self.restarts["live"], "last_beat": live_beat,
                      "stalled": bool(live_beat and now - live_beat > live_stall)},
+            **{name: {"alive": self.threads.get(name) is not None and self.threads[name].is_alive(),
+                      "restarts": self.restarts.get(name, 0)} for name in ("exploration", "pepites")},
         }
 
 
@@ -582,6 +611,9 @@ padding:9px 14px;border-radius:10px;cursor:pointer;text-decoration:none;display:
 .bar em{font-style:normal;font-size:11px;color:var(--mute)}
 .bar b{font-size:11px;font-weight:600}
 table{width:100%;border-collapse:collapse}
+.table-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
+.table-scroll table{min-width:640px}
+.card.pep{border-color:#3b4a1a}
 th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);font-size:13.5px}
 th{font-size:12px;color:var(--mute);font-weight:500}
 td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -882,7 +914,6 @@ def page_opportunities(con, cfg):
             return '<div class="empty">Pas encore assez de ventes mesurées. Laisse les filtres tourner pour construire une base fiable.</div>'
         trs = []
         for r in data:
-            q = quote(r["name"])
             url = f"https://www.vinted.fr/catalog?search_text={quote(r['name'])}&order=newest_first"
             trs.append(f'<tr><td><b>{esc(r["name"])}</b><br><span class="foot">{r["kind"]} · {r["active"]} actives</span></td>'
                        f'<td class="n"><b>{r["score"]}/100</b></td><td class="n">{r["sold"]} / {r["closed"]}</td>'
@@ -913,12 +944,53 @@ def page_opportunities(con, cfg):
                        f'<td class="n"><b>{r["score"]}/100</b></td><td class="n">{r["avg_favs"]:.1f}</td>'
                        f'<td class="n">{eur(r["price"])}</td><td><a class="btn" href="{create}">Créer le filtre ↗</a> <a class="btn" href="{url}" target="_blank">Voir Vinted</a></td></tr>')
         return '<div class="table-scroll"><table><thead><tr><th>Marque / catégorie</th><th class="n">Signal</th><th class="n">Favoris moyens</th><th class="n">Prix affiché médian</th><th></th></tr></thead><tbody>'+''.join(trs)+'</tbody></table></div>'
+    def pepite_table(data):
+        if not data:
+            return ('<div class="empty">Aucune pépite classée pour l’instant. Chaque marque doit être suivie quelques '
+                    'jours (vérification des ventes) avant d’être classée : voir « En observation » ci-dessous.</div>')
+        trs = []
+        for m in data:
+            if m["brand_id"]:
+                vurl = f"https://www.vinted.fr/catalog?brand_ids[]={int(m['brand_id'])}&order=newest_first"
+                create = f"/filters/new?discover={quote(m['name'])}&brand_id={int(m['brand_id'])}"
+            else:
+                vurl = f"https://www.vinted.fr/catalog?search_text={quote(m['name'])}&order=newest_first"
+                create = f"/filters/new?discover={quote(m['name'])}"
+            price = (f'<b>{eur(m["price"])}</b><br><span class="foot">{eur(m["price_low"])} – {eur(m["price_high"])}</span>'
+                     if m["price_reliable"] else f'<span class="foot">prix non fiable<br>({m["sold"]} vente(s))</span>')
+            offre = f'{m["supply"]:,}'.replace(",", "\u202f") + ("" if m["supply_exact"] else " ≈")
+            fr1 = lambda x: f"{x:.1f}".replace(".", ",")
+            fav = fr1(m["favs"]) + (f' <span class="foot">×{fr1(m["fav_ratio"])}</span>' if m.get("fav_ratio") else "")
+            trs.append(f'<tr><td><b>{esc(m["name"])}</b><br><span class="foot">confiance {m["confidence"]} % · '
+                       f'{m["resolved"]} annonces suivies jusqu’au bout</span></td>'
+                       f'<td class="n"><b>{m["score"]}/100</b></td><td class="n">{offre}</td>'
+                       f'<td class="n"><b>{pct(m["rate"])}</b><br><span class="foot">{m["sold7"]} / {m["resolved"]}</span></td>'
+                       f'<td class="n">{duration(m["days"])}</td><td class="n">{fav}</td><td class="n">{price}</td>'
+                       f'<td><a class="btn" href="{esc(create)}">Créer le filtre</a> <a class="btn" href="{esc(vurl)}" target="_blank" rel="noopener">Vinted ↗</a></td></tr>')
+        return ('<div class="table-scroll"><table><thead><tr><th>Marque</th><th class="n">Score</th>'
+                '<th class="n" title="Annonces de la marque sur Vinted">Offre</th><th class="n" title="Vendues en moins de 7 jours">Vendues &lt; 7 j</th>'
+                '<th class="n">Délai médian</th><th class="n" title="Favoris par annonce (× moyenne des marques suivies)">Favoris</th>'
+                '<th class="n">Prix de vente</th><th></th></tr></thead><tbody>' + "".join(trs) + "</tbody></table></div>")
+    def watch_table(data):
+        if not data:
+            return '<div class="empty">Aucune marque en observation pour l’instant : l’outil en repère à partir de la collecte et de l’exploration.</div>'
+        trs = "".join(f'<tr><td><b>{esc(m["name"])}</b></td><td class="n">{(str(m["supply"]) if m["supply"] is not None else "—")}</td>'
+                      f'<td class="n">{m["tracked"]}</td><td class="n">{m["resolved"]}</td><td class="n">{m["sold"]}</td>'
+                      f'<td class="n">{m["needed"]}</td></tr>' for m in data)
+        return ('<div class="table-scroll"><table><thead><tr><th>Marque</th><th class="n">Offre sur Vinted</th>'
+                '<th class="n">Annonces suivies</th><th class="n">Résolues</th><th class="n">Vendues</th>'
+                '<th class="n">Encore nécessaires</th></tr></thead><tbody>' + trs + "</tbody></table></div>")
     def category_table(data):
         if not data:
             return '<div class="empty">Pas encore assez de données par catégorie. L’exploration continue.</div>'
         trs = ''.join(f'<tr><td><b>{esc(r["name"])}</b></td><td class="n"><b>{r["sold"]}</b> / {r["observed"]}</td>'
                       f'<td class="n">{pct(r["rate"])}</td><td class="n">{duration(r["days"])}</td><td class="n">{eur(r["price"])}</td></tr>' for r in data)
         return '<div class="table-scroll"><table><thead><tr><th>Catégorie / public</th><th class="n">Ventes / annonces</th><th class="n">Taux observé</th><th class="n">Délai médian</th><th class="n">Prix vendu médian</th></tr></thead><tbody>'+trs+'</tbody></table></div>'
+    pep, pep_watch, pep_counts = P.ranking(con, cfg, 20)
+    pep_info = (f"{pep_counts.get('observation', 0)} marque(s) en observation · "
+                f"{pep_counts.get('grand_public', 0)} grand public exclue(s) · "
+                f"{pep_counts.get('candidat', 0)} à mesurer · {pep_counts.get('annonces', 0)} annonces suivies, "
+                f"{pep_counts.get('verifiees', 0)} vérifiées")
     body = f'''<div class="top"><div><h1>Opportunités de niches</h1>
       <p class="sub">Classement construit sur les annonces et ventes réellement observées dans ta collecte.</p></div>
       <a class="btn" href="/filters/new">+ Créer un filtre</a></div>
@@ -926,6 +998,15 @@ def page_opportunities(con, cfg):
     <div class="kpis"><div class="kpi hl"><span>Meilleure marque</span><b>{esc(brand[0]["name"]) if brand else '—'}</b><small>{brand[0]["score"] if brand else '—'}/100</small></div>
     <div class="kpi"><span>Meilleur mot-clé</span><b>{esc(words[0]["name"]) if words else '—'}</b><small>{words[0]["score"] if words else '—'}/100</small></div>
     <div class="kpi"><span>Niches classées</span><b>{len(rows)}</b><small>avec au moins 2 ventes</small></div></div>
+    <div class="card pep"><h2>Pépites · marques peu connues à forte demande</h2>
+      <p class="h2s">Peu d’annonces sur Vinted (≤ {f"{int(cfg.get('pepite_offre_max', 15000)):,}".replace(",", "\u202f")} ; grandes marques exclues),
+      mais une forte part vendue en moins de 7 jours, vite, avec beaucoup de favoris. Mesuré en suivant un échantillon de
+      chaque marque et en vérifiant ses annonces. Prix affiché seulement avec au moins {int(cfg.get("pepite_ventes_prix", 8))} ventes.</p>
+      <p class="foot" style="margin:-6px 0 12px">{esc(pep_info)}</p>{pepite_table(pep)}
+      <details style="margin-top:14px"><summary class="lk" style="cursor:pointer">En observation ({len(pep_watch)})</summary>
+      <p class="h2s" style="margin-top:10px">Marques peu connues dont les ventes sont en cours de mesure. Classées dès
+      {int(cfg.get("pepite_resolues_min", 10))} annonces suivies jusqu’au bout (vendues, retirées ou toujours en vente après 7 jours).</p>
+      {watch_table(pep_watch)}</details></div>
     <div class="card"><h2>Signaux de tendance · 7 derniers jours</h2><p class="h2s">Catégories et publics qui tournent le mieux dans les annonces analysées récemment. Ce sont des signaux observés, pas une part officielle de Vinted.</p>{category_table(categories)}</div>
     <div class="card"><h2>Top tendances produit</h2><p class="h2s">Niches précises observées. Achat max = revente médiane − marge cible − risque d’invendu − coûts opérationnels. Les niches avec peu de données sont exclues.</p>{trend_table(trends)}</div>
     <div class="card"><h2>Marques à découvrir</h2><p class="h2s">Marques absentes de tes filtres, repérées dans l’exploration publique. Ce sont des pistes à tester : les favoris indiquent l’intérêt, pas une vente.</p>{candidate_table(candidates)}</div>
@@ -1701,6 +1782,9 @@ class Handler(BaseHTTPRequestHandler):
                 if q.get("discover"):
                     name = q["discover"].strip()
                     seed_url = "https://www.vinted.fr/catalog?search_text=" + quote(name) + "&order=newest_first"
+                    if q.get("brand_id", "").isdigit():   # pépite : filtre strict par marque
+                        seed_url = f"https://www.vinted.fr/catalog?brand_ids[]={int(q['brand_id'])}&order=newest_first"
+                        F.remember_labels(con, "brand", {q["brand_id"]: name})
                     seed = {"name": name, "folder": "Découvertes", "criteria": F.criteria_from_url(seed_url),
                             "active": True, "live": True, "bot_vtools": False, "bot_kops": False, "meta": {}}
                 html_ = layout(con, "__new", "Nouveau filtre", UF.page_form(con, cfg, data=seed))
