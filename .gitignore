@@ -4,6 +4,8 @@
 *.db-wal
 rapport.html
 tracker.log
+service.log
+service-error.log
 diag/
 *.zip
 __pycache__/
