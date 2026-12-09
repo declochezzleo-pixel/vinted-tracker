@@ -15,7 +15,7 @@
   "notif_mac": "toutes",
   "notifications": true,
   "notif_max_par_passage": 1,
-  "mac_secours": "ouvrir",
+  "mac_secours": "aucun",
   "direct_backoff_max_s": 120,
   "reco_ventes_min": 5,
   "reco_ecart_min_eur": 3,
@@ -24,6 +24,7 @@
   "niche_marge_cible_pct": 0.25,
   "niche_risque_invendu_pct": 0.10,
   "niche_couts_pct": 0.05,
+  "exploration_pause_s": 20,
   "direct_retry_after_max_s": 600,
   "direct_reprise_max_min": 30,
   "direct_pages_reprise": 5
