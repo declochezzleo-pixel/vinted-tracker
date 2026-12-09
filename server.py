@@ -134,6 +134,9 @@ def pepite_worker(stop, factory=None):
                 verdict = {"grand_public": "grand public, exclue", "observation": "mise en observation",
                            "introuvable": "introuvable"}.get(res["status"], res["status"])
                 log(f"Pépites : « {res['brand']} » {res['supply']} annonces sur Vinted → {verdict}")
+            elif res.get("action") == "decouverte" and res.get("new"):
+                log(f"Pépites : recherche « {res['query']} » p.{res['page']} → {res['new']} nouvelle(s) marque(s) "
+                    f"({', '.join(res['brands'])}{'…' if res['new'] > len(res['brands']) else ''})")
             elif res.get("action") == "verification" and res.get("checked"):
                 log("Pépites : " + ", ".join(f"{k} {v}" for k, v in sorted(res["result"].items())))
         except Exception as e:
@@ -971,6 +974,16 @@ def page_opportunities(con, cfg):
                 '<th class="n" title="Annonces de la marque sur Vinted">Offre</th><th class="n" title="Vendues en moins de 7 jours">Vendues &lt; 7 j</th>'
                 '<th class="n">Délai médian</th><th class="n" title="Favoris par annonce (× moyenne des marques suivies)">Favoris</th>'
                 '<th class="n">Prix de vente</th><th></th></tr></thead><tbody>' + "".join(trs) + "</tbody></table></div>")
+    def queries_table(data):
+        if not data:
+            return '<div class="empty">La recherche de nouvelles marques démarre.</div>'
+        kinds = {"base": "type de produit", "categorie": "catégorie d’une marque prometteuse", "type": "type de produit"}
+        trs = "".join(f'<tr><td><b>{esc(q["label"])}</b><br><span class="foot">{kinds.get(q["kind"], q["kind"])}</span></td>'
+                      f'<td class="n">{q["runs"]}</td><td class="n">{q["brands_new"]}</td><td class="n">{q["observation"]}</td>'
+                      f'<td class="n"><b>{q["pepites"]}</b></td><td class="n">{q["page"]}</td></tr>' for q in data)
+        return ('<div class="table-scroll"><table><thead><tr><th>Recherche</th><th class="n">Passages</th>'
+                '<th class="n">Nouvelles marques</th><th class="n">En observation</th><th class="n">Pépites</th>'
+                '<th class="n">Prochaine page</th></tr></thead><tbody>' + trs + "</tbody></table></div>")
     def watch_table(data):
         if not data:
             return '<div class="empty">Aucune marque en observation pour l’instant : l’outil en repère à partir de la collecte et de l’exploration.</div>'
@@ -989,7 +1002,9 @@ def page_opportunities(con, cfg):
     pep, pep_watch, pep_counts = P.ranking(con, cfg, 20)
     offre_max_txt = f"{int(cfg.get('pepite_offre_max', 15000)):,}".replace(",", "\u202f")  # hors f-string : Python 3.11
     offre_min_txt = f"{int(cfg.get('pepite_offre_min', 300)):,}".replace(",", "\u202f")
-    pep_info = (f"{pep_counts.get('observation', 0)} marque(s) en observation · "
+    pep_queries = P.top_queries(con, cfg, 8)
+    pep_info = (f"{pep_counts.get('recherches', 0)} recherches de découverte ({pep_counts.get('passages', 0)} passages) · "
+                f"{pep_counts.get('observation', 0)} marque(s) en observation · "
                 f"{pep_counts.get('grand_public', 0)} grand public exclue(s) · "
                 f"{pep_counts.get('confidentielle', 0)} trop confidentielle(s) · "
                 f"{pep_counts.get('candidat', 0)} à mesurer · {pep_counts.get('annonces', 0)} annonces suivies, "
@@ -1010,7 +1025,13 @@ def page_opportunities(con, cfg):
       <details style="margin-top:14px"><summary class="lk" style="cursor:pointer">En observation ({len(pep_watch)})</summary>
       <p class="h2s" style="margin-top:10px">Marques peu connues dont les ventes sont en cours de mesure. Classées dès
       {int(cfg.get("pepite_resolues_min", 10))} annonces suivies jusqu’au bout (vendues, retirées ou toujours en vente après 7 jours).</p>
-      {watch_table(pep_watch)}</details></div>
+      {watch_table(pep_watch)}</details>
+      <details style="margin-top:10px"><summary class="lk" style="cursor:pointer">Comment l’outil cherche de nouvelles marques</summary>
+      <p class="h2s" style="margin-top:10px">En continu, une recherche à la fois. Chaque recherche est notée selon ce
+      qu’elle rapporte (nouvelles marques, marques en observation, pépites) : les plus productives repassent plus souvent,
+      les autres restent essayées. Chaque passage lit la page suivante (jusqu’à {int(cfg.get("pepite_pages_max", 5))}), là où
+      apparaissent les marques moins fréquentes. Quand une marque devient prometteuse, sa catégorie Vinted devient une
+      nouvelle recherche pour trouver ses voisines.</p>{queries_table(pep_queries)}</details></div>
     <div class="card"><h2>Signaux de tendance · 7 derniers jours</h2><p class="h2s">Catégories et publics qui tournent le mieux dans les annonces analysées récemment. Ce sont des signaux observés, pas une part officielle de Vinted.</p>{category_table(categories)}</div>
     <div class="card"><h2>Top tendances produit</h2><p class="h2s">Niches précises observées. Achat max = revente médiane − marge cible − risque d’invendu − coûts opérationnels. Les niches avec peu de données sont exclues.</p>{trend_table(trends)}</div>
     <div class="card"><h2>Marques à découvrir</h2><p class="h2s">Marques absentes de tes filtres, repérées dans l’exploration publique. Ce sont des pistes à tester : les favoris indiquent l’intérêt, pas une vente.</p>{candidate_table(candidates)}</div>

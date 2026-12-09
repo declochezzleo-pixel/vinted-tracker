@@ -11,7 +11,9 @@ from http.server import ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import helpers  # noqa: E402  (ajoute la racine du projet au chemin d'import)
 ROOT = helpers.ROOT
+T = helpers.T
 import server as S  # noqa: E402
+import pepites as P  # noqa: E402
 from browser_common import Run  # noqa: E402
 from test_pepites import Base  # noqa: E402
 
@@ -31,11 +33,21 @@ class Seed(Base):
         self.m.add("Petite", 600, [(i, 30, 3) for i in range(3000, 3004)], brand_id=77)
         self.seen("Gros", 5, brand_id=8, start=300)
         self.m.add("Gros", 400000, [(i, 30, 3) for i in range(4000, 4004)], brand_id=8)
-        self.tick(4)
+        self.measure_all()
         self.m.sold |= set(range(1000, 1022)) | set(range(2000, 2009))
         self.age(1.1)
-        self.tick(2)
+        self.verify_all()
         self.age(7)
+        # quelques passages de la recherche continue (pour la section « Comment l'outil cherche »)
+        T.save_config({"pepite_requete_pause_h": 0})
+        self.m.add_pool("Kiyo Studio", 3, brand_id=11, title="veste")
+        self.m.add_pool("Maison Lune", 2, brand_id=12, title="pull", start=61000)
+        for label in ("veste", "pull", "workwear"):
+            P.seed_queries(self.con)
+            self.con.execute("UPDATE pep_queries SET last_run=CASE WHEN label=? THEN NULL ELSE '9999' END", (label,))
+            P.discover(self.con, T.load_config(), self.client())
+        self.con.execute("UPDATE pep_queries SET last_run=NULL WHERE last_run='9999'")
+        self.con.commit()
 
 
 def main():
@@ -58,9 +70,14 @@ def main():
         check("pépites classées par score", names[:2] == ["Fulsap", "Atelier Noir"], str(names))
         check("grande marque absente", "Gros" not in card.inner_text())
         check("prix fiable affiché (≥ 8 ventes)", "€" in card.locator("tbody tr").first.inner_text())
-        check("en observation replié par défaut", not card.locator("details").evaluate("d=>d.open"))
-        card.locator("details summary").click()
-        check("en observation : marque et ventes encore nécessaires", "Petite" in card.locator("details").inner_text())
+        obs = card.locator("details").first
+        check("en observation replié par défaut", not obs.evaluate("d=>d.open"))
+        obs.locator("summary").click()
+        check("en observation : marque et ventes encore nécessaires", "Petite" in obs.inner_text())
+        how = card.locator("details").nth(1)
+        how.locator("summary").click()
+        check("explication de la recherche continue", "recherche à la fois" in how.inner_text())
+        check("recherches notées affichées", "veste" in how.inner_text() and "Nouvelles marques" in how.inner_text())
         run.snap("pepites")
         card.locator("tbody tr").first.locator("text=Créer le filtre").click()
         page.wait_for_load_state()

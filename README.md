@@ -101,11 +101,12 @@ Une pépite coche trois cases, toutes **mesurées** :
 
 Fonctionnement :
 
-- Les marques sont repérées dans ta collecte et l'exploration publique, sans requête supplémentaire.
+- **Recherche continue et adaptative de nouvelles marques** : l'outil lance des recherches une par une (types de produits, puis catégories des marques prometteuses, ajoutées automatiquement) et descend jusqu'à la page `pepite_pages_max` (5), là où apparaissent les marques moins fréquentes. Chaque recherche est notée selon ce qu'elle rapporte (nouvelles marques, marques en observation, pépites) : les plus productives repassent plus souvent, les autres restent essayées (`pepite_exploration`), avec au moins `pepite_requete_pause_h` (3 h) entre deux passages d'une même recherche. Détail sur la page : « Comment l'outil cherche de nouvelles marques ».
+- Les marques déjà vues dans ta collecte et l'exploration publique sont aussi reprises, sans requête supplémentaire.
 - Une requête par marque mesure son offre totale et prend son échantillon ; les annonces suivies sont ensuite vérifiées toutes les `pepite_verif_heures` (8 h).
 - Une marque est classée dès `pepite_resolues_min` annonces suivies jusqu'au bout (10) : vendues, retirées (« retirée » n'est jamais compté comme vendu) ou toujours en vente après 7 jours. Avant, elle reste « En observation », avec le nombre d'annonces encore nécessaires.
 - Score = demande (part vendue en moins de 7 j, vitesse, favoris) × rareté ; à demande égale, la marque la plus rare passe devant.
-- Rythme : une action toutes les `pepite_pause_s` (45 s), avec sa propre session Vinted (un 429 ici ne ralentit pas le flux direct) et une pause automatique sur erreur.
+- Rythme : une action toutes les `pepite_pause_s` (45 s), en rotation (vérifier, mesurer, découvrir), avec sa propre session Vinted (un 429 ici ne ralentit pas le flux direct) et une pause automatique sur erreur.
 - « Créer le filtre » crée un filtre strict par identifiant de marque quand il est connu.
 
 ## Flux direct

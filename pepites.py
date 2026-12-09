@@ -11,15 +11,21 @@ Une pépite coche trois cases, mesurées et non supposées :
   3. Prix fiable   : prix de vente affiché seulement avec assez de ventes observées (`pepite_ventes_prix`) ;
                      sinon « prix non fiable ».
 
-Fonctionnement : une seule action par tour (mesurer une marque, rafraîchir son échantillon ou vérifier
-quelques annonces), espacée de `pepite_pause_s`. Session Vinted propre : un 429 ici ne ralentit ni le flux
+Fonctionnement : une seule action par tour, espacée de `pepite_pause_s`, en rotation continue :
+vérifier quelques annonces suivies, mesurer une marque, ou chercher de nouvelles marques. La recherche est
+adaptative : chaque recherche (types de produits, puis catégories des marques prometteuses, ajoutées
+automatiquement) est notée selon ce qu'elle rapporte ; les plus productives repassent plus souvent, les
+autres restent essayées (UCB), et chaque passage lit la page suivante (jusqu'à `pepite_pages_max`), là où
+apparaissent les marques moins fréquentes. Session Vinted propre : un 429 ici ne ralentit ni le flux
 direct ni l'analyse. Les données vivent dans leurs propres tables : elles ne faussent pas tes filtres.
 """
+import json
 import math
 import re
 import statistics
 import time
 from datetime import timedelta
+from urllib.parse import urlencode
 
 import tracker as T
 
@@ -59,6 +65,17 @@ CREATE TABLE IF NOT EXISTS pep_items (
     status TEXT DEFAULT 'active',    -- active | sold | gone | reserved
     sold_at TEXT, checked_at TEXT
 );
+CREATE TABLE IF NOT EXISTS pep_queries (     -- recherches de découverte, notées selon ce qu'elles rapportent
+    key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,              -- base | categorie | type
+    label TEXT NOT NULL,
+    params TEXT NOT NULL,            -- paramètres d'URL Vinted (JSON)
+    page INTEGER DEFAULT 1,          -- prochaine page à lire (1 → pepite_pages_max, puis on recommence)
+    runs INTEGER DEFAULT 0,
+    brands_new INTEGER DEFAULT 0,    -- marques jamais vues trouvées par cette recherche
+    last_run TEXT,
+    created_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_pep_items_brand ON pep_items(brand_key);
 CREATE INDEX IF NOT EXISTS idx_pep_items_check ON pep_items(status, checked_at);
 """
@@ -70,6 +87,10 @@ def norm(name):
 
 def ensure(con):
     con.executescript(SCHEMA)
+    for table, col, typ in (("pep_brands", "source_query", "TEXT"), ("pep_items", "catalog_id", "INTEGER")):
+        cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        if col not in cols:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
 
 
 def mainstream(cfg):
@@ -152,11 +173,13 @@ def measure(con, cfg, v, row):
     added = 0
     if status == "observation":
         for d in parsed:
-            cur = con.execute("""INSERT OR IGNORE INTO pep_items (id, brand_key, title, price, favs, url, first_seen)
-                                 VALUES (?,?,?,?,?,?,?)""",
-                              (d["id"], row["key"], d["title"], d["price"], d["favs"], d["url"], stamp))
+            cur = con.execute("""INSERT OR IGNORE INTO pep_items (id, brand_key, title, price, favs, url, first_seen, catalog_id)
+                                 VALUES (?,?,?,?,?,?,?,?)""",
+                              (d["id"], row["key"], d["title"], d["price"], d["favs"], d["url"], stamp, d.get("catalog_id")))
             added += cur.rowcount
             con.execute("UPDATE pep_items SET favs=? WHERE id=? AND ? IS NOT NULL", (d["favs"], d["id"], d["favs"]))
+    if status == "observation":
+        derive_queries(con, row["key"])
     con.commit()
     return {"action": "mesure", "brand": row["name"], "supply": int(total), "status": status, "added": added}
 
@@ -204,6 +227,111 @@ def next_brand(con, cfg):
                           ORDER BY COALESCE(supply_at,'') LIMIT 1""", (later,)).fetchone()
 
 
+# ---------------------------------------------------------------- 4. chercher de nouvelles marques, en continu
+
+BASE_QUERIES = ("doudoune", "manteau", "veste", "blouson", "parka", "gilet", "pull", "cardigan", "sweat", "hoodie",
+                "chemise", "polo", "t-shirt", "jean", "pantalon", "short", "robe", "jupe", "sac", "sac à main",
+                "bottes", "chaussures", "baskets", "mocassins", "lunettes", "montre", "bijoux", "ceinture",
+                "veste vintage", "workwear", "outdoor", "made in italy", "made in france", "japonais")
+
+
+def _qkey(kind, params):
+    return kind + ":" + "&".join(f"{k}={v}" for k, v in sorted(params.items()))
+
+
+def add_query(con, kind, label, params):
+    ensure(con)
+    con.execute("""INSERT OR IGNORE INTO pep_queries (key, kind, label, params, created_at) VALUES (?,?,?,?,?)""",
+                (_qkey(kind, params), kind, label, json.dumps(params, ensure_ascii=False), T.iso(T.now())))
+
+
+def seed_queries(con):
+    ensure(con)
+    for q in BASE_QUERIES:
+        add_query(con, "base", q, {"search_text": q})
+
+
+def derive_queries(con, brand_key):
+    """Une marque prometteuse → ses catégories Vinted deviennent des recherches : les marques voisines
+    d'une pépite se trouvent souvent dans la même catégorie."""
+    labels = {}
+    try:
+        labels = {r[0]: r[1] for r in con.execute("SELECT vid, name FROM ref_labels WHERE kind='catalog'")}
+    except Exception:
+        pass
+    for r in con.execute("""SELECT catalog_id, COUNT(*) n FROM pep_items WHERE brand_key=? AND catalog_id IS NOT NULL
+                            GROUP BY catalog_id ORDER BY n DESC LIMIT 2""", (brand_key,)):
+        cid = int(r["catalog_id"])
+        add_query(con, "categorie", f"catégorie {labels.get(str(cid), '#' + str(cid))}", {"catalog[]": str(cid)})
+
+
+def query_value(con, q, total_runs, cfg):
+    """Note d'une recherche (UCB) : ce qu'elle a rapporté par passage + bonus aux recherches peu essayées.
+    Rapporte : nouvelle marque (0,2), marque en observation (1), pépite classée (3)."""
+    obs = con.execute("SELECT COUNT(*) FROM pep_brands WHERE source_query=? AND status='observation'",
+                      (q["key"],)).fetchone()[0]
+    reward = 0.2 * q["brands_new"] + obs + 3 * len(_RANKED_SOURCES.get(q["key"], ()))
+    runs = q["runs"] or 0
+    mean = reward / runs if runs else 0
+    explore = float(cfg.get("pepite_exploration", 1.0)) * math.sqrt(math.log(total_runs + 2) / (runs + 1))
+    return mean + explore
+
+
+_RANKED_SOURCES = {}   # recherche -> marques classées pépites (mis à jour par ranking())
+
+
+def pick_query(con, cfg):
+    seed_queries(con)
+    cooldown = T.iso(T.now() - timedelta(hours=float(cfg.get("pepite_requete_pause_h", 3))))
+    rows = con.execute("SELECT * FROM pep_queries WHERE COALESCE(last_run,'') <= ?", (cooldown,)).fetchall()
+    if not rows:
+        return None
+    total = con.execute("SELECT COALESCE(SUM(runs),0) FROM pep_queries").fetchone()[0]
+    return max(rows, key=lambda q: (query_value(con, q, total, cfg), -(q["runs"] or 0)))
+
+
+def discover(con, cfg, v):
+    """Une page d'une recherche choisie intelligemment ; chaque marque inconnue devient candidate."""
+    q = pick_query(con, cfg)
+    if q is None:
+        return None
+    params = json.loads(q["params"])
+    page = int(q["page"] or 1)
+    url = f"https://{DOMAIN}/catalog?" + urlencode(params)
+    _, api = T.url_to_params(url)
+    r = v.search(dict(api, per_page=96, page=page))
+    STATE["requests"] += 1
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}", T.retry_after(r))
+    items = [it for it in (r.json() or {}).get("items") or [] if not it.get("promoted")]
+    big = mainstream(cfg)
+    stamp = T.iso(T.now())
+    new_brands = []
+    for it in items:
+        try:
+            d = T.parse_item(it, v.base)
+        except (KeyError, TypeError, ValueError):
+            continue
+        key = norm(d["brand"])
+        if len(key) < 2 or key == "sans marque" or key in big:
+            continue
+        cur = con.execute("""INSERT OR IGNORE INTO pep_brands (key, name, brand_id, market_count, status, first_seen,
+                             source_query) VALUES (?,?,?,1,'candidat',?,?)""",
+                          (key, d["brand"].strip(), d.get("brand_id"), stamp, q["key"]))
+        if cur.rowcount:
+            new_brands.append(d["brand"].strip())
+        else:
+            con.execute("""UPDATE pep_brands SET market_count=market_count+1, brand_id=COALESCE(brand_id, ?)
+                           WHERE key=?""", (d.get("brand_id"), key))
+    max_pages = int(cfg.get("pepite_pages_max", 5))
+    nxt = 1 if (page >= max_pages or len(items) < 90) else page + 1
+    con.execute("""UPDATE pep_queries SET runs=runs+1, brands_new=brands_new+?, last_run=?, page=? WHERE key=?""",
+                (len(new_brands), stamp, nxt, q["key"]))
+    con.commit()
+    return {"action": "decouverte", "query": q["label"], "page": page, "new": len(new_brands),
+            "brands": new_brands[:5]}
+
+
 _clients = {}
 
 
@@ -227,15 +355,17 @@ def run_once(con, cfg, factory=None, force=False):
     sync_brands(con, cfg)
     v = client(cfg, factory)
     try:
+        # Rotation : vérifier les ventes, mesurer une marque, chercher de nouvelles marques. Si l'action du tour
+        # n'a rien à faire, on passe à la suivante : la découverte ne s'arrête jamais.
+        limit = int(cfg.get("pepite_verifs_par_tour", 3))
+        actions = (lambda: check_items(con, cfg, v, limit),
+                   lambda: (lambda row: measure(con, cfg, v, row) if row is not None else None)(next_brand(con, cfg)),
+                   lambda: discover(con, cfg, v))
         res = None
-        if STATE["tick"] % 2 == 0:
-            res = check_items(con, cfg, v, int(cfg.get("pepite_verifs_par_tour", 3)))
-        if res is None:
-            row = next_brand(con, cfg)
-            if row is not None:
-                res = measure(con, cfg, v, row)
-        if res is None:
-            res = check_items(con, cfg, v, int(cfg.get("pepite_verifs_par_tour", 3)))
+        for k in range(3):
+            res = actions[(STATE["tick"] + k) % 3]()
+            if res is not None:
+                break
         STATE.update(next_at=time.time() + pause, last_action=res, last_error=None)
         return {"ran": res is not None, **(res or {"reason": "rien à faire"})}
     except Exception as e:
@@ -300,6 +430,20 @@ def score(m, cfg, fav_ref):
     return round(100 * demand * (0.75 + 0.25 * max(0.0, rarity)))
 
 
+def top_queries(con, cfg, limit=6):
+    """Recherches les plus productives (pour montrer comment l'outil cherche)."""
+    ensure(con)
+    rows = con.execute("SELECT * FROM pep_queries WHERE runs > 0").fetchall()
+    out = []
+    for q in rows:
+        obs = con.execute("SELECT COUNT(*) FROM pep_brands WHERE source_query=? AND status='observation'",
+                          (q["key"],)).fetchone()[0]
+        out.append({"label": q["label"], "kind": q["kind"], "runs": q["runs"], "brands_new": q["brands_new"],
+                    "observation": obs, "pepites": len(_RANKED_SOURCES.get(q["key"], ())), "page": q["page"]})
+    out.sort(key=lambda x: (x["pepites"], x["observation"], x["brands_new"]), reverse=True)
+    return out[:limit]
+
+
 def ranking(con, cfg, limit=20):
     """(pépites classées, marques en observation, compteurs). Classées seulement avec assez d'annonces résolues."""
     ensure(con)
@@ -318,8 +462,15 @@ def ranking(con, cfg, limit=20):
             m["needed"] = max(0, min_res - m["resolved"])
             watching.append(m)
     ranked.sort(key=lambda m: (m["score"], m["sold7"]), reverse=True)
+    _RANKED_SOURCES.clear()
+    for m in ranked:
+        src = con.execute("SELECT source_query FROM pep_brands WHERE key=?", (m["key"],)).fetchone()[0]
+        if src:
+            _RANKED_SOURCES.setdefault(src, set()).add(m["key"])
     watching.sort(key=lambda m: (m["resolved"], m["tracked"]), reverse=True)
     counts = {r["status"]: r["n"] for r in con.execute("SELECT status, COUNT(*) n FROM pep_brands GROUP BY status")}
     counts["annonces"] = con.execute("SELECT COUNT(*) FROM pep_items").fetchone()[0]
     counts["verifiees"] = con.execute("SELECT COUNT(*) FROM pep_items WHERE checked_at IS NOT NULL").fetchone()[0]
+    counts["recherches"] = con.execute("SELECT COUNT(*) FROM pep_queries").fetchone()[0]
+    counts["passages"] = con.execute("SELECT COALESCE(SUM(runs),0) FROM pep_queries").fetchone()[0]
     return ranked[:limit], watching[:limit], counts

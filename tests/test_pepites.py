@@ -1,6 +1,7 @@
 """Pépites : marques peu connues à forte demande. Faux Vinted : offre par marque, annonces, pages vendues."""
 import json
 import threading
+from datetime import timedelta
 import unittest
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -18,9 +19,14 @@ class Market:
         self.sold, self.gone = set(), set()
         self.calls = []
         self.fail = []            # codes HTTP forcés pour les prochaines requêtes
+        self.pool = []            # annonces des recherches génériques : (id, marque, brand_id, catalog_id, titre)
 
-    def add(self, name, supply, items, brand_id=None):
-        self.brands[name] = {"id": brand_id, "supply": supply, "items": items}
+    def add_pool(self, brand, n, brand_id=None, catalog_id=None, title="veste", start=50000):
+        for i in range(n):
+            self.pool.append((start + i, brand, brand_id, catalog_id, f"{title} {brand}"))
+
+    def add(self, name, supply, items, brand_id=None, catalog=None):
+        self.brands[name] = {"id": brand_id, "supply": supply, "items": items, "catalog": catalog}
 
     def factory(self, domain, cfg):
         market = self
@@ -48,11 +54,19 @@ class Market:
                 name = next((n for n, b in market.brands.items()
                              if (bid and str(b["id"]) == str(bid)) or (not bid and n.lower() == params.get("search_text", "").lower())), None)
                 if not name:
-                    return Resp(200, {"items": [], "pagination": {"total_entries": 0}})
+                    cat = params.get("attribute_ids[catalog]")
+                    text = (params.get("search_text") or "").lower()
+                    hits = [x for x in market.pool if (cat and str(x[3]) == str(cat))
+                            or (not cat and text and text in x[4].lower())]
+                    p, per = int(params.get("page", 1)), int(params.get("per_page", 96))
+                    page = hits[(p - 1) * per: p * per]
+                    return Resp(200, {"items": [{"id": i, "title": tt, "price": "40", "brand_title": b, "brand_id": bid,
+                                                 "catalog_id": cid, "favourite_count": 3} for i, b, bid, cid, tt in page],
+                                      "pagination": {"total_entries": len(hits)}})
                 b = market.brands[name]
                 live = [x for x in b["items"] if x[0] not in market.sold | market.gone]
                 items = [{"id": i, "title": f"{name} veste", "price": str(p), "favourite_count": f,
-                          "brand_title": name, "brand_id": b["id"]} for i, p, f in live[:96]]
+                          "brand_title": name, "brand_id": b["id"], "catalog_id": b.get("catalog")} for i, p, f in live[:96]]
                 if not bid:   # recherche texte : du bruit d'autres marques
                     items.append({"id": 999999, "title": f"style {name}", "price": "5", "brand_title": "Autre"})
                 return Resp(200, {"items": items, "pagination": {"total_entries": b["supply"]}})
@@ -95,6 +109,22 @@ class Base(unittest.TestCase):
                                                        30, "EUR", "u", T.iso(T.now()), "active"))
         self.con.commit()
 
+    def client(self):
+        return P.client(T.load_config(), self.m.factory)
+
+    def measure_all(self):
+        """Mesure toutes les marques candidates (ou dues), indépendamment de la rotation des tours."""
+        cfg = T.load_config()
+        P.sync_brands(self.con, cfg)
+        for _ in range(100):
+            row = P.next_brand(self.con, cfg)
+            if row is None:
+                break
+            P.measure(self.con, cfg, self.client(), row)
+
+    def verify_all(self):
+        P.check_items(self.con, T.load_config(), self.client(), 10000)
+
     def tick(self, n=1):
         out = []
         for _ in range(n):
@@ -130,7 +160,7 @@ class Discovery(Base):
         self.seen("Bigbrand", 5, brand_id=7, start=100)
         self.m.add("Fulsap", 800, [(i, 40, 10) for i in range(10000, 10030)], brand_id=4242)
         self.m.add("Bigbrand", 250000, [(i, 40, 10) for i in range(20000, 20030)], brand_id=7)
-        self.tick(4)
+        self.measure_all()
         self.assertEqual(self.brand("fulsap")["status"], "observation")
         self.assertEqual(self.brand("fulsap")["supply"], 800)
         self.assertEqual(self.brand("bigbrand")["status"], "grand_public")
@@ -142,22 +172,23 @@ class Discovery(Base):
     def test_too_confidential_brands_are_set_aside_then_remeasured(self):
         self.seen("Microbrand", 5, brand_id=31)
         self.m.add("Microbrand", 120, [(i, 50, 30) for i in range(1000, 1010)], brand_id=31)
-        self.tick(1)
+        self.measure_all()
         self.assertEqual(self.brand("microbrand")["status"], "confidentielle")
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM pep_items").fetchone()[0], 0, "pas suivie")
-        self.tick(1)
-        self.assertEqual(len([c for c in self.m.calls if c[0] == "search"]), 1, "pas re-mesurée tout de suite")
+        self.measure_all()
+        brand_calls = [c for c in self.m.calls if c[0] == "search" and c[1].get("attribute_ids[brand]")]
+        self.assertEqual(len(brand_calls), 1, "pas re-mesurée tout de suite")
         # 15 jours plus tard, la marque a grandi : elle entre en observation
         self.m.brands["Microbrand"]["supply"] = 900
         self.con.execute("UPDATE pep_brands SET supply_at=strftime('%Y-%m-%dT%H:%M:%SZ', supply_at, '-15 days')")
         self.con.commit()
-        self.tick(2)
+        self.measure_all()
         self.assertEqual(self.brand("microbrand")["status"], "observation")
 
     def test_text_search_fallback_keeps_only_that_brand(self):
         self.seen("Sans Id", 5)
         self.m.add("Sans Id", 320, [(i, 25, 3) for i in range(30000, 30012)])
-        self.tick(1)
+        self.measure_all()
         row = self.brand("sans id")
         self.assertEqual((row["status"], row["supply_exact"]), ("observation", 0))
         ids = [r[0] for r in self.con.execute("SELECT id FROM pep_items")]
@@ -173,14 +204,14 @@ class Demand(Base):
         self.seen("Beta", 5, brand_id=2, start=100)
         self.m.add("Alpha", 600, [(i, 60 + i % 10, 25) for i in range(1000, 1030)], brand_id=1)
         self.m.add("Beta", 600, [(i, 60, 2) for i in range(2000, 2030)], brand_id=2)
-        self.tick(2)                                          # mesure + échantillon des deux marques
+        self.measure_all()                                    # mesure + échantillon des deux marques
         self.m.sold |= set(range(1000, 1020)) | {2000, 2001, 2002}
 
     def test_sales_are_verified_on_item_pages_then_ranked(self):
         self.setup_two_brands()
         self.assertEqual(P.ranking(self.con, T.load_config())[0], [], "rien de classé avant vérification")
         self.age(1.1)                                          # 26 h plus tard : vérifications dues
-        self.tick(2)
+        self.verify_all()
         sold = self.con.execute("SELECT COUNT(*) FROM pep_items WHERE status='sold'").fetchone()[0]
         self.assertEqual(sold, 23)
         self.age(7)                                            # les invendues dépassent 7 jours : résolues
@@ -200,10 +231,10 @@ class Demand(Base):
         self.seen("Moins", 5, brand_id=2, start=100)
         self.m.add("Rare", 350, [(i, 50, 10) for i in range(1000, 1020)], brand_id=1)
         self.m.add("Moins", 12000, [(i, 50, 10) for i in range(2000, 2020)], brand_id=2)
-        self.tick(2)
+        self.measure_all()
         self.m.sold |= set(range(1000, 1012)) | set(range(2000, 2012))
         self.age(1.1)
-        self.tick(2)
+        self.verify_all()
         self.age(7)
         ranked = P.ranking(self.con, T.load_config())[0]
         self.assertEqual([m["name"] for m in ranked], ["Rare", "Moins"])
@@ -211,10 +242,10 @@ class Demand(Base):
     def test_small_samples_stay_in_observation(self):
         self.seen("Mini", 5, brand_id=3)
         self.m.add("Mini", 400, [(i, 50, 30) for i in range(1000, 1004)], brand_id=3)
-        self.tick(1)
+        self.measure_all()
         self.m.sold |= {1000, 1001, 1002, 1003}
         self.age(1.1)
-        self.tick(2)
+        self.verify_all()
         ranked, watching, _ = P.ranking(self.con, T.load_config())
         self.assertEqual(ranked, [], "4 ventes sur 4 : pas assez pour classer")
         self.assertEqual(watching[0]["needed"], 6)
@@ -222,10 +253,10 @@ class Demand(Base):
     def test_withdrawn_listing_is_not_a_sale(self):
         self.seen("Alpha", 5, brand_id=1)
         self.m.add("Alpha", 300, [(i, 50, 5) for i in range(1000, 1012)], brand_id=1)
-        self.tick(1)
+        self.measure_all()
         self.m.gone |= set(range(1000, 1012))
         self.age(1.1)
-        self.tick(2)
+        self.verify_all()
         m = P.ranking(self.con, T.load_config())[0][0]
         self.assertEqual((m["sold"], m["resolved"]), (0, 12))
         self.assertLess(m["rate"], 0.1)
@@ -233,13 +264,105 @@ class Demand(Base):
     def test_new_listings_are_added_when_sample_refreshes(self):
         self.seen("Alpha", 5, brand_id=1)
         self.m.add("Alpha", 300, [(i, 50, 5) for i in range(1000, 1005)], brand_id=1)
-        self.tick(1)
+        self.measure_all()
         self.m.brands["Alpha"]["items"].insert(0, (1100, 55, 9))
-        self.tick(1)
+        self.measure_all()
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM pep_items").fetchone()[0], 5, "pas avant 12 h")
         self.age(0.6)
-        self.tick(2)
+        self.measure_all()
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM pep_items").fetchone()[0], 6)
+
+
+class ContinuousDiscovery(Base):
+    def setUp(self):
+        super().setUp()
+        T.save_config({"pepite_requete_pause_h": 0, "pepite_pages_max": 3, "pepite_exploration": 1.0})
+
+    def only(self, label):
+        """Ne garde qu'une recherche de base (les autres sont marquées comme lancées à l'instant)."""
+        P.seed_queries(self.con)
+        self.con.execute("UPDATE pep_queries SET last_run=? WHERE label!=?", (T.iso(T.now() + timedelta(days=1)), label))
+        self.con.commit()
+
+    def test_new_brands_found_with_their_source_mainstream_ignored(self):
+        self.m.add_pool("Kiyo Studio", 3, brand_id=11)
+        self.m.add_pool("Fulsap", 2, brand_id=4242, start=60000)
+        self.m.add_pool("Nike", 5, brand_id=53, start=70000)
+        self.m.add_pool("Sans marque", 4, start=80000)
+        self.only("veste")
+        res = P.discover(self.con, T.load_config(), self.client())
+        self.assertEqual(res["new"], 2)
+        rows = {r["key"]: r for r in self.con.execute("SELECT * FROM pep_brands")}
+        self.assertEqual(set(rows), {"kiyo studio", "fulsap"})
+        self.assertEqual(rows["kiyo studio"]["source_query"], "base:search_text=veste")
+        self.assertEqual(rows["kiyo studio"]["market_count"], 3)   # 3 annonces vues dans la page
+        q = self.con.execute("SELECT runs, brands_new, page FROM pep_queries WHERE label='veste'").fetchone()
+        self.assertEqual(tuple(q), (1, 2, 1), "moins de 90 annonces : on reste sur la page 1")
+
+    def test_reads_deeper_pages_then_wraps(self):
+        for k in range(300):                           # 300 annonces, une marque différente chacune
+            self.m.add_pool(f"Marque{k:03d}", 1, start=90000 + k)
+        self.only("veste")
+        pages = []
+        for _ in range(4):
+            self.con.execute("UPDATE pep_queries SET last_run=NULL WHERE label='veste'")
+            pages.append(P.discover(self.con, T.load_config(), self.client())["page"])
+        self.assertEqual(pages, [1, 2, 3, 1])
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM pep_brands").fetchone()[0], 288)
+
+    def test_promising_brand_adds_its_category_as_a_new_search(self):
+        self.seen("Fulsap", 5, brand_id=4242)
+        self.m.add("Fulsap", 800, [(i, 60, 20) for i in range(1000, 1010)], brand_id=4242, catalog=2050)
+        self.measure_all()
+        q = self.con.execute("SELECT * FROM pep_queries WHERE kind='categorie'").fetchone()
+        self.assertEqual(json.loads(q["params"]), {"catalog[]": "2050"})
+        self.m.add_pool("Voisine", 3, brand_id=12, catalog_id=2050)
+        self.con.execute("UPDATE pep_queries SET last_run=? WHERE kind!='categorie'", (T.iso(T.now() + timedelta(days=1)),))
+        self.con.commit()
+        res = P.discover(self.con, T.load_config(), self.client())
+        self.assertEqual((res["query"], res["new"]), ("catégorie #2050", 1))
+        self.assertEqual(self.brand("voisine")["source_query"], "categorie:catalog[]=2050")
+
+    def test_productive_searches_come_back_more_often_others_still_tried(self):
+        P.seed_queries(self.con)
+        cfg = T.load_config()
+        # jamais lancées : toutes à égalité, on essaie d'abord celles qui n'ont pas tourné
+        first = P.pick_query(self.con, cfg)
+        self.assertEqual(first["runs"], 0)
+        # toutes lancées 10 fois ; « workwear » a fait entrer 3 marques en observation
+        self.con.execute("UPDATE pep_queries SET runs=10, brands_new=2")
+        for k in range(3):
+            self.con.execute("""INSERT INTO pep_brands (key, name, status, first_seen, source_query)
+                                VALUES (?,?,'observation',?, 'base:search_text=workwear')""",
+                             (f"w{k}", f"W{k}", T.iso(T.now())))
+        self.con.commit()
+        self.assertEqual(P.pick_query(self.con, cfg)["label"], "workwear")
+        # une recherche jamais essayée garde sa chance (bonus d'exploration)
+        P.add_query(self.con, "type", "kimono", {"search_text": "kimono"})
+        self.con.execute("UPDATE pep_queries SET runs=60, brands_new=0 WHERE label!='kimono'")
+        self.con.execute("UPDATE pep_brands SET status='grand_public'")
+        self.assertEqual(P.pick_query(self.con, cfg)["label"], "kimono")
+        # sans exploration : seulement les meilleures
+        T.save_config({"pepite_exploration": 0})
+        self.con.execute("UPDATE pep_brands SET status='observation'")
+        self.assertEqual(P.pick_query(self.con, T.load_config())["label"], "workwear")
+
+    def test_same_search_waits_before_running_again(self):
+        T.save_config({"pepite_requete_pause_h": 3})
+        self.only("veste")
+        self.con.execute("UPDATE pep_queries SET last_run=NULL WHERE label='veste'")
+        self.assertIsNotNone(P.discover(self.con, T.load_config(), self.client()))
+        self.assertIsNone(P.discover(self.con, T.load_config(), self.client()), "pause de 3 h par recherche")
+
+    def test_rotation_never_stops_discovering(self):
+        for k in range(5):
+            self.seen(f"Cand{k}", 5, brand_id=100 + k, start=1000 * (k + 1))
+            self.m.add(f"Cand{k}", 500, [(100000 * (k + 1) + j, 50, 5) for j in range(3)], brand_id=100 + k)
+        self.m.add_pool("Nouvelle", 2, brand_id=999)
+        actions = [r.get("action") for r in self.tick(9)]
+        self.assertIn("decouverte", actions, "la découverte tourne même avec des marques à mesurer")
+        self.assertIn("mesure", actions)
+        self.assertGreaterEqual(actions.count("decouverte"), 2, str(actions))
 
 
 class Pacing(Base):
@@ -274,10 +397,10 @@ class Page(Base):
         self.m.add("Fulsap", 800, [(i, 60, 20) for i in range(1000, 1030)], brand_id=4242)
         self.seen("Watchme", 5, brand_id=77, start=200)
         self.m.add("Watchme", 500, [(i, 30, 2) for i in range(3000, 3003)], brand_id=77)
-        self.tick(2)
+        self.measure_all()
         self.m.sold |= set(range(1000, 1012))
         self.age(1.1)
-        self.tick(2)
+        self.verify_all()
         self.age(7)
         srv = ThreadingHTTPServer(("127.0.0.1", 0), S.Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -300,15 +423,17 @@ class Page(Base):
         self.assertNotIn("chat max", sec, "pas de prix d'achat max dans les pépites")
         self.assertNotIn("occasions", sec)
         self.assertIn("Fulsap #4242", form)            # filtre strict par identifiant de marque
+        self.assertIn("Comment l’outil cherche de nouvelles marques", sec)
+        self.assertIn("recherches de découverte", sec)
         self.assertIn("pepites", json.dumps(h.get("threads") or {"pepites": 1}))
 
     def test_unreliable_price_is_said_not_invented(self):
         self.seen("Peu", 5, brand_id=9)
         self.m.add("Peu", 400, [(i, 90, 5) for i in range(1000, 1012)], brand_id=9)
-        self.tick(1)
+        self.measure_all()
         self.m.sold |= {1000, 1001, 1002}
         self.age(1.1)
-        self.tick(2)
+        self.verify_all()
         self.age(7)
         m = P.ranking(self.con, T.load_config())[0][0]
         self.assertFalse(m["price_reliable"])

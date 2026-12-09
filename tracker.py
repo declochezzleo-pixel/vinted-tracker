@@ -73,6 +73,9 @@ DEFAULT_CONFIG = {
     "pepite_offre_max": 15000,       # au-delà de N annonces sur Vinted, la marque est « grand public »
     "pepite_offre_min": 300,         # en dessous, trop confidentielle (trop peu d'annonces pour acheter)
     "pepite_remesure_jours": 14,     # une marque confidentielle est re-mesurée après N jours
+    "pepite_pages_max": 5,           # découverte : pages lues par recherche avant de recommencer
+    "pepite_requete_pause_h": 3,     # découverte : délai minimal avant de relancer la même recherche
+    "pepite_exploration": 1.0,       # découverte : part d'essai des recherches peu tentées (0 = que les meilleures)
     "pepite_vues_min": 3,            # annonces vues avant de mesurer une marque
     "pepite_verifs_par_tour": 3,     # pages d'annonces vérifiées par tour
     "pepite_verif_heures": 8,        # délai avant de vérifier une annonce suivie (puis entre deux vérifications)

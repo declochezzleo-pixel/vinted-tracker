@@ -37,5 +37,8 @@
   "pepite_resolues_min": 10,
   "pepite_ventes_prix": 8,
   "pepite_offre_min": 300,
-  "pepite_remesure_jours": 14
+  "pepite_remesure_jours": 14,
+  "pepite_pages_max": 5,
+  "pepite_requete_pause_h": 3,
+  "pepite_exploration": 1.0
 }
