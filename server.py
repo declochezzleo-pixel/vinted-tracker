@@ -28,12 +28,20 @@ import filtres as F  # noqa: E402
 import bots as B  # noqa: E402
 import ui_filtres as UF  # noqa: E402
 import ui_opportunites as UO  # noqa: E402
+import ui_achat as UA  # noqa: E402
+import ui_settings as US  # noqa: E402
+from purchase.api import handle_purchase_api  # noqa: E402
+from purchase.worker import worker_loop as purchase_worker_loop  # noqa: E402
+from purchase import connect as purchase_connect  # noqa: E402
+from purchase.db import insert as purchase_insert, now_iso as purchase_now_iso  # noqa: E402
+from purchase.api import _client_payload as purchase_client_payload  # noqa: E402
 
 PORT = 8765
 LOGS = collections.deque(maxlen=300)
 STATE = {"running": False, "last_end": None, "next": None}
 WAKE = threading.Event()
 STARTED_AT = time.time()
+PURCHASE_CONNECT = purchase_connect
 
 
 def log(msg):
@@ -161,7 +169,8 @@ class Background:
         self.targets = {"analysis": lambda: worker(self.stop_event),
                         "live": lambda: L.run(log, stop=self.stop_event),
                         "exploration": lambda: exploration_worker(self.stop_event),
-                        "pepites": lambda: pepite_worker(self.stop_event)}
+                        "pepites": lambda: pepite_worker(self.stop_event),
+                        "purchase": lambda: purchase_worker_loop(log, self.stop_event)}
         # Un compteur par fil : un fil ajouté plus tard ne doit jamais faire planter le superviseur.
         self.restarts = {name: 0 for name in self.targets}
 
@@ -217,7 +226,7 @@ class Background:
                      "restarts": self.restarts["live"], "last_beat": live_beat,
                      "stalled": bool(live_beat and now - live_beat > live_stall)},
             **{name: {"alive": self.threads.get(name) is not None and self.threads[name].is_alive(),
-                      "restarts": self.restarts.get(name, 0)} for name in ("exploration", "pepites")},
+                      "restarts": self.restarts.get(name, 0)} for name in ("exploration", "pepites", "purchase")},
         }
 
 
@@ -862,6 +871,7 @@ def layout(con, active, title, body, msg="", kind="ok"):
   <a class="nav {'on' if active == '__feed' else ''}" href="/feed"><span class="t">Flux direct</span><span class="hdot {L.health()[0]}" id="hdot" title="{esc(L.health()[1])}"></span></a>
   <a class="nav {'on' if active == '__filters' else ''}" href="/filters"><span class="t">Filtres d'achat</span></a>
   <a class="nav {'on' if active == '__opportunities' else ''}" href="/opportunities"><span class="t">Opportunités</span></a>
+  <a class="nav {'on' if active == '__settings' else ''}" href="/settings"><span class="t">Réglages</span></a>
   <a class="nav {'on' if active == '__home' else ''}" href="/"><span class="t">Vue d'ensemble</span></a>
   <div class="navh">Trackers</div>
   {nav or '<div class="sub" style="padding:0 10px">Aucun tracker</div>'}
@@ -1223,6 +1233,7 @@ def page_feed(con, cfg):
       <label class="chk"><input type="checkbox" id="snd" checked> Son</label>
       <button class="btn" id="perm" type="button" hidden>Autoriser les notifications du navigateur</button>
       <button class="btn" id="notifToggle" type="button" aria-pressed="true">Notifications : activées</button>
+      <form method="post" action="/purchase/toggle" style="display:inline"><button class="btn" type="submit">Achat auto : {'activé' if cfg.get('purchase_enabled') else 'désactivé'}</button></form>
     </div>
     <div class="dpills" id="dpills" hidden></div>
     <p class="hint" id="nhint"></p>
@@ -1764,6 +1775,10 @@ class Handler(BaseHTTPRequestHandler):
             if not self.bot_route("GET"):
                 self.send_json({"error": "introuvable"}, 404)
             return
+        if u.path == "/api/purchase/connect/status":
+            client_id = q.get("client_id", "")
+            self.send_json(PURCHASE_CONNECT.status(client_id))
+            return
         cfg = T.load_config()
         con = T.db()
         try:
@@ -1810,6 +1825,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if u.path == "/feed":
                 html_ = page_feed(con, cfg)
+            elif u.path == "/purchase":
+                html_ = layout(con, "__purchase", "Achat auto", UA.page_purchase(con, cfg))
+            elif u.path == "/settings":
+                html_ = layout(con, "__settings", "Réglages", US.page_settings(con, cfg))
             elif u.path == "/":
                 html_ = page_home(con, cfg)
             elif u.path in ("/new", "/filters/new"):
@@ -1852,6 +1871,85 @@ class Handler(BaseHTTPRequestHandler):
         if origin and not origin.startswith(("http://localhost", "http://127.0.0.1")):
             return self.send_html("Refusé", 403)
         f = self.form()
+        if self.path == "/purchase/connect/start-form":
+            client_id = f.get("client_id", "")
+            con = T.db()
+            try:
+                PURCHASE_CONNECT.start(con, client_id)
+            finally:
+                con.close()
+            return self.redirect("/settings", "Fenêtre Vinted ouverte : connecte-toi manuellement, puis valide.")
+        if self.path == "/purchase/connect/finish-form":
+            client_id = f.get("client_id", "")
+            PURCHASE_CONNECT.finish(client_id)
+            import time as _time
+            state = None
+            for _ in range(10):
+                _time.sleep(0.5)
+                state = PURCHASE_CONNECT.consume(client_id)
+                if state:
+                    break
+            if state:
+                con = T.db()
+                try:
+                    PURCHASE_CONNECT.save_session(con, client_id, state)
+                finally:
+                    con.close()
+                return self.redirect("/settings", "Vinted est connecté et la session est chiffrée.")
+            return self.redirect("/settings", "Session non détectée : vérifie la connexion Vinted puis réessaie.", "err")
+        if self.path == "/purchase/connect/new":
+            name = (f.get("name") or "Mon compte Vinted").strip() or "Mon compte Vinted"
+            import secrets
+            client = purchase_client_payload({"name": name})
+            client["api_token"] = secrets.token_urlsafe(24)
+            now = purchase_now_iso()
+            client.update({"consent_accepted_at": None, "consent_text_version": None, "session_state": None,
+                           "session_updated_at": None, "created_at": now, "updated_at": now})
+            con = T.db()
+            try:
+                purchase_insert(con, "purchase_clients", client)
+                con.commit()
+                purchase_connect.start(con, client["id"])
+            finally:
+                con.close()
+            return self.redirect("/settings", "Fenêtre Vinted ouverte : connecte-toi manuellement.")
+        if self.path == "/api/purchase/connect/start":
+            client_id = f.get("client_id", "")
+            con = T.db()
+            try:
+                row = con.execute("SELECT id FROM purchase_clients WHERE id=?", (client_id,)).fetchone()
+                if not row:
+                    return self.send_json({"error": "client introuvable"}, 404)
+                return self.send_json(PURCHASE_CONNECT.start(con, client_id))
+            finally:
+                con.close()
+        if self.path == "/api/purchase/connect/finish":
+            client_id = f.get("client_id", "")
+            if PURCHASE_CONNECT.status(client_id).get("status") == "waiting":
+                PURCHASE_CONNECT.finish(client_id)
+                return self.send_json({"ok": True, "status": "capturing"}, 202)
+            state = PURCHASE_CONNECT.consume(client_id)
+            if not state:
+                return self.send_json({"error": "session Vinted non prête"}, 409)
+            con = T.db()
+            try:
+                PURCHASE_CONNECT.save_session(con, client_id, state)
+                return self.send_json({"ok": True})
+            finally:
+                con.close()
+        if self.path.startswith("/api/purchase/"):
+            con = T.db()
+            try:
+                if handle_purchase_api(self, con, log, "POST", self.path):
+                    return
+            finally:
+                con.close()
+        if self.path == "/purchase/toggle":
+            cfg_now = T.load_config()
+            enabled = not bool(cfg_now.get("purchase_enabled", False))
+            T.save_config({"purchase_enabled": enabled})
+            log("Achat automatique " + ("activé" if enabled else "désactivé"))
+            return self.redirect("/feed", "Achat automatique " + ("activé" if enabled else "désactivé") + ".")
         if self.path.startswith("/filters/") or self.path.startswith("/api/filters/"):
             return self.filters_post(f)
         if self.path == "/notifications":
@@ -1956,3 +2054,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
