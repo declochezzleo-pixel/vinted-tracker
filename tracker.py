@@ -65,6 +65,9 @@ DEFAULT_CONFIG = {
     "reco_ecart_min_eur": 3,         # écart minimal (ou 5 %) pour proposer de changer le prix max
     "frais_protection_pct": 5,       # frais de protection acheteur estimés : % du prix…
     "frais_protection_fixe": 0.7,    # … + montant fixe (€)
+    "niche_marge_cible_pct": 0.25,   # marge cible minimale pour le prix d'achat conseillé
+    "niche_risque_invendu_pct": 0.10,# réserve pour les pièces qui ne partent pas
+    "niche_couts_pct": 0.05,         # coûts opérationnels estimés
 }
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "

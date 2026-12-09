@@ -7,6 +7,7 @@ La collecte et la vérification tournent en arrière-plan tant que le site est l
 import collections
 import html
 import json
+import math
 import os
 import re
 import sqlite3
@@ -194,6 +195,100 @@ def duration(days):
 def med(xs):
     xs = [x for x in xs if x is not None]
     return statistics.median(xs) if xs else None
+
+
+NICHE_STOP = {"pull", "sweat", "veste", "homme", "femme", "taille", "neuf", "bon", "état",
+              "avec", "sans", "pour", "les", "des", "une", "the", "and", "xl", "xxl", "l", "m", "s"}
+PRODUCT_TYPES = ("doudoune", "manteau", "blouson", "veste", "parka", "gilet", "cardigan", "polo",
+                 "chemise", "pull", "sweat", "hoodie", "tshirt", "t-shirt", "jean", "pantalon",
+                 "short", "robe", "jupe", "sac", "bottes", "chaussures", "baskets", "derbies")
+PRODUCT_DETAIL_STOP = NICHE_STOP | {"ralph", "lauren", "polo", "moncler", "schott", "barbour", "lacoste"}
+
+
+def opportunity_rows(con, limit=30):
+    """Classe les niches observées localement, sans prétendre extrapoler tout Vinted.
+
+    Le score favorise une demande mesurée (vendues / annonces fermées), un délai
+    court et un volume suffisant. Les annonces encore actives restent visibles
+    comme indicateur d'offre, mais ne sont pas comptées comme ventes.
+    """
+    rows = con.execute("SELECT title, brand, price, status, first_seen, sold_at, tracker FROM items").fetchall()
+    groups = collections.defaultdict(list)
+    for r in rows:
+        brand = (r["brand"] or "Sans marque").strip()
+        groups[("marque", brand)].append(r)
+        words = re.findall(r"[A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9'-]{2,}", (r["title"] or "").lower())
+        for word in dict.fromkeys(words):
+            if word in NICHE_STOP or word.isdigit():
+                continue
+            groups[("mot", word)].append(r)
+    out = []
+    for (kind, name), rs in groups.items():
+        closed = [r for r in rs if r["status"] in ("sold", "unsold")]
+        sold = [r for r in rs if r["status"] == "sold"]
+        if len(sold) < 2 or len(closed) < 3:
+            continue
+        days = [(T.parse_iso(r["sold_at"]) - T.parse_iso(r["first_seen"])).total_seconds() / 86400
+                for r in sold if r["sold_at"]]
+        rate = len(sold) / len(closed)
+        speed = 1 / (1 + (med(days) or 30) / 7)
+        volume = min(1, math.log1p(len(sold)) / math.log1p(30))
+        score = round(100 * rate * speed * volume)
+        prices = [r["price"] for r in sold if r["price"] is not None]
+        out.append({"kind": kind, "name": name, "total": len(rs), "closed": len(closed), "sold": len(sold),
+                    "active": sum(r["status"] == "active" for r in rs), "rate": rate, "days": med(days),
+                    "price": med(prices), "score": score,
+                    "tracker": next((r["tracker"] for r in rs if r["tracker"]), None)})
+    out.sort(key=lambda x: (x["score"], x["sold"], x["rate"]), reverse=True)
+    return out[:limit]
+
+
+def product_trend_rows(con, cfg=None, limit=30):
+    """Niches produit fines : marque + type de pièce, avec prix d'achat conseillé."""
+    rows = con.execute("SELECT title, brand, price, status, first_seen, sold_at, tracker FROM items").fetchall()
+    groups = collections.defaultdict(list)
+    cfg = cfg or {}
+    for r in rows:
+        title = (r["title"] or "").lower()
+        types = [p for p in PRODUCT_TYPES if re.search(r"(?<![a-z])" + re.escape(p) + r"(?![a-z])", title)]
+        brand = (r["brand"] or "Sans marque").strip()
+        brand_words = set(re.findall(r"[a-zà-ÿ]+", brand.lower()))
+        details = [w for w in re.findall(r"[A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9'-]{2,}", title)
+                   if w not in PRODUCT_DETAIL_STOP and w not in brand_words and not w.isdigit()]
+        detail = " ".join(dict.fromkeys(details[:2]))
+        for typ in dict.fromkeys(types):
+            groups[(brand, typ, detail)].append(r)
+    out = []
+    for (brand, typ, detail), rs in groups.items():
+        closed = [r for r in rs if r["status"] in ("sold", "unsold")]
+        sold = [r for r in rs if r["status"] == "sold" and r["price"] is not None]
+        if len(sold) < 3 or len(closed) < 8:
+            continue
+        resale = med([r["price"] for r in sold])
+        days = []
+        for r in sold:
+            try:
+                if r["sold_at"] and r["first_seen"]:
+                    days.append((T.parse_iso(r["sold_at"]) - T.parse_iso(r["first_seen"])).total_seconds() / 86400)
+            except (TypeError, ValueError, OverflowError):
+                continue
+        rate = len(sold) / len(closed)
+        # Modèle explicite : marge cible + risque d'invendu + frais opérationnels.
+        target = float(cfg.get("niche_marge_cible_pct", 0.25))
+        risk = float(cfg.get("niche_risque_invendu_pct", 0.10))
+        costs = float(cfg.get("niche_couts_pct", 0.05))
+        buy = round(resale * max(0.05, 1 - target - risk - costs), 2)
+        margin = round(resale - buy, 2)
+        score = round(100 * rate * min(1, math.log1p(len(sold)) / math.log1p(20)) /
+                      (1 + (med(days) or 30) / 30))
+        label = f"{brand} · {typ}" + (f" · {detail}" if detail else "")
+        confidence = min(100, round(100 * min(1, len(sold) / 10) * min(1, len(closed) / 30)))
+        out.append({"name": label, "brand": brand, "type": typ, "detail": detail, "sold": len(sold),
+                    "closed": len(closed), "active": sum(r["status"] == "active" for r in rs),
+                    "rate": rate, "days": med(days), "resale": resale, "buy": buy,
+                    "margin": margin, "roi": margin / buy if buy else 0, "score": score, "confidence": confidence})
+    out.sort(key=lambda x: (x["score"], x["sold"], x["roi"]), reverse=True)
+    return out[:limit]
 
 
 def days_between(a, b):
@@ -533,6 +628,7 @@ def layout(con, active, title, body, msg="", kind="ok"):
   <a class="logo" href="/"><span class="mark">VT</span>Vinted Tracker</a>
   <a class="nav {'on' if active == '__feed' else ''}" href="/feed"><span class="t">Flux direct</span><span class="hdot {L.health()[0]}" id="hdot" title="{esc(L.health()[1])}"></span></a>
   <a class="nav {'on' if active == '__filters' else ''}" href="/filters"><span class="t">Filtres d'achat</span></a>
+  <a class="nav {'on' if active == '__opportunities' else ''}" href="/opportunities"><span class="t">Opportunités</span></a>
   <a class="nav {'on' if active == '__home' else ''}" href="/"><span class="t">Vue d'ensemble</span></a>
   <div class="navh">Trackers</div>
   {nav or '<div class="sub" style="padding:0 10px">Aucun tracker</div>'}
@@ -642,6 +738,48 @@ def page_home(con, cfg):
       {cards_block(all_cards[:12], with_filters=False)}</div>
     {logs_card()}"""
     return layout(con, "__home", "Vue d'ensemble", body)
+
+
+def page_opportunities(con, cfg):
+    rows = opportunity_rows(con, 40)
+    trends = product_trend_rows(con, cfg, 30)
+    brand = [r for r in rows if r["kind"] == "marque"]
+    words = [r for r in rows if r["kind"] == "mot"]
+    def table(data):
+        if not data:
+            return '<div class="empty">Pas encore assez de ventes mesurées. Laisse les filtres tourner pour construire une base fiable.</div>'
+        trs = []
+        for r in data:
+            q = quote(r["name"])
+            url = f"https://www.vinted.fr/catalog?search_text={quote(r['name'])}&order=newest_first"
+            trs.append(f'<tr><td><b>{esc(r["name"])}</b><br><span class="foot">{r["kind"]} · {r["active"]} actives</span></td>'
+                       f'<td class="n"><b>{r["score"]}/100</b></td><td class="n">{r["sold"]} / {r["closed"]}</td>'
+                       f'<td class="n">{pct(r["rate"])}</td><td class="n">{duration(r["days"])}</td>'
+                       f'<td class="n">{eur(r["price"])}</td><td><a class="btn" href="{url}" target="_blank">Ouvrir la recherche ↗</a></td></tr>')
+        return '<div class="table-scroll"><table><thead><tr><th>Niche</th><th class="n">Score</th><th class="n">Ventes / fermées</th><th class="n">Taux</th><th class="n">Délai médian</th><th class="n">Prix vendu</th><th></th></tr></thead><tbody>'+''.join(trs)+'</tbody></table></div>'
+    def trend_table(data):
+        if not data:
+            return '<div class="empty">Pas encore assez de ventes par type de produit.</div>'
+        trs = []
+        for r in data:
+            url = f"https://www.vinted.fr/catalog?search_text={quote(r['brand']+' '+r['type'])}&order=newest_first"
+            trs.append(f'<tr><td><b>{esc(r["name"])}</b><br><span class="foot">{r["active"]} actives · confiance {r["confidence"]}% · score {r["score"]}/100</span></td>'
+                       f'<td class="n"><b>{r["sold"]}</b> / {r["closed"]}</td><td class="n">{pct(r["rate"])}</td>'
+                       f'<td class="n">{eur(r["resale"])}</td><td class="n"><b>{eur(r["buy"])}</b></td>'
+                       f'<td class="n"><span class="pos">+{eur(r["margin"])}</span><br><span class="foot">ROI {pct(r["roi"])}</span></td>'
+                       f'<td class="n">{duration(r["days"])}</td><td><a class="btn" href="{url}" target="_blank">Tester ↗</a></td></tr>')
+        return '<div class="table-scroll"><table><thead><tr><th>Produit précis</th><th class="n">Ventes / fermées</th><th class="n">Taux</th><th class="n">Revente médiane</th><th class="n">Achat max conseillé</th><th class="n">Marge / ROI</th><th class="n">Délai</th><th></th></tr></thead><tbody>'+''.join(trs)+'</tbody></table></div>'
+    body = f'''<div class="top"><div><h1>Opportunités de niches</h1>
+      <p class="sub">Classement construit sur les annonces et ventes réellement observées dans ta collecte.</p></div>
+      <a class="btn" href="/filters/new">+ Créer un filtre</a></div>
+    <div class="warn">Le score est un signal local, pas une vision exhaustive de Vinted. Plus les filtres collectent longtemps, plus les recommandations deviennent fiables.</div>
+    <div class="kpis"><div class="kpi hl"><span>Meilleure marque</span><b>{esc(brand[0]["name"]) if brand else '—'}</b><small>{brand[0]["score"] if brand else '—'}/100</small></div>
+    <div class="kpi"><span>Meilleur mot-clé</span><b>{esc(words[0]["name"]) if words else '—'}</b><small>{words[0]["score"] if words else '—'}/100</small></div>
+    <div class="kpi"><span>Niches classées</span><b>{len(rows)}</b><small>avec au moins 2 ventes</small></div></div>
+    <div class="card"><h2>Top tendances produit</h2><p class="h2s">Niches précises observées. Achat max = revente médiane − marge cible − risque d’invendu − coûts opérationnels. Les niches avec peu de données sont exclues.</p>{trend_table(trends)}</div>
+    <div class="card"><h2>Marques à surveiller</h2><p class="h2s">Demande mesurée, vitesse de vente et prix de revente.</p>{table(brand)}</div>
+    <div class="card"><h2>Mots-clés à tester</h2><p class="h2s">Les termes qui reviennent dans les annonces vendues avec un signal suffisant.</p>{table(words)}</div>'''
+    return layout(con, "__opportunities", "Opportunités", body)
 
 
 def page_tracker(con, cfg, name):
@@ -1414,6 +1552,8 @@ class Handler(BaseHTTPRequestHandler):
                 html_ = layout(con, "__filters", "Modifier un filtre", UF.page_form(con, cfg, editing=q["name"]))
             elif u.path == "/filters":
                 html_ = layout(con, "__filters", "Filtres d'achat", UF.page_list(con, cfg))
+            elif u.path == "/opportunities":
+                html_ = page_opportunities(con, cfg)
             elif u.path == "/t":
                 html_ = page_tracker(con, cfg, q.get("name", ""))
                 if html_ is None:
