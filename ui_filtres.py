@@ -298,7 +298,21 @@ def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None):
     statuses = B.statuses(con)
     base_url = F.url_from_criteria(c) if (row or c.get("extra") or any(c.get(k) for k in F.LIST_KEYS)) else ""
     folder_opts = "".join(f'<option value="{esc(x)}">' for x in F.folders(con))
-    brand_opts = "".join(f'<option value="{esc(n)} #{esc(i)}">' for i, n in F.suggestions(con, "brand"))
+    # Référentiel Vinted appris : identifiants importés + marques rencontrées
+    # dans toutes les annonces collectées, pas uniquement dans les filtres existants.
+    known_brands = F.suggestions(con, "brand", limit=5000)
+    known_names = {str(n).casefold() for _, n in known_brands}
+    for r in con.execute("""SELECT DISTINCT brand FROM items
+                            WHERE brand IS NOT NULL AND TRIM(brand)!=''
+                            ORDER BY brand COLLATE NOCASE LIMIT 5000"""):
+        name = str(r["brand"]).strip()
+        if name.casefold() not in known_names:
+            known_brands.append((None, name))
+            known_names.add(name.casefold())
+    brand_opts = "".join(
+        f'<option value="{esc(n)}{" #"+esc(i) if i else ""}">'
+        for i, n in known_brands
+    )
     size_opts = "".join(f'<option value="{esc(n)} #{esc(i)}">' for i, n in F.suggestions(con, "size"))
     cat_opts = F.suggestions(con, "catalog")
     extra_cats = [(i, F.labels(con, "catalog").get(i, f"#{i}")) for i in c.get("catalog") or [] if i not in dict(cat_opts)]
@@ -364,7 +378,7 @@ def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None):
       <label for="bt">Marques</label>
       <div class="tagbox" data-name="brand">{_tags(con, 'brand', c.get('brand') or [], meta)}
         <input id="bt" list="brands" placeholder="Tape une marque…"><datalist id="brands">{brand_opts}</datalist></div>
-      <p class="h2s">Les suggestions « Nom #id » filtrent par identifiant Vinted (strict). Une marque inconnue est cherchée dans le texte.</p>
+      <p class="h2s">Commence à taper pour rechercher parmi les marques référencées ou déjà détectées. « Nom #id » utilise l’identifiant Vinted strict ; les autres noms sont recherchés dans le texte.</p>
       <label>État</label><div class="picks">{_picks('status', F.ETATS, [str(x) for x in c.get('status') or []])}</div>
       <label for="st">Tailles</label>
       <div class="tagbox" data-name="size">{_tags(con, 'size', c.get('size') or [], meta)}

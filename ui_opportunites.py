@@ -223,9 +223,12 @@ function draw(){const L=visible();$('#opcards').innerHTML=L.map(card).join('');$
    n.onkeydown=ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();select(n.dataset.k);}};});}
 $$('#optabs [data-f]').forEach(t=>t.onclick=()=>{F=t.dataset.f;$$('#optabs [data-f]').forEach(x=>x.setAttribute('aria-selected',x===t));draw();});
 $$('.op-k').forEach(k=>k.onclick=()=>{const t=document.querySelector(`#optabs [data-f="${k.dataset.src}"]`);if(t)t.click();});
-$('#opq').oninput=ev=>{Q=ev.target.value.toLowerCase().trim();draw();};
-$('#opsort').onchange=ev=>{S=ev.target.value;draw();};
-$('#opp').oninput=ev=>{PMIN=+ev.target.value;$('#oppv').textContent=PMIN+' €';draw();};
+// Les contrôles peuvent être absents pendant une restauration de page.
+// Une référence manquante ne doit pas empêcher toute la page de s'ouvrir.
+const opq=$('#opq'), opsort=$('#opsort'), opp=$('#opp'), oppv=$('#oppv');
+if(opq)opq.oninput=ev=>{Q=ev.target.value.toLowerCase().trim();draw();};
+if(opsort)opsort.onchange=ev=>{S=ev.target.value;draw();};
+if(opp)opp.oninput=ev=>{PMIN=+ev.target.value;if(oppv)oppv.textContent=PMIN+' €';draw();};
 draw();})();"""
 
 
