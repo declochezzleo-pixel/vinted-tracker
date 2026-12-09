@@ -89,6 +89,25 @@ POST /api/bots/<vtools|kops>/hits    {"hits": [{"filter": "…", "id": 123, "url
 
 Chaque modification d'un filtre (critères, activation) augmente sa révision ; le bot est « à jour » quand il a confirmé la dernière. Une erreur renvoyée par `ack` s'affiche sur le filtre et dans l'en-tête. Ajouter un bot = une entrée dans `bots.ADAPTERS`.
 
+## Pépites (page Opportunités)
+
+But : trouver des **marques peu connues mais très demandées**, celles que personne ne surveille encore (pas Nike, Carhartt, Zara…).
+
+Une pépite coche trois cases, toutes **mesurées** :
+
+1. **Peu connue** : peu d'annonces de la marque sur Vinted au total (au plus `pepite_offre_max`, 15 000 par défaut). Les grandes marques de `marques_grand_public` (liste modifiable) sont exclues d'office.
+2. **Forte demande** : l'outil suit un échantillon des annonces récentes de chaque marque et vérifie leur page. Il mesure la part vendue en moins de 7 jours, le délai médian et les favoris par annonce (comparés aux autres marques suivies).
+3. **Prix de vente fiable** : prix médian et fourchette affichés seulement à partir de `pepite_ventes_prix` ventes (8) ; sinon « prix non fiable ».
+
+Fonctionnement :
+
+- Les marques sont repérées dans ta collecte et l'exploration publique, sans requête supplémentaire.
+- Une requête par marque mesure son offre totale et prend son échantillon ; les annonces suivies sont ensuite vérifiées toutes les `pepite_verif_heures` (8 h).
+- Une marque est classée dès `pepite_resolues_min` annonces suivies jusqu'au bout (10) : vendues, retirées (« retirée » n'est jamais compté comme vendu) ou toujours en vente après 7 jours. Avant, elle reste « En observation », avec le nombre d'annonces encore nécessaires.
+- Score = demande (part vendue en moins de 7 j, vitesse, favoris) × rareté ; à demande égale, la marque la plus rare passe devant.
+- Rythme : une action toutes les `pepite_pause_s` (45 s), avec sa propre session Vinted (un 429 ici ne ralentit pas le flux direct) et une pause automatique sur erreur.
+- « Créer le filtre » crée un filtre strict par identifiant de marque quand il est connu.
+
 ## Flux direct
 
 - **Nouveauté** = annonce plus récente que la plus récente déjà vue pour ce filtre. Au lancement (et à l'ajout d'un filtre), une première lecture fixe ce repère sans rien signaler : les annonces déjà en ligne ne déclenchent jamais d'alerte.
@@ -118,10 +137,11 @@ python3 -m pip install -r requirements-dev.txt && python3 -m playwright install 
 python3 tests/browser_notifications.py                 # scénarios navigateur
 python3 tests/browser_filters.py
 python3 tests/browser_domains.py
+python3 tests/browser_opportunities.py
 VT_ARTIFACTS=artifacts python3 tests/browser_filters.py  # + captures, trace Playwright, console, resultats.json
 ```
 
-La CI GitHub (`.github/workflows/tests.yml`) lance à chaque push : compilation, pyflakes, tests unitaires et API, puis les trois scénarios navigateur dans Chromium. Les artefacts « diagnostic-navigateur » (captures des états clés, capture de chaque vérification ratée, trace Playwright, journal de console) sont conservés 14 jours, et le résumé de chaque scénario s'affiche dans l'onglet de l'exécution.
+La CI GitHub (`.github/workflows/tests.yml`) lance à chaque push : compilation, pyflakes, tests unitaires et API, puis les quatre scénarios navigateur dans Chromium. Les artefacts « diagnostic-navigateur » (captures des états clés, capture de chaque vérification ratée, trace Playwright, journal de console) sont conservés 14 jours, et le résumé de chaque scénario s'affiche dans l'onglet de l'exécution.
 
 ## Réglages (`config.json`)
 
