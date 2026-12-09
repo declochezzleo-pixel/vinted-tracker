@@ -7,7 +7,6 @@ fausser les statistiques d'un filtre personnel. Une annonce active observée ici
 ne devient jamais automatiquement une vente confirmée.
 """
 import time
-from datetime import datetime, timezone
 
 import tracker as T
 
