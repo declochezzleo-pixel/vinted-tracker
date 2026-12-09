@@ -89,6 +89,12 @@ POST /api/bots/<vtools|kops>/hits    {"hits": [{"filter": "…", "id": 123, "url
 
 Chaque modification d'un filtre (critères, activation) augmente sa révision ; le bot est « à jour » quand il a confirmé la dernière. Une erreur renvoyée par `ack` s'affiche sur le filtre et dans l'en-tête. Ajouter un bot = une entrée dans `bots.ADAPTERS`.
 
+## Page Opportunités
+
+Les marques d'abord, en cartes : **uniquement des marques absentes de tes filtres** (nom de filtre, mots recherchés ou marque ciblée par identifiant, y compris les variantes comme « Barbour International »), hors grandes marques et hors marques à moins de 25 € de prix médian.
+Chaque carte indique sa source (Pépite = ventes vérifiées, Vendue dans ta collecte, En observation, Signal = offre et favoris sans vente mesurée), un score, la part vendue en moins de 7 jours, la rareté sur Vinted, le prix médian, le délai et les favoris, avec « Créer le filtre » et « Vinted ».
+Graphique Demande × rareté cliquable, filtres par type, recherche, tri, curseur de prix minimum et panneau de détail. Produits, catégories, mots-clés et fonctionnement de la recherche sont repliés en bas de page.
+
 ## Pépites (page Opportunités)
 
 But : trouver des **marques peu connues mais très demandées**, celles que personne ne surveille encore (pas Nike, Carhartt, Zara…).

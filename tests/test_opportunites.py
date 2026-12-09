@@ -5,7 +5,7 @@ import urllib.request
 from datetime import timedelta
 from http.server import ThreadingHTTPServer
 
-from helpers import T, TempEnv
+from helpers import T, TempEnv, add_tracker, op_data
 import pepites as P
 import server as S
 from test_pepites import Base as PepBase
@@ -88,24 +88,45 @@ class Tables(unittest.TestCase):
         brands = self.names([r for r in S.opportunity_rows(self.con, 40, T.load_config()) if r["kind"] == "marque"])
         self.assertIn("Cheapo", brands)
 
-    def test_page_default_and_toggle(self):
+    def get(self, path):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), S.Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
-        base = f"http://127.0.0.1:{srv.server_address[1]}"
         try:
-            html = urllib.request.urlopen(base + "/opportunities", timeout=10).read().decode()
-            big = urllib.request.urlopen(base + "/opportunities?grandes=1", timeout=10).read().decode()
+            return urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}{path}", timeout=10).read().decode()
         finally:
             srv.shutdown()
             srv.server_close()
-        tables = html.split("Signaux de tendance", 1)[1]
-        for b in ("Ralph Lauren", "Barbour", "Schott", "Cheapo"):
-            self.assertNotIn(f"<b>{b}", tables, b)
-        self.assertIn("<b>Fulsap", tables)
-        self.assertIn("prix médian atteint 25 €", html)
+
+    def test_page_brands_first_default_and_toggle(self):
+        html = self.get("/opportunities")
+        names = {b["name"] for b in op_data(html)}
+        self.assertEqual(names, {"Fulsap"})
+        self.assertIn("d’au moins 25 €", html)
         self.assertIn("Afficher aussi les grandes marques", html)
-        self.assertIn("<b>Ralph Lauren", big.split("Signaux de tendance", 1)[1])
-        self.assertIn("Masquer les grandes marques", big)
+        self.assertLess(html.index('id="opcards"'), html.index("Produits précis qui se vendent"), "marques en premier")
+        big = {b["name"] for b in op_data(self.get("/opportunities?grandes=1"))}
+        self.assertEqual(big, {"Fulsap", "Ralph Lauren", "Barbour", "Schott"})
+        self.assertNotIn("Cheapo", big)
+
+    def test_brands_already_in_my_filters_are_not_proposed(self):
+        add_tracker(self.con, "Mes Fulsap", "https://www.vinted.fr/catalog?search_text=fulsap%20veste")
+        self.assertEqual(op_data(self.get("/opportunities")), [])
+        trends = S.product_trend_rows(self.con, T.load_config(), 30)
+        self.assertEqual(trends, [], "pas de produit d'une marque déjà suivie")
+
+    def test_brand_targeted_by_id_is_excluded(self):
+        import filtres as F
+        F.remember_labels(self.con, "brand", {"4242": "Fulsap"})
+        add_tracker(self.con, "Strict", "https://www.vinted.fr/catalog?brand_ids[]=4242")
+        self.assertEqual(op_data(self.get("/opportunities")), [])
+
+    def test_cards_carry_what_the_ui_needs(self):
+        b = op_data(self.get("/opportunities"))[0]
+        for k in ("name", "source", "score", "rate", "days", "price", "supply", "rarity", "create", "vinted",
+                  "source_label", "confidence"):
+            self.assertIn(k, b)
+        self.assertEqual(b["source"], "collecte")
+        self.assertTrue(b["create"].startswith("/filters/new?discover=Fulsap"))
 
 
 class PepitesPrice(PepBase):

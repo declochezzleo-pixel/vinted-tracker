@@ -6,7 +6,7 @@ import unittest
 import urllib.request
 from http.server import ThreadingHTTPServer
 
-from helpers import T, TempEnv
+from helpers import T, TempEnv, op_data
 import pepites as P
 import server as S
 
@@ -412,19 +412,17 @@ class Page(Base):
         finally:
             srv.shutdown()
             srv.server_close()
-        sec = html.split("Pépites · marques peu connues", 1)[1].split("Signaux de tendance", 1)[0]
-        self.assertIn("<b>Fulsap</b>", sec)
-        self.assertIn("/filters/new?discover=Fulsap&amp;brand_id=4242", sec)
-        self.assertIn("brand_ids[]=4242", sec)
-        self.assertIn("entre 300 et 15\u202f000 annonces", sec)    # seuils affichés, format français
-        self.assertNotIn("20.0", sec)
-        self.assertIn("En observation (1)", sec)
-        self.assertIn("Watchme", sec)
-        self.assertNotIn("chat max", sec, "pas de prix d'achat max dans les pépites")
-        self.assertNotIn("occasions", sec)
+        cards = {c["name"]: c for c in op_data(html)}
+        self.assertEqual(cards["Fulsap"]["source"], "pepite")
+        self.assertEqual(cards["Fulsap"]["create"], "/filters/new?discover=Fulsap&brand_id=4242")
+        self.assertIn("brand_ids[]=4242", cards["Fulsap"]["vinted"])
+        self.assertEqual(cards["Watchme"]["source"], "observation")
+        self.assertEqual(cards["Watchme"]["needed"], 7)
+        self.assertNotIn("buy", cards["Fulsap"], "pas de prix d'achat max")
+        self.assertIn("entre 300 et 15\u202f000 annonces", html)       # seuils affichés, format français
         self.assertIn("Fulsap #4242", form)            # filtre strict par identifiant de marque
-        self.assertIn("Comment l’outil cherche de nouvelles marques", sec)
-        self.assertIn("recherches de découverte", sec)
+        self.assertIn("Comment l’outil cherche de nouvelles marques", html)
+        self.assertIn("recherches (", html)
         self.assertIn("pepites", json.dumps(h.get("threads") or {"pepites": 1}))
 
     def test_unreliable_price_is_said_not_invented(self):
@@ -444,7 +442,8 @@ class Page(Base):
         finally:
             srv.shutdown()
             srv.server_close()
-        self.assertIn("prix non fiable", html)
+        self.assertIn("prix non fiable", html)          # texte de la carte quand le prix n'est pas fiable
+        self.assertIsNone({c["name"]: c for c in op_data(html)}["Peu"]["price"])
 
 
 class Supervisor(unittest.TestCase):

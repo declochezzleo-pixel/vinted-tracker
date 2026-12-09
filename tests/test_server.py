@@ -69,7 +69,7 @@ class ServerCase(unittest.TestCase):
     def test_pages_render(self):
         for path, marker in (("/", "Vue d'ensemble"), ("/feed", "Flux direct"), ("/filters", "Carhartt homme"),
                              ("/new", "Ce filtre suivra"), ("/t?name=Carhartt%20homme", "Prix qui se vendent"),
-                             ("/opportunities", "Top tendances produit")):
+                             ("/opportunities", "Demande × rareté")):
             code, html, _ = self.get(path)
             self.assertEqual(code, 200, path)
             self.assertIn(marker, html, path)
