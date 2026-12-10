@@ -32,6 +32,7 @@ import ui_dashboard as UD  # noqa: E402
 import orders as ORD  # noqa: E402
 import ui_achat as UA  # noqa: E402
 import ui_settings as US  # noqa: E402
+import marques as M  # noqa: E402
 from purchase.api import handle_purchase_api  # noqa: E402
 from purchase.worker import worker_loop as purchase_worker_loop  # noqa: E402
 from purchase import connect as purchase_connect  # noqa: E402
@@ -2177,6 +2178,8 @@ def main():
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     # Analyse des ventes et flux direct : deux fils indépendants, supervisés (relancés s'ils meurent).
     bg = Background().start()
+    # Catalogue complet des marques Vinted pour le champ « Marques » (rafraîchi chaque semaine).
+    M.lancer_en_fond(log)
     log(f"Site lancé sur http://localhost:{PORT}")
     try:
         srv.serve_forever()

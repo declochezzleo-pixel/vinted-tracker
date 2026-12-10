@@ -299,7 +299,7 @@ def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None):
     folder_opts = "".join(f'<option value="{esc(x)}">' for x in F.folders(con))
     # Référentiel Vinted appris : identifiants importés + marques rencontrées
     # dans toutes les annonces collectées, pas uniquement dans les filtres existants.
-    known_brands = F.suggestions(con, "brand", limit=5000)
+    known_brands = F.suggestions(con, "brand", limit=50000)
     known_names = {str(n).casefold() for _, n in known_brands}
     for r in con.execute("""SELECT DISTINCT brand FROM items
                             WHERE brand IS NOT NULL AND TRIM(brand)!=''
