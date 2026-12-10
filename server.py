@@ -1554,6 +1554,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def vinted_link_code(self):
+        """Code de liaison pour l'extension : seulement depuis une extension Chrome, sur localhost."""
+        from purchase import link as PL
+        host = (self.headers.get("Host") or "").lower()
+        origin = self.headers.get("Origin") or ""
+        # Une extension avec accès à localhost envoie Sec-Fetch-Site: none sans Origin ; une page web, elle,
+        # envoie toujours son Origin (cross-site) : elle est refusée.
+        from_ext = origin.startswith("chrome-extension://") or (
+            not origin and self.headers.get("Sec-Fetch-Site") == "none" and self.headers.get("Sec-Fetch-Mode") == "cors")
+        if not host.startswith(("localhost", "127.0.0.1")) or not from_ext:
+            return self.send_json({"error": "réservé à l'extension de liaison"}, 403)
+        con = T.db()
+        try:
+            return self.send_json({"code": PL.default_code(con)})
+        finally:
+            con.close()
+
     def vinted_link(self):
         """Reçoit la session Vinted du vrai Chrome (extension de liaison) et la chiffre en base."""
         from purchase import link as PL
@@ -1847,6 +1864,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(data)
                 return
+            if u.path == "/api/vinted-link/code":   # l'extension de liaison récupère seule son code
+                return self.vinted_link_code()
             if u.path == "/feed":
                 html_ = page_feed(con, cfg)
             elif u.path == "/purchase":

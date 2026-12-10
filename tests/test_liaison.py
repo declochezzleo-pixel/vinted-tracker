@@ -91,7 +91,8 @@ class Liaison(unittest.TestCase):
         self.assertIn("cookies", manifest["permissions"])
         self.assertTrue(all("vinted.fr" in h or "localhost" in h or "127.0.0.1" in h for h in manifest["host_permissions"]))
         html = urllib.request.urlopen(self.base + "/settings", timeout=10).read().decode()
-        self.assertIn("Télécharger l’extension", html)
+        self.assertIn("extension-vinted", html)
+        self.assertIn("La liaison se fait toute seule", html)
         self.assertIn("x" * 32, html)
         self.assertIn("Pas encore relié", html)
 
@@ -101,6 +102,29 @@ class Liaison(unittest.TestCase):
         blob = encrypt_json({"a": 1})
         self.assertEqual(oct(os.stat(C.KEY_FILE).st_mode & 0o777), "0o600")
         self.assertEqual(decrypt_json(blob), {"a": 1}, "même clé relue au second usage")
+
+    def get_code(self, headers):
+        req = urllib.request.Request(self.base + "/api/vinted-link/code", headers=headers)
+        try:
+            r = urllib.request.urlopen(req, timeout=10)
+            return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, None
+
+    def test_extension_gets_code_web_pages_do_not(self):
+        ok, js = self.get_code({"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "cors"})
+        self.assertEqual((ok, js["code"]), (200, "x" * 32))
+        self.assertEqual(self.get_code({"Origin": "chrome-extension://abc"})[0], 200)
+        self.assertEqual(self.get_code({"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site",
+                                        "Sec-Fetch-Mode": "cors"})[0], 403)
+        self.assertEqual(self.get_code({"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate"})[0], 403)
+
+    def test_profile_created_for_extension_when_none(self):
+        self.con.execute("DELETE FROM purchase_clients")
+        self.con.commit()
+        code = PL.default_code(self.con)
+        self.assertEqual(PL.client_for_code(self.con, code)["name"], "Mon compte Vinted")
+        self.assertEqual(PL.default_code(self.con), code, "un seul profil, même code")
 
     def test_code_created_when_missing(self):
         self.con.execute("UPDATE purchase_clients SET api_token=NULL")

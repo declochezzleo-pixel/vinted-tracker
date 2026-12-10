@@ -7,8 +7,15 @@ async function vintedCookies() {
   return all.filter(c => c.domain.endsWith("vinted.fr"));
 }
 
+async function trackerCode() {
+  // Le tracker donne son code à l'extension (localhost seulement) : rien à copier.
+  const r = await fetch(TRACKER + "/api/vinted-link/code");
+  if (!r.ok) throw new Error("Tracker injoignable : lance-le avec Lancer.command.");
+  return (await r.json()).code;
+}
+
 async function link(code) {
-  if (!code) throw new Error("Colle d'abord le code de liaison affiché dans Réglages du tracker.");
+  if (!code) code = (await chrome.storage.local.get("code")).code || await trackerCode();
   const cookies = await vintedCookies();
   if (!cookies.some(c => LOGGED.includes(c.name))) {
     throw new Error("Tu n'es pas connecté à Vinted dans ce Chrome : ouvre vinted.fr, connecte-toi, puis réessaie.");
@@ -23,4 +30,10 @@ async function link(code) {
   if (!r.ok) throw new Error(j.error || ("Tracker injoignable (" + r.status + "). Lance-le avec Lancer.command."));
   await chrome.storage.local.set({code, last: Date.now(), name: j.name || ""});
   return j;
+}
+
+// Liaison automatique : au démarrage, toutes les 6 h et dès que la connexion Vinted change.
+async function autoLink() {
+  try { await link(); await chrome.storage.local.set({error: ""}); }
+  catch (e) { await chrome.storage.local.set({error: e.message}); }
 }

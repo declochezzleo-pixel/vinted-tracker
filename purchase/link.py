@@ -39,6 +39,21 @@ def code_for(con, client_id):
     return row["api_token"]
 
 
+def default_code(con):
+    """Code du profil principal ; crée le profil s'il n'existe pas encore."""
+    ensure_columns(con)
+    row = fetch_one(con, "SELECT id FROM purchase_clients ORDER BY created_at LIMIT 1")
+    if not row:
+        cid = "pc_" + secrets.token_hex(8)
+        insert(con, "purchase_clients", {"id": cid, "name": "Mon compte Vinted", "api_token": secrets.token_urlsafe(24),
+                                         "daily_limit_eur": 0, "weekly_limit_eur": 0, "monthly_limit_eur": 0,
+                                         "per_purchase_limit_eur": 0, "kill_switch": 0,
+                                         "created_at": now_iso(), "updated_at": now_iso()})
+        con.commit()
+        return code_for(con, cid)
+    return code_for(con, row["id"])
+
+
 def client_for_code(con, code):
     code = (code or "").strip()
     if len(code) < 16:

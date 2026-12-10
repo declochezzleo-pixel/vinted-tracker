@@ -13,14 +13,15 @@ def page_settings(con, cfg):
                  if c.get("session_state") else "<span class='osrc observation'>Pas encore relié</span>")
         account = f"""<p>{state}</p>
         <ol class='steps'>
-          <li><a class='btn' href='/extension-vinted.zip'>Télécharger l’extension</a> puis décompresse le fichier.</li>
           <li>Dans Chrome, ouvre <code>chrome://extensions</code>, active <b>Mode développeur</b> (en haut à droite), clique sur
-              <b>Charger l’extension non empaquetée</b> et choisis le dossier <code>vinted-tracker-liaison</code>.</li>
-          <li>Connecte-toi normalement sur <a href='https://www.vinted.fr' target='_blank' rel='noopener'>vinted.fr</a> dans ce Chrome.</li>
-          <li>Clique sur l’icône de l’extension, colle ce code puis <b>Relier mon compte Vinted</b> :
-            <div class='linkcode'><input id='lcode' readonly value='{html.escape(code or "")}'><button class='btn pri' type='button'
-            onclick="navigator.clipboard.writeText(document.getElementById('lcode').value);this.textContent='Copié'">Copier</button></div></li>
+              <b>Charger l’extension non empaquetée</b> et choisis le dossier <code>extension-vinted</code> de ton projet
+              (Bureau › vinted-tracker). <a class='lk' href='/extension-vinted.zip'>Ou télécharge-la ici.</a></li>
+          <li>Connecte-toi normalement sur <a href='https://www.vinted.fr' target='_blank' rel='noopener'>vinted.fr</a> dans ce Chrome.
+              La liaison se fait toute seule, puis toutes les 6 h. Recharge cette page pour voir « Relié ».</li>
         </ol>
+        <details><summary class='h2s'>Code de liaison (si besoin)</summary>
+          <div class='linkcode'><input id='lcode' readonly value='{html.escape(code or "")}'><button class='btn' type='button'
+          onclick="navigator.clipboard.writeText(document.getElementById('lcode').value);this.textContent='Copié'">Copier</button></div></details>
         <p class='h2s'>Pourquoi pas une fenêtre de connexion ? Vinted bloque la connexion dans un navigateur automatisé.
         L’extension reprend la session de ton vrai Chrome : ton mot de passe ne passe jamais par le tracker, et le code ne
         fonctionne que sur cet ordinateur (localhost). Garde ce code pour toi.</p>"""
