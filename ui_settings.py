@@ -2,17 +2,31 @@ import html
 from purchase.db import fetch_all
 
 def page_settings(con, cfg):
-    clients = fetch_all(con, "SELECT id,name,session_state,consent_accepted_at FROM purchase_clients ORDER BY created_at DESC")
-    opts = ''.join(f'<option value="{html.escape(str(c["id"]))}">{html.escape(str(c["name"]))} — {"connecté" if c.get("session_state") else "non connecté"}</option>' for c in clients)
+    clients = fetch_all(con, "SELECT id,name,session_state,session_updated_at,consent_accepted_at FROM purchase_clients ORDER BY created_at DESC")
+    from purchase import link as PL
     if not clients:
-        account = "<p class='sub'>Aucun compte configuré. Crée un profil local pour associer ton compte Vinted.</p><form class='form' method='post' action='/purchase/connect/new'><input name='name' placeholder='Nom du profil' value='Mon compte Vinted'><button class='btn pri' type='submit'>Créer mon profil et connecter Vinted</button></form><p class='h2s'>Une fenêtre Vinted s'ouvrira après l'envoi du formulaire.</p>"
+        account = "<p class='sub'>Aucun profil. Crée-le pour obtenir ton code de liaison.</p><form class='form' method='post' action='/purchase/link/new'><input name='name' placeholder='Nom du profil' value='Mon compte Vinted'><button class='btn pri' type='submit'>Créer mon profil</button></form>"
     else:
-        account = f"""<label>Profil Vinted</label>
-        <div style='display:flex;gap:8px;flex-wrap:wrap'><form method='post' action='/purchase/connect/start-form'><select name='client_id'>{opts}</select><button class='btn pri' type='submit'>Connecter Vinted</button></form>
-        <form method='post' action='/purchase/connect/finish-form'><select name='client_id'>{opts}</select><button class='btn' type='submit'>J'ai terminé</button></form></div>
-        <p class='h2s'>Clique sur « Connecter Vinted », connecte-toi dans la fenêtre, puis clique sur « J'ai terminé ». Le mot de passe n'est jamais enregistré.</p>"""
+        c = clients[0]
+        code = PL.code_for(con, c["id"])
+        state = (f"<span class='osrc collecte'>Relié</span> <span class='h2s'>session reçue le {html.escape(str(c.get('session_updated_at') or '')[:16].replace('T', ' à '))} (UTC), resynchronisée toutes les 6 h</span>"
+                 if c.get("session_state") else "<span class='osrc observation'>Pas encore relié</span>")
+        account = f"""<p>{state}</p>
+        <ol class='steps'>
+          <li><a class='btn' href='/extension-vinted.zip'>Télécharger l’extension</a> puis décompresse le fichier.</li>
+          <li>Dans Chrome, ouvre <code>chrome://extensions</code>, active <b>Mode développeur</b> (en haut à droite), clique sur
+              <b>Charger l’extension non empaquetée</b> et choisis le dossier <code>vinted-tracker-liaison</code>.</li>
+          <li>Connecte-toi normalement sur <a href='https://www.vinted.fr' target='_blank' rel='noopener'>vinted.fr</a> dans ce Chrome.</li>
+          <li>Clique sur l’icône de l’extension, colle ce code puis <b>Relier mon compte Vinted</b> :
+            <div class='linkcode'><input id='lcode' readonly value='{html.escape(code or "")}'><button class='btn pri' type='button'
+            onclick="navigator.clipboard.writeText(document.getElementById('lcode').value);this.textContent='Copié'">Copier</button></div></li>
+        </ol>
+        <p class='h2s'>Pourquoi pas une fenêtre de connexion ? Vinted bloque la connexion dans un navigateur automatisé.
+        L’extension reprend la session de ton vrai Chrome : ton mot de passe ne passe jamais par le tracker, et le code ne
+        fonctionne que sur cet ordinateur (localhost). Garde ce code pour toi.</p>"""
     return f"""<div class='top'><div><h1>Réglages</h1><p class='sub'>Compte Vinted et préférences de la plateforme.</p></div></div>
 <div class='card form'><h2>Connexion Vinted</h2><div class='warn'>La session est chiffrée localement. Aucun mot de passe ni moyen de paiement n'est collecté.</div>{account}</div>
+<style>.steps{{padding-left:20px;line-height:1.7}}.steps li{{margin:8px 0}}.linkcode{{display:flex;gap:8px;margin-top:6px}}.linkcode input{{flex:1;font:12px ui-monospace,Menlo,monospace}}</style>
 <script>
 async function post(url,body){{const r=await fetch(url,{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(body)}});const j=await r.json();if(!r.ok)throw Error(j.error||'Erreur');return j;}}
 async function createProfile(){{try{{await post('/api/purchase/clients',{{name:document.getElementById('new_name').value}});location.reload()}}catch(e){{alert(e.message)}}}}

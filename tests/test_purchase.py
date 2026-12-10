@@ -1,11 +1,10 @@
 import os
 import sqlite3
-import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from purchase.db import migrate_purchase, insert, now_iso
-from purchase.limits import check_limits, spend_snapshot
+from purchase.limits import check_limits
 from purchase.queue import enqueue_purchase
 from purchase.service import rule_matches_item
 from purchase.crypto import encrypt_json, decrypt_json

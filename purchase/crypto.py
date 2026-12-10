@@ -3,10 +3,24 @@ import os
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
+KEY_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".purchase_key")
+
+
+def _local_key() -> str:
+    """Clé locale créée au premier usage (fichier lisible par toi seul, jamais publié) : rien à configurer."""
+    try:
+        with open(KEY_FILE) as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        raw = base64.b64encode(os.urandom(32)).decode()
+        fd = os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(raw)
+        return raw
+
+
 def _key() -> bytes:
-    raw = os.environ.get("PURCHASE_ENCRYPTION_KEY", "").strip()
-    if not raw:
-        raise RuntimeError("PURCHASE_ENCRYPTION_KEY manquant")
+    raw = os.environ.get("PURCHASE_ENCRYPTION_KEY", "").strip() or _local_key()
     key = base64.b64decode(raw)
     if len(key) != 32:
         raise RuntimeError("PURCHASE_ENCRYPTION_KEY doit contenir 32 octets en base64")

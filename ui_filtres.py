@@ -192,7 +192,6 @@ def page_list(con, cfg):
         for b, n in d["fallen"]["bots"].items():
             bot_n[b] = bot_n.get(b, 0) + n
     recos = sum(1 for d in datas if d["reco"]["ok"] and d["reco"]["action"] in ("raise", "lower", "set"))
-    connected = sum(1 for s in statuses.values() if s["connected"])
     prov = " · ".join([f"local {local_n}"] + [f"{B.ADAPTERS[b].label} {n}" for b, n in sorted(bot_n.items()) if b in B.ADAPTERS])
     empty = """<div class="empty"><b>Aucun filtre pour l'instant.</b><br>Crée un filtre ou importe des URL de recherche Vinted.
       <div style="margin-top:14px;display:flex;gap:8px;justify-content:center"><button class="btn" data-open-imp>Importer</button>

@@ -1554,6 +1554,30 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def vinted_link(self):
+        """Reçoit la session Vinted du vrai Chrome (extension de liaison) et la chiffre en base."""
+        from purchase import link as PL
+        host = (self.headers.get("Host") or "").lower()
+        if not host.startswith(("localhost", "127.0.0.1")):
+            return self.send_json({"error": "local uniquement"}, 403)
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(min(n, 2_000_000)) or b"{}")
+        except (ValueError, TypeError):
+            return self.send_json({"error": "requête illisible"}, 400)
+        con = T.db()
+        try:
+            client = PL.client_for_code(con, self.headers.get("X-Link-Code"))
+            if not client:
+                return self.send_json({"error": "Code de liaison inconnu : copie-le depuis Réglages du tracker."}, 401)
+            try:
+                count = PL.save(con, client["id"], body.get("cookies"), body.get("user_agent"))
+            except ValueError as e:
+                return self.send_json({"error": str(e)}, 400)
+            return self.send_json({"ok": True, "name": client["name"], "cookies": count})
+        finally:
+            con.close()
+
     # -- pont local des bots (extension V-Tools / Kops) ---------------------------------
     def bot_route(self, method):
         """/api/bots/<bot>/<action>. Jeton obligatoire ; ouvert aux origines d'extension (CORS)."""
@@ -1827,6 +1851,9 @@ class Handler(BaseHTTPRequestHandler):
                 html_ = page_feed(con, cfg)
             elif u.path == "/purchase":
                 html_ = layout(con, "__purchase", "Achat auto", UA.page_purchase(con, cfg))
+            elif u.path == "/extension-vinted.zip":
+                from purchase import link as PL
+                return self.send_download(PL.extension_zip(), "application/zip", "vinted-tracker-liaison.zip")
             elif u.path == "/settings":
                 html_ = layout(con, "__settings", "Réglages", US.page_settings(con, cfg))
             elif u.path == "/":
@@ -1863,6 +1890,8 @@ class Handler(BaseHTTPRequestHandler):
             con.close()
 
     def do_POST(self):
+        if self.path == "/api/vinted-link":   # extension Chrome de liaison : protégée par le code, pas par l'origine
+            return self.vinted_link()
         if self.path.startswith("/api/bots/"):  # pont des extensions : protégé par jeton, pas par l'origine
             if not self.bot_route("POST"):
                 self.send_json({"error": "introuvable"}, 404)
@@ -1897,6 +1926,21 @@ class Handler(BaseHTTPRequestHandler):
                     con.close()
                 return self.redirect("/settings", "Vinted est connecté et la session est chiffrée.")
             return self.redirect("/settings", "Session non détectée : vérifie la connexion Vinted puis réessaie.", "err")
+        if self.path == "/purchase/link/new":
+            name = (f.get("name") or "Mon compte Vinted").strip() or "Mon compte Vinted"
+            import secrets
+            client = purchase_client_payload({"name": name})
+            client["api_token"] = secrets.token_urlsafe(24)
+            now = purchase_now_iso()
+            client.update({"consent_accepted_at": None, "consent_text_version": None, "session_state": None,
+                           "session_updated_at": None, "created_at": now, "updated_at": now})
+            con = T.db()
+            try:
+                purchase_insert(con, "purchase_clients", client)
+                con.commit()
+            finally:
+                con.close()
+            return self.redirect("/settings", "Profil créé : suis les étapes pour relier ton compte Vinted.")
         if self.path == "/purchase/connect/new":
             name = (f.get("name") or "Mon compte Vinted").strip() or "Mon compte Vinted"
             import secrets

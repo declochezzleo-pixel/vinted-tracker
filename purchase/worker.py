@@ -345,7 +345,9 @@ def process_job(con, log, job: dict) -> None:
     headless = os.environ.get("PURCHASE_HEADLESS", "1") != "0"
     timeout_ms = int(os.environ.get("PURCHASE_BROWSER_TIMEOUT_MS", "45000") or "45000")
     proxy_url = (client.get("proxy_url") or "").strip() or None
-    user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    # Même navigateur annoncé que le Chrome d'où vient la session (extension de liaison), sinon une valeur par défaut.
+    user_agent = (client.get("user_agent") or "").strip() or \
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
     shot = None
     browser = context = page = None
