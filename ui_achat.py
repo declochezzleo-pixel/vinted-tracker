@@ -25,7 +25,6 @@ def page_purchase(con, cfg):
     for r in con.execute("SELECT status, COUNT(*) n FROM purchase_jobs GROUP BY status"):
         counts[r["status"]] = r["n"]
 
-    client_opts = "".join(f'<option value="{esc(c["id"])}">{esc(c["name"])}</option>' for c in clients)
     rows_clients = []
     for c in clients:
         snap = spend_snapshot(con, c)
@@ -37,7 +36,7 @@ def page_purchase(con, cfg):
             f"<td>{eur(snap['daily_spent_eur'])} / {eur(snap['daily_limit_eur'])}<br><span class='sub'>sem. {eur(snap['weekly_spent_eur'])} / {eur(snap['weekly_limit_eur'])} · mois {eur(snap['monthly_spent_eur'])} / {eur(snap['monthly_limit_eur'])}</span></td>"
             f"<td>{esc(c.get('default_shipping_mode') or '—')}</td>"
             f"<td>{esc(c.get('proxy_url') or '—')}</td>"
-            f"<td><button class='btn' onclick=\"toggleKill('{esc(c['id'])}', {0 if c.get('kill_switch') else 1})\">{'Désactiver KS' if c.get('kill_switch') else 'Kill switch'}</button></td></tr>"
+            f"<td><button class='btn' onclick=\"toggleKill('{esc(c['id'])}', {0 if c.get('kill_switch') else 1})\">{'Réactiver' if c.get('kill_switch') else 'Arrêter ce profil'}</button></td></tr>"
         )
     rows_rules = []
     for r in rules:
@@ -68,95 +67,105 @@ def page_purchase(con, cfg):
     def opt(v, l):
         return f'<option value="{v}">{l}</option>'
 
+    STATUTS = {"queued": "En file", "running": "En cours", "paid": "Acheté", "awaiting_manual_confirmation": "À confirmer",
+               "action_requise": "Action requise", "dry_run_ok": "Simulation réussie", "failed": "Échec",
+               "skipped": "Ignoré", "cancelled": "Annulé"}
+    stopped = bool(cfg.get("purchase_global_kill_switch"))
+    main = clients[0] if clients else None
+    linked = bool(main and main.get("session_state"))
+    consent = bool(main and main.get("consent_accepted_at"))
+    caps = spend_snapshot(con, main) if main else None
+    to_confirm = counts.get('action_requise', 0) + counts.get('awaiting_manual_confirmation', 0)
+    jobs_fr = "".join(r.replace(f"<td>{esc(st)}", f"<td>{esc(STATUTS.get(st, st))}") for r, st in zip(rows_jobs, [j["status"] for j in jobs]))
+    caps_html = (f"""<div class="dbmini"><div><b>{eur(caps['daily_spent_eur'])}</b><span>dépensé aujourd’hui, plafond {eur(caps['daily_limit_eur'])}</span></div>
+      <div><b>{eur(caps['weekly_spent_eur'])}</b><span>cette semaine, plafond {eur(caps['weekly_limit_eur'])}</span></div>
+      <div><b>{eur(caps['monthly_spent_eur'])}</b><span>ce mois-ci, plafond {eur(caps['monthly_limit_eur'])}</span></div>
+      <div><b>{eur(main.get('per_purchase_limit_eur'))}</b><span>maximum par achat</span></div></div>""" if caps else "")
     return f"""
 <div class="top"><div><h1>Achat automatique</h1>
-<p class="sub">Règles, files, plafonds, kill switch, consentement et audit. Paiement uniquement via le moyen déjà enregistré sur Vinted.</p></div>
-<div style="display:flex;gap:8px;flex-wrap:wrap">
-  <button class="btn {'pri' if not cfg.get('purchase_global_kill_switch') else 'dan'}" onclick="toggleGlobalKS({ 'false' if cfg.get('purchase_global_kill_switch') else 'true' })">{'Activer kill switch global' if not cfg.get('purchase_global_kill_switch') else 'Désactiver kill switch global'}</button>
-  <button class="btn" onclick="location.reload()">Rafraîchir</button>
+<p class="sub">Le tracker achète pour toi les annonces qui respectent tes règles, avec le moyen de paiement déjà enregistré
+sur ton compte Vinted. Il s’arrête tout seul en cas de captcha, de session expirée ou de plafond atteint.</p></div>
+<div class="tactions">
+  <button class="btn {'pri' if stopped else 'dan'}" onclick="toggleGlobalKS({'false' if stopped else 'true'})">{'Reprendre les achats' if stopped else 'Tout arrêter'}</button>
 </div></div>
-<div class="warn">L'achat automatique utilise la session Vinted du client (cookies chiffrés AES-256-GCM en base). Aucune carte bancaire n'est collectée ni stockée. Le flux s'arrête sur captcha/challenge, session expirée, plafond atteint, ou kill switch.</div>
 <div class="kpis">
-  <div class="kpi"><span>Clients</span><b>{len(clients)}</b></div>
-  <div class="kpi"><span>Règles</span><b>{len(rules)}</b></div>
-  <div class="kpi"><span>Jobs en file</span><b>{counts.get('queued',0)}</b></div>
-  <div class="kpi"><span>Action requise</span><b>{counts.get('action_requise',0) + counts.get('awaiting_manual_confirmation',0)}</b></div>
-  <div class="kpi hl"><span>Achats payés</span><b>{counts.get('paid',0)}</b></div>
-  <div class="kpi"><span>Kill switch global</span><b>{'ON' if cfg.get('purchase_global_kill_switch') else 'off'}</b></div>
+  <div class="kpi {'hl' if not stopped else ''}"><span>État</span><b>{'Arrêté' if stopped else 'En marche'}</b><small>{'aucun achat ne part' if stopped else 'selon tes règles actives'}</small></div>
+  <div class="kpi"><span>Compte Vinted</span><b>{'Relié' if linked else 'Pas relié'}</b><small><a href="/settings">{'gérer dans Réglages' if linked else 'relier dans Réglages'}</a></small></div>
+  <div class="kpi"><span>Règles actives</span><b>{sum(1 for r in rules if r['active'])}</b><small>{len(rules)} au total</small></div>
+  <div class="kpi"><span>À confirmer</span><b>{to_confirm}</b><small>achats en attente de ton accord</small></div>
+  <div class="kpi"><span>Achats faits</span><b>{counts.get('paid', 0)}</b><small>{counts.get('queued', 0)} en file</small></div>
 </div>
 
 <div class="two">
   <div class="card form">
-    <h2>Créer un client</h2>
-    <p class="h2s">Plafonds EUR, proxy optionnel, mode livraison par défaut.</p>
-    <label>Nom</label><input id="c_name" placeholder="Client A">
-    <div class="filter-form-grid">
-      <div><label>Plafond par achat (€)</label><input id="c_per" type="number" step="0.01" value="50"></div>
-      <div><label>Plafond journalier (€)</label><input id="c_day" type="number" step="0.01" value="100"></div>
-      <div><label>Plafond hebdo (€)</label><input id="c_week" type="number" step="0.01" value="300"></div>
-      <div><label>Plafond mensuel (€)</label><input id="c_month" type="number" step="0.01" value="800"></div>
-    </div>
-    <label>Mode livraison par défaut</label><input id="c_ship" placeholder="Mondial Relay / Colissimo / ...">
-    <label>Proxy résidentiel (optionnel)</label><input id="c_proxy" placeholder="http://user:pass@host:port">
-    <button class="btn pri" onclick="createClient()">Créer le client</button>
+    <h2>Ton compte et tes plafonds</h2>
+    <p class="h2s">{esc(main['name']) if main else 'Aucun profil pour l’instant'}. {'Session Vinted reliée.' if linked else 'Relie d’abord ton compte Vinted dans Réglages.'}</p>
+    {caps_html}
+    <input type="hidden" id="s_client" value="{esc(main['id']) if main else ''}">
+    <label class="pick" style="margin-top:14px"><input type="checkbox" id="s_consent" {'checked disabled' if consent else ''}>
+      J’autorise l’achat automatique avec mon compte Vinted et je reste responsable des achats effectués.</label>
+    {'' if consent else '<div class="formact"><button class="btn pri" onclick="saveConsent()">Enregistrer mon accord</button></div>'}
+    <details class="adv"><summary>Créer un autre profil avec d’autres plafonds</summary>
+      <label>Nom</label><input id="c_name" placeholder="Mon compte Vinted">
+      <div class="filter-form-grid">
+        <div><label>Maximum par achat (€)</label><input id="c_per" type="number" step="0.01" value="50"></div>
+        <div><label>Plafond par jour (€)</label><input id="c_day" type="number" step="0.01" value="100"></div>
+        <div><label>Plafond par semaine (€)</label><input id="c_week" type="number" step="0.01" value="300"></div>
+        <div><label>Plafond par mois (€)</label><input id="c_month" type="number" step="0.01" value="800"></div>
+      </div>
+      <label>Livraison préférée</label><input id="c_ship" placeholder="Mondial Relay, Colissimo…">
+      <label>Proxy (facultatif)</label><input id="c_proxy" placeholder="http://utilisateur:motdepasse@hote:port">
+      <button class="btn" onclick="createClient()">Créer le profil</button></details>
+    <details class="adv"><summary>Importer une session à la main (avancé)</summary>
+      <p class="h2s">Seulement si la connexion depuis Réglages ne fonctionne pas : colle un export de session au format JSON.</p>
+      <textarea id="s_state" rows="6" placeholder='{{"cookies":[...],"origins":[]}}'></textarea>
+      <button class="btn" onclick="saveSession()">Importer la session</button>
+      <p class="h2s" id="connect_status"></p></details>
   </div>
 
   <div class="card form">
-    <h2>Consentement & session Vinted</h2>
-    <p class="h2s">Le consentement explicite est obligatoire avant activation. La session est un storage_state Playwright (cookies) chiffré en base.</p>
-    <label>Client</label><select id="s_client">{client_opts or '<option value="">Aucun client</option>'}</select>
-    <label><input type="checkbox" id="s_consent"> J'accepte l'activation de l'achat automatique pour ce client et la clause de responsabilité (le client reste responsable des achats effectués avec son compte Vinted).</label>
-    <div style="display:flex;gap:8px;margin:10px 0"><button class="btn" onclick="saveConsent()">Enregistrer le consentement</button></div>
-    <label>Session Playwright storage_state (JSON)</label>
-    <textarea id="s_state" rows="8" style="width:100%;background:#0f1218;color:var(--ink);border:1px solid #303642;border-radius:10px;padding:10px;font:12px ui-monospace,Menlo,monospace" placeholder='{{"cookies":[...],"origins":[]}}'></textarea>
-    <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn pri" onclick="connectVinted()">Connecter Vinted</button><button class="btn" onclick="saveSession()">Importer une session JSON</button></div>
-    <p class="h2s" id="connect_status">La connexion ouvre Vinted dans une fenêtre séparée. Tu saisis toi-même tes identifiants.</p>
+    <h2>Nouvelle règle d’achat</h2>
+    <p class="h2s">Une règle s’applique aux nouvelles annonces du flux direct. Une annonce n’est jamais achetée deux fois.</p>
+    <input type="hidden" id="r_client" value="{esc(main['id']) if main else ''}">
+    <div class="filter-form-grid">
+      <div><label>Nom de la règle</label><input id="r_name" placeholder="Carhartt M jusqu’à 45 €"></div>
+      <div><label>Prix maximum (€)</label><input id="r_price" type="number" step="0.01" placeholder="45"></div>
+      <div><label>Mots-clés, séparés par des virgules</label><input id="r_keywords" placeholder="carhartt, detroit"></div>
+      <div><label>Marque</label><input id="r_brand" placeholder="Carhartt"></div>
+      <div><label>Taille</label><input id="r_size" placeholder="M"></div>
+      <div><label>État</label><input id="r_condition" placeholder="Très bon état"></div>
+      <div><label>Catégorie</label><input id="r_category" placeholder="Vestes"></div>
+      <div><label>Nombre d’achats maximum</label><input id="r_qty" type="number" step="1" value="1"></div>
+      <div><label>Pays du vendeur</label><input id="r_country" placeholder="fr"></div>
+      <div><label>Note du vendeur minimum</label><input id="r_rating" type="number" step="0.1" placeholder="4,5"></div>
+    </div>
+    <label>Quand une annonce correspond</label><select id="r_mode">
+      <option value="manual">Me demander avant de payer</option><option value="auto">Acheter tout de suite</option>
+      <option value="dry_run">Simuler sans payer (pour tester)</option></select>
+    <div class="formact"><button class="btn pri" onclick="createRule()" {'disabled title="Crée ou relie d’abord ton compte"' if not main else ''}>Créer la règle</button></div>
   </div>
 </div>
 
-<div class="card form">
-  <h2>Créer une règle d'achat</h2>
-  <p class="h2s">Déclenchée sur les nouvelles annonces détectées par le flux. Anti-doublon par client+annonce.</p>
-  <div class="filter-form-grid">
-    <div><label>Client</label><select id="r_client">{client_opts or '<option value="">Aucun client</option>'}</select></div>
-    <div><label>Nom de règle</label><input id="r_name" placeholder="Carhartt M <= 45€"></div>
-    <div><label>Mots-clés (virgules)</label><input id="r_keywords" placeholder="carhartt, detroit"></div>
-    <div><label>Marque</label><input id="r_brand" placeholder="Carhartt"></div>
-    <div><label>Taille</label><input id="r_size" placeholder="M"></div>
-    <div><label>État</label><input id="r_condition" placeholder="Très bon état"></div>
-    <div><label>Catégorie</label><input id="r_category" placeholder="vestes"></div>
-    <div><label>Prix max EUR</label><input id="r_price" type="number" step="0.01" placeholder="45"></div>
-    <div><label>Quantité max</label><input id="r_qty" type="number" step="1" value="1"></div>
-    <div><label>Pays vendeur</label><input id="r_country" placeholder="fr"></div>
-    <div><label>Note vendeur min</label><input id="r_rating" type="number" step="0.1" placeholder="4.5"></div>
-    <div><label>Mode</label><select id="r_mode"><option value="auto">auto</option><option value="manual">manual (confirmation avant paiement)</option><option value="dry_run">dry-run (sans paiement final)</option></select></div>
-  </div>
-  <button class="btn pri" onclick="createRule()">Créer la règle</button>
+<div class="card">
+  <h2>Tes règles</h2>
+  <div class="table-scroll"><table><thead><tr><th>Profil</th><th>Règle</th><th>État</th><th>Mots-clés</th><th>Marque</th><th>Taille</th><th>État de l’article</th><th class="n">Prix max</th><th class="n">Achetés</th><th>Mode</th><th></th></tr></thead>
+  <tbody>{''.join(rows_rules).replace('<td>auto</td>', '<td>Achat direct</td>').replace('<td>manual</td>', '<td>Sur confirmation</td>').replace('<td>dry_run</td>', '<td>Simulation</td>') or '<tr><td colspan="11"><div class="empty">Aucune règle. Crée-en une ci-dessus.</div></td></tr>'}</tbody></table></div>
 </div>
 
 <div class="card">
-  <h2>Clients & plafonds</h2>
-  <div class="filter-table"><table><thead><tr><th>Client</th><th>Consentement</th><th>Session</th><th>Kill switch</th><th>Dépenses / plafonds</th><th>Livraison</th><th>Proxy</th><th></th></tr></thead>
-  <tbody>{''.join(rows_clients) or '<tr><td colspan="8" class="empty">Aucun client.</td></tr>'}</tbody></table></div>
+  <h2>Historique des achats</h2>
+  <div class="table-scroll"><table><thead><tr><th>Date</th><th>Profil</th><th>Règle</th><th>Annonce</th><th class="n">Prix</th><th>État</th><th>Code</th><th>Détail</th></tr></thead>
+  <tbody>{jobs_fr or '<tr><td colspan="8"><div class="empty">Aucun achat pour l’instant.</div></td></tr>'}</tbody></table></div>
 </div>
 
-<div class="card">
-  <h2>Règles d'achat</h2>
-  <div class="filter-table"><table><thead><tr><th>Client</th><th>Règle</th><th>Statut</th><th>Mots-clés</th><th>Marque</th><th>Taille</th><th>État</th><th>Prix max</th><th>Qté</th><th>Mode</th><th></th></tr></thead>
-  <tbody>{''.join(rows_rules) or '<tr><td colspan="11" class="empty">Aucune règle.</td></tr>'}</tbody></table></div>
-</div>
+<details class="card logcard"><summary><h2>Journal détaillé</h2><span class="h2s">Chaque décision de l’outil, pour vérifier après coup</span></summary>
+  <div class="table-scroll"><table><thead><tr><th>Date</th><th>Profil</th><th>Événement</th><th>Annonce</th><th class="n">Prix</th><th>Raison</th></tr></thead>
+  <tbody>{''.join(rows_audit) or '<tr><td colspan="6"><div class="empty">Rien pour l’instant.</div></td></tr>'}</tbody></table></div>
+</details>
 
-<div class="card">
-  <h2>Historique des jobs</h2>
-  <div class="filter-table"><table><thead><tr><th>Date</th><th>Client</th><th>Règle</th><th>Annonce</th><th>Prix</th><th>Statut</th><th>Code</th><th>Détail</th></tr></thead>
-  <tbody>{''.join(rows_jobs) or '<tr><td colspan="8" class="empty">Aucun job.</td></tr>'}</tbody></table></div>
-</div>
-
-<div class="card">
-  <h2>Journal d'audit</h2>
-  <div class="filter-table"><table><thead><tr><th>Date</th><th>Client</th><th>Statut</th><th>Annonce</th><th>Prix</th><th>Raison</th></tr></thead>
-  <tbody>{''.join(rows_audit) or '<tr><td colspan="6" class="empty">Aucun audit.</td></tr>'}</tbody></table></div>
-</div>
+<style>.adv{{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}}.adv>summary{{cursor:pointer;color:var(--acc);font-weight:560}}
+.adv[open]>summary{{margin-bottom:10px}}.adv textarea{{width:100%;font:12px ui-monospace,Menlo,monospace}}
+.pick{{display:flex;gap:8px;align-items:flex-start;font-weight:500}}</style>
 
 <script>
 async function post(url, body) {{
@@ -180,18 +189,18 @@ async function createClient() {{
   }} catch(e) {{ alert(e.message); }}
 }}
 async function saveConsent() {{
-  const id = document.getElementById('s_client').value; if(!id) return alert('Client requis');
-  if(!document.getElementById('s_consent').checked) return alert('Consentement requis');
+  const id = document.getElementById('s_client').value; if(!id) return alert('Relie d’abord ton compte Vinted dans Réglages.');
+  if(!document.getElementById('s_consent').checked) return alert('Coche la case pour donner ton accord.');
   try {{ await post(`/api/purchase/clients/${{id}}/consent`, {{accepted:true, version:'v1'}}); location.reload(); }} catch(e) {{ alert(e.message); }}
 }}
 async function saveSession() {{
-  const id = document.getElementById('s_client').value; if(!id) return alert('Client requis');
+  const id = document.getElementById('s_client').value; if(!id) return alert('Relie d’abord ton compte Vinted dans Réglages.');
   let st = document.getElementById('s_state').value;
   try {{ st = JSON.parse(st); }} catch(e) {{ return alert('JSON session invalide'); }}
   try {{ await post(`/api/purchase/clients/${{id}}/session`, {{storage_state: st}}); location.reload(); }} catch(e) {{ alert(e.message); }}
 }}
 async function connectVinted() {{
-  const id=document.getElementById('s_client').value; if(!id) return alert('Client requis');
+  const id=document.getElementById('s_client').value; if(!id) return alert('Relie d’abord ton compte Vinted dans Réglages.');
   const out=document.getElementById('connect_status'); out.textContent='Ouverture de Vinted…';
   try {{
     await post('/api/purchase/connect/start', {{client_id:id}});
@@ -206,7 +215,7 @@ async function connectVinted() {{
   }} catch(e) {{ out.textContent='Erreur : '+e.message; }}
 }}
 async function createRule() {{
-  const client_id = document.getElementById('r_client').value; if(!client_id) return alert('Client requis');
+  const client_id = document.getElementById('r_client').value; if(!client_id) return alert('Relie d’abord ton compte Vinted dans Réglages.');
   try {{
     await post(`/api/purchase/clients/${{client_id}}/rules`, {{
       name: document.getElementById('r_name').value,
@@ -229,7 +238,7 @@ async function toggleKill(id, enabled) {{ try {{ await post(`/api/purchase/clien
 async function toggleGlobalKS(enabled) {{ try {{ await post('/api/purchase/kill-switch', {{enabled: !!enabled}}); location.reload(); }} catch(e) {{ alert(e.message); }} }}
 async function toggleRule(id, active) {{ try {{ await post(`/api/purchase/rules/${{id}}/toggle`, {{active: !!active}}); location.reload(); }} catch(e) {{ alert(e.message); }} }}
 async function confirmJob(id) {{
-  const token = prompt('Token de confirmation (voir notification/audit):');
+  const token = prompt('Code de confirmation (dans la notification ou le journal détaillé) :');
   if(!token) return;
   try {{ await post(`/api/purchase/jobs/${{id}}/confirm?token=${{encodeURIComponent(token)}}`, {{token}}); location.reload(); }} catch(e) {{ alert(e.message); }}
 }}

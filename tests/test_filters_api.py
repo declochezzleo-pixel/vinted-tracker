@@ -79,7 +79,7 @@ class Api(unittest.TestCase):
     def test_list_page(self):
         code, html, _ = self.req("GET", "/filters")
         self.assertEqual(code, 200)
-        for marker in ("Filtres d'achat", "Importer", "+ Nouveau filtre", "Workwear",
+        for marker in ("<h1>Filtres</h1>", "Importer", "+ Nouveau filtre", "Workwear",
                        "Marque : Carhartt", "Tous", "Actifs", "Inactifs", "Tout replier", "Tombées 7 j",
                        "data-toggle=\"active\""):
             self.assertIn(marker, html, marker)

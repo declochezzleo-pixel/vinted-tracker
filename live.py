@@ -194,7 +194,7 @@ def health(now=None):
     now = now or time.time()
     S = STATE
     if not S["on"]:
-        return "inactif", "Aucun filtre en direct"
+        return "inactif", "Aucun filtre en direct : active le flux direct sur un filtre"
     doms = [d for d in S.get("active_domains", []) if d in S.get("domains", {})]
     if not doms:
         return "demarrage", "Connexion à Vinted…"

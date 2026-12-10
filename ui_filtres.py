@@ -196,8 +196,8 @@ def page_list(con, cfg):
     empty = """<div class="empty"><b>Aucun filtre pour l'instant.</b><br>Crée un filtre ou importe des URL de recherche Vinted.
       <div style="margin-top:14px;display:flex;gap:8px;justify-content:center"><button class="btn" data-open-imp>Importer</button>
       <a class="btn pri" href="/filters/new">+ Nouveau filtre</a></div></div>"""
-    body = f"""<div class="top"><div><h1>Filtres d'achat</h1>
-      <p class="sub">Ce que tes bots surveillent, et les annonces tombées sur 7 jours.</p></div>
+    body = f"""<div class="top"><div><h1>Filtres</h1>
+      <p class="sub">Tes recherches Vinted suivies, et les annonces tombées sur 7 jours.</p></div>
       <div class="tactions">
       <button class="btn" type="button" data-open-imp>Importer</button>
       <a class="btn pri" href="/filters/new">+ Nouveau filtre</a></div></div>
@@ -349,7 +349,7 @@ def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None):
         else:
             reco_html = f'<div class="recobox mute"><div class="rb-h">Recommandation de prix</div><p>{esc(r["reason"])}</p></div>'
     body = f"""<div class="top"><div><h1>{title}</h1>
-      <p class="sub"><a href="/filters">← Filtres d'achat</a></p></div></div>{msg}
+      <p class="sub"><a href="/filters">← Filtres</a></p></div></div>{msg}
     <div class="newgrid wide">
     <form class="card form" method="post" action="/filters/save" id="ff" novalidate>
       <input type="hidden" name="editing" value="{esc(editing or '')}">
@@ -457,7 +457,7 @@ def page_import_report(rep):
     if rep["batch"]:
         undo = f"""<form method="post" action="/filters/import/undo"><input type="hidden" name="batch" value="{esc(rep['batch'])}">
           <button class="btn dan" type="submit">Annuler cet import ({len(rep['created'])} filtre(s))</button></form>"""
-    return f"""<div class="top"><div><h1>Import terminé</h1><p class="sub"><a href="/filters">← Filtres d'achat</a></p></div></div>
+    return f"""<div class="top"><div><h1>Import terminé</h1><p class="sub"><a href="/filters">← Filtres</a></p></div></div>
     <div class="card"><h2>{len(rep['created'])} filtre(s) créé(s)</h2><ul>{created}</ul>
     {f'<h2>Ignorés (nom déjà pris)</h2><ul>{skipped}</ul>' if skipped else ''}
     {f'<h2>Refusés</h2><ul class="perr">{errors}</ul>' if errors else ''}

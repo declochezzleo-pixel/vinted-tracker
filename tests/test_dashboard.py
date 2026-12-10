@@ -71,7 +71,7 @@ class Dashboard(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
-        for m in ("Tableau de bord", "Chiffre d’affaires", "265 €", "Bénéfice", "Caban Polo", "Synchroniser Vinted",
+        for m in ("Carnet de revente", "Chiffre d’affaires", "265 €", "Bénéfice", "Caban Polo", "Synchroniser Vinted",
                   "1</b><span>vente(s) en cours", 'href="/dashboard"', "sans prix d’achat"):
             self.assertIn(m, html, m)
 

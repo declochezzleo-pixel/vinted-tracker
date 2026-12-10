@@ -270,7 +270,7 @@ def page_dashboard(con, cfg, q=None):
     msg = esc(O.STATE["message"] or info["message"] or
               "La synchronisation ouvre « Mes commandes » dans la fenêtre Chrome du tracker et la parcourt doucement. "
               "Tes ventes et achats Vinted arrivent dans le carnet : il ne te reste qu’à compléter les prix d’achat.")
-    return f"""<div class="top"><div><h1>Tableau de bord</h1>
+    return f"""<div class="top"><div><h1>Carnet de revente</h1>
       <p class="sub">Ton carnet de revente. Synchronisation Vinted : {last}.</p></div>
       <div class="tactions"><button class="btn" id="dbsync" {'disabled' if running else ''}>{'Synchronisation…' if running else 'Synchroniser Vinted'}</button>
       <button class="btn pri" type="button" id="additem">+ Ajouter un article</button></div></div>

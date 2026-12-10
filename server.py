@@ -294,6 +294,13 @@ PRODUCT_DETAILS = {"maya", "bady", "badia", "everest", "grenoble", "armstrong", 
                    "teddy", "matelassé", "shearling", "bomber", "trench", "marin", "workwear"}
 SEX_TERMS = ("homme", "femme", "garçon", "fille", "enfant", "bébé", "unisex", "unisexe")
 SEMANTIC_WORDS = set(PRODUCT_TYPES) | PRODUCT_DETAILS | set(SEX_TERMS)
+PRODUCT_PATTERN = re.compile(r"(?<![a-z])(?=(" + "|".join(map(re.escape, PRODUCT_TYPES)) + r")(?![a-z]))")
+SEX_PATTERN = re.compile(r"(?<![a-z])(?=(" + "|".join(map(re.escape, SEX_TERMS)) + r")(?![a-z]))")
+
+
+def title_terms(title, pattern, priority):
+    matches = set(pattern.findall(title))
+    return [term for term in priority if term in matches]
 
 
 class FilterBrands:
@@ -302,6 +309,7 @@ class FilterBrands:
 
     def __init__(self, con):
         self.keys, self.corpus = set(), []
+        self.matches = {}
         labels = {}
         try:
             labels = F.labels(con, "brand")
@@ -322,6 +330,11 @@ class FilterBrands:
             self.corpus.append(" " + re.sub(r"[^\w&'’-]+", " ", text) + " ")
 
     def __contains__(self, brand):
+        if brand not in self.matches:
+            self.matches[brand] = self.matches_brand(brand)
+        return self.matches[brand]
+
+    def matches_brand(self, brand):
         key = P.norm(brand)
         if not key or key in self.keys:
             return bool(key)
@@ -413,12 +426,12 @@ def product_trend_rows(con, cfg=None, limit=30, include_big=False):
     mine = FilterBrands(con)
     for r in rows:
         title = (r["title"] or "").lower()
-        types = [p for p in PRODUCT_TYPES if re.search(r"(?<![a-z])" + re.escape(p) + r"(?![a-z])", title)]
+        types = title_terms(title, PRODUCT_PATTERN, PRODUCT_TYPES)
         brand = (r["brand"] or "Sans marque").strip()
         if P.norm(brand) in big or brand in mine:
             continue
         brand_words = set(re.findall(r"[a-zà-ÿ]+", brand.lower()))
-        sex = next((s for s in SEX_TERMS if re.search(r"(?<![a-z])" + re.escape(s) + r"(?![a-z])", title)), "mixte")
+        sex = next(iter(title_terms(title, SEX_PATTERN, SEX_TERMS)), "mixte")
         details = [w for w in re.findall(r"[A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9'-]{2,}", title)
                    if w in PRODUCT_DETAILS and w not in brand_words]
         detail = " ".join(dict.fromkeys(details[:2]))
@@ -473,10 +486,10 @@ def category_trend_rows(con, limit=12, cfg=None):
     groups = collections.defaultdict(list)
     for r in rows:
         title = (r["title"] or "").lower()
-        typ = next((p for p in PRODUCT_TYPES if re.search(r"(?<![a-z])" + re.escape(p) + r"(?![a-z])", title)), None)
+        typ = next(iter(title_terms(title, PRODUCT_PATTERN, PRODUCT_TYPES)), None)
         if not typ:
             continue
-        sex = next((s for s in SEX_TERMS if re.search(r"(?<![a-z])" + re.escape(s) + r"(?![a-z])", title)), "mixte")
+        sex = next(iter(title_terms(title, SEX_PATTERN, SEX_TERMS)), "mixte")
         groups[(typ, sex)].append(r)
     out = []
     for (typ, sex), rs in groups.items():
@@ -517,7 +530,7 @@ def discovery_candidates(con, limit=12, cfg=None, include_big=False):
         if brand.lower() == "sans marque" or brand in mine:
             continue
         title = (r["title"] or "").lower()
-        typ = next((p for p in PRODUCT_TYPES if re.search(r"(?<![a-z])" + re.escape(p) + r"(?![a-z])", title)), None)
+        typ = next(iter(title_terms(title, PRODUCT_PATTERN, PRODUCT_TYPES)), None)
         # Pas de recommandation vague « article » : une piste doit être
         # directement transformable en recherche Vinted.
         if not typ:
@@ -589,7 +602,7 @@ def size_rows(rows, min_n):
     return out[:15]
 
 
-def tracker_data(con, name, cfg):
+def tracker_data(con, name, cfg, *, overview=False):
     rows = con.execute("SELECT * FROM items WHERE tracker=?", (name,)).fetchall()
     sold = [r for r in rows if r["status"] == "sold"]
     sell_days = [days_between(r["first_seen"], r["sold_at"]) for r in sold if r["sold_at"]]
@@ -604,7 +617,8 @@ def tracker_data(con, name, cfg):
                 per_day[d] += 1
     now = T.now()
     cards = []
-    for r in sorted(sold, key=lambda r: r["sold_at"] or "", reverse=True)[:600]:
+    recent_sales = sorted(sold, key=lambda r: r["sold_at"] or "", reverse=True)[:600]
+    for r in recent_sales[:12] if overview else recent_sales:
         try:
             photos = json.loads(r["photos"] or "[]")
         except ValueError:
@@ -623,7 +637,9 @@ def tracker_data(con, name, cfg):
     new_24 = sum(1 for r in rows if r["first_seen"] >= day_ago)
     return {
         "sold_24": sold_24, "sold_prev": sold_prev, "new_24": new_24,
-        "bands": price_bands(rows), "sizes": size_rows(rows, cfg["min_annonces_marque"]),
+        "bands": [] if overview else price_bands(rows),
+        "sizes": [] if overview else size_rows(rows, cfg["min_annonces_marque"]),
+        "recent_prices": [r["price"] for r in recent_sales],
         "total": len(rows), "sold": len(sold), "active": stats["active"], "gone": stats["gone"],
         "unsold": stats["unsold"], "rate": stats["rate"], "median_price": stats["median_price"],
         "median_listed": stats["median_price_all"], "median_days": med(sell_days),
@@ -780,8 +796,8 @@ animation:in .35s ease;transition:transform .18s,border-color .18s}
 .fc:hover{transform:translateY(-2px);border-color:var(--line2)}
 @keyframes in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
 .fc.deal{border-color:#b9e63a;box-shadow:0 0 0 2px #334c20}
-.fimg{position:relative;aspect-ratio:4/5;background:#20242d}
-.fimg img{width:100%;height:100%;object-fit:cover;display:block}
+.fimg{position:relative;flex:none;width:100%;aspect-ratio:4/5;overflow:hidden;background:#20242d}
+.fimg img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
 .chip{position:absolute;top:9px;font-size:11px;font-weight:600;background:rgba(22,24,30,.8);color:#fff;border-radius:20px;
 padding:4px 9px;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chip.l{left:9px}.chip.r{right:9px}
@@ -823,7 +839,7 @@ background:radial-gradient(closest-side,rgba(215,255,56,.16),transparent)}
 .tcm{display:flex;align-items:baseline;gap:6px;margin:4px 0 10px}.tcm b{font-size:22px;color:#fff}.tcm span{color:var(--mute);font-size:12.5px;margin-right:auto}
 .spark{flex:none}.spark .sl{fill:none;stroke:var(--acc);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
 .spark .sa{fill:rgba(215,255,56,.08)}.spark .sd{fill:var(--acc)}
-tbody tr:hover td{background:#1b1f28}
+tbody tr:hover td,tbody tr:focus-within td{background:var(--bs)}
 .hdot{width:9px;height:9px;border-radius:50%;background:#59606e;flex:none}
 .hdot.ok{background:var(--g);box-shadow:0 0 0 3px #1d3a17;animation:p 1.3s infinite}
 .hdot.degrade,.hdot.demarrage{background:var(--warn)}.hdot.pause{background:var(--red)}
@@ -856,6 +872,256 @@ body>.app>aside .nav{white-space:nowrap;padding:7px 10px;flex:none}body>.app>asi
 CSS += UO.CSS
 CSS += UD.CSS
 CSS += UF.CSS
+def _clair(css):
+    """Convertit les couleurs codées en dur de l'ancien thème sombre vers le thème clair (une seule fois, au démarrage).
+    Le thème « ciré & laine » ci-dessous rétablit ensuite le blanc là où le texte est posé sur du vert."""
+    dark = r"#(?:[0-3][0-9a-fA-F]{5}|[0-3][0-9a-fA-F]{2})\b"
+    css = re.sub(r"(?<![-\w])color:#fff(?:fff)?\b", "color:var(--ink)", css)
+    css = re.sub(r"color:#(?:9ef01a|d7ff38|b9e63a|a9c94a)\b", "color:var(--acc)", css)
+    css = re.sub(r"background:#(?:9ef01a|d7ff38|b9e63a|43c22b)\b", "background:var(--acc)", css)
+    css = re.sub(r"(background(?:-color)?):" + dark, r"\1:var(--card2)", css)
+    css = re.sub(r"background:rgba\((?:1\d|2\d|3\d),\s*(?:1\d|2\d|3\d),\s*(?:1\d|2\d|3\d|4\d),\s*\.\d+\)", "background:rgba(255,255,255,.94)", css)
+    css = re.sub(r"(border(?:-color|-top|-bottom|-left|-right)?:(?:[^;{}]*?\s)?)" + dark, r"\1var(--line2)", css)
+    css = re.sub(r"(stroke):" + dark, r"\1:var(--line2)", css)
+    css = re.sub(r"fill:#fff\b", "fill:var(--ink)", css)
+    css = re.sub(r"color:#(?:0b0d12|11140a|0f1218)\b", "color:#fff", css)
+    return css
+
+
+CSS = _clair(CSS)
+
+CSS += """
+/* ===== Thème « ciré & laine » : une seule couche, cohérente =====
+   Forêt pour la navigation, papier pour le fond, mousse pour les actions, laiton pour les bonnes affaires. */
+:root{
+  color-scheme:light;
+  --bg:#f2f1eb; --side:#16302a; --card:#fff; --card2:#f6f5f0;
+  --line:#e2e1d9; --line2:#cbc9bd;
+  --ink:#1a221e; --ink2:#38423c; --mute:#5d675f; --mute2:#7a837b;
+  --acc:#2e6a4f; --acc2:#245a42; --acci:#fff;
+  --brass:#a87a1f; --brass-bg:#f6edd6;
+  --g:#3f8a5f; --gok:#2e6a4f; --blue:#2e6a4f; --bs:#e8f0ea;
+  --red:#a8392c; --warn:#8a5a0b;
+  --r:10px; --r-sm:7px;
+  --shadow:0 1px 0 rgba(22,48,42,.04),0 1px 3px rgba(22,48,42,.06);
+}
+html,body{background:var(--bg);color:var(--ink)}
+body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Helvetica Neue",Arial,sans-serif;
+  font-size:14.5px;line-height:1.5;-webkit-font-smoothing:antialiased}
+b,strong{font-weight:620}
+.kpi b,.tcm b,.pr,.n,td.n,.odk b,.ostats b,.dbmini b{font-variant-numeric:tabular-nums}
+a{color:var(--acc)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+
+/* --- cadre : navigation à gauche, contenu en haut (jamais centré verticalement) --- */
+.app{display:grid;grid-template-columns:232px minmax(0,1fr);min-height:100vh;align-items:start}
+body>.app>aside.masthead{position:sticky;top:0;height:100vh;overflow:auto;display:flex;flex-direction:column;gap:2px;
+  padding:20px 14px 16px;background:var(--side);color:#e6efe9;border:0}
+.masthead .logo{display:flex;align-items:center;gap:10px;padding:2px 8px 18px;color:#f4faf6;text-decoration:none;
+  font-size:16px;font-weight:650;letter-spacing:-.01em;text-transform:none}
+.masthead .logo .mark{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;background:#d9e8dd;
+  color:var(--side);font-size:12px;font-weight:750;letter-spacing:.02em}
+.masthead .primary-nav{display:flex;flex-direction:column;gap:2px}
+.masthead .navg{font-size:11.5px;color:#8fa79b;padding:14px 10px 4px;letter-spacing:.01em}
+.masthead .nav{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:var(--r-sm);
+  color:#c9d8cf;text-decoration:none;font-size:14px;font-weight:500;letter-spacing:0;text-transform:none;border:0}
+.masthead .nav:hover{background:#213f37;color:#fff}
+.masthead .nav.on{background:#2a4c42;color:#fff;font-weight:600}
+.masthead .nav .n{font-size:12px;color:#9fb6aa;background:none}
+.masthead .newbtn{display:block;margin:14px 0 4px;padding:9px 10px;border-radius:var(--r-sm);text-align:center;text-decoration:none;
+  background:#d9e8dd;color:var(--side);font-weight:650;border:0}
+.masthead .newbtn:hover{background:#eaf3ec}
+.masthead .side-foot{margin-top:auto;padding:14px 4px 0;border-top:1px solid #2a4840;display:flex;flex-direction:column;gap:10px;font-size:12.5px;color:#b4c7bc}
+.masthead .side-foot .st{display:flex;align-items:center;gap:8px}
+.masthead .side-foot .btn{background:transparent;color:#e6efe9;border:1px solid #3c5d53;width:100%}
+.masthead .side-foot .btn:hover{background:#213f37}
+.dot{width:8px;height:8px;border-radius:50%;background:#6f857a;flex:none}.dot.on{background:#7fd39a;box-shadow:0 0 0 3px rgba(127,211,154,.18)}
+
+main{padding:30px clamp(18px,3.4vw,48px) 72px;margin:0;max-width:1480px;width:100%;min-width:0;align-self:start}
+.workspace-line{display:none}
+
+/* --- en-tête de page : compact, l'action principale à droite --- */
+.top{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin:0 0 22px;flex-wrap:wrap}
+h1{font-size:28px;font-weight:680;letter-spacing:-.022em;line-height:1.15;margin:0;color:var(--ink)}
+.sub{color:var(--mute);margin:6px 0 0;font-size:14px;max-width:70ch}
+.tactions{display:flex;gap:8px;flex-wrap:wrap}
+h2{font-size:16px;font-weight:650;letter-spacing:-.01em;margin:0 0 2px;color:var(--ink)}
+.h2s{color:var(--mute);font-size:13px;margin:0 0 14px}
+.hint,.foot{color:var(--mute);font-size:12.5px}
+
+/* --- surfaces --- */
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:20px 22px;margin:0 0 18px;box-shadow:var(--shadow)}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.two>.card{margin:0 0 18px;min-width:0}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:0 0 18px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;box-shadow:var(--shadow);min-width:0}
+.kpi span{display:block;font-size:12.5px;color:var(--mute)}
+.kpi b{display:block;font-size:26px;font-weight:680;letter-spacing:-.02em;color:var(--ink);margin:4px 0 2px;line-height:1.15;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kpi small{color:var(--mute);font-size:12px}
+.kpi.hl{background:var(--side);border-color:var(--side)}.kpi.hl span,.kpi.hl small{color:#b4c7bc}.kpi.hl b{color:#fff}
+.kpi.hl::after{display:none}
+.empty{border:1px dashed var(--line2);border-radius:var(--r);padding:28px;text-align:center;color:var(--mute);background:var(--card2)}
+
+/* --- boutons et champs --- */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:8px 14px;border-radius:var(--r-sm);
+  border:1px solid var(--line2);background:var(--card);color:var(--ink);font:inherit;font-size:13.5px;font-weight:560;
+  text-decoration:none;cursor:pointer;white-space:nowrap}
+.btn:hover{border-color:var(--ink2)}
+.btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}.btn.pri:hover{background:var(--acc2)}
+.btn.dan{color:var(--red);border-color:#e0c3bd}.btn.dan:hover{background:#fbefed}
+.btn:disabled{opacity:.55;cursor:default}
+input:not([type=checkbox]):not([type=radio]):not([type=range]),select,textarea{font:inherit;font-size:14px;color:var(--ink);
+  background:var(--card);border:1px solid var(--line2);border-radius:var(--r-sm);padding:8px 11px}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 3px rgba(46,106,79,.15)}
+.form label,.form .lab{display:block;font-size:13px;font-weight:560;color:var(--ink2);margin:0 0 5px}
+input::placeholder,textarea::placeholder{color:var(--mute2)}
+.warn{background:var(--brass-bg);color:#6d4f12;border:1px solid #ead9ac;border-radius:var(--r-sm);padding:10px 12px;font-size:13px;margin:0 0 14px}
+.msg{border-radius:var(--r-sm);padding:10px 14px;margin:0 0 16px;font-size:13.5px}
+.msg.ok{background:var(--bs);color:var(--acc2);border:1px solid #cfe0d4}.msg.err{background:#fbefed;color:var(--red);border:1px solid #efcfc9}
+
+/* --- tableaux --- */
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th{text-align:left;font-weight:560;font-size:12px;color:var(--mute);padding:8px 10px;border-bottom:1px solid var(--line);
+  text-transform:none;letter-spacing:0;white-space:nowrap}
+td{padding:10px;border-bottom:1px solid var(--line);vertical-align:middle}
+tbody tr:last-child td{border-bottom:0}
+tbody tr:hover td,tbody tr:focus-within td{background:var(--card2)}
+th.n,td.n{text-align:right}
+.table-scroll{overflow-x:auto}
+
+/* --- étiquettes et pastilles --- */
+.osrc,.pill,.tag{display:inline-block;font-size:11.5px;font-weight:600;border-radius:5px;padding:2px 7px;
+  background:var(--card2);color:var(--ink2);border:1px solid var(--line);text-transform:none;letter-spacing:0}
+.osrc.collecte{background:var(--bs);color:var(--acc2);border-color:#cfe0d4}
+.osrc.observation{background:var(--brass-bg);color:#7a5710;border-color:#ead9ac}
+.osrc.pepite{background:var(--side);color:#fff;border-color:var(--side)}
+.osrc.signal{background:#eef2f5;color:#3c5566;border-color:#d8e1e8}
+.dl.up{color:var(--acc)}.dl.down{color:var(--red)}.dl.flat{color:var(--mute)}
+.hdot{width:8px;height:8px;border-radius:50%;background:#6f857a;flex:none}
+.hdot.ok{background:#7fd39a;box-shadow:0 0 0 3px rgba(127,211,154,.18)}
+.hdot.degrade,.hdot.demarrage{background:#e0b64a}.hdot.pause{background:#e07a6c}
+
+/* --- cartes de vente (accueil, tracker) : lisibles, une info par ligne --- */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px}
+.it{display:grid;grid-template-columns:84px minmax(0,1fr);gap:14px;background:var(--card);border:1px solid var(--line);
+  border-radius:var(--r);padding:12px;align-items:start}
+.it.fresh{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+.it .ph{width:84px;height:106px;border-radius:var(--r-sm);overflow:hidden;background:#e7e5dc;position:relative;display:block}
+.it .ph img{width:100%;height:100%;object-fit:cover;display:block}
+.it .ph img:not(:first-child){display:none}
+.it .ph img:not([src]){visibility:hidden}
+.it .fav{position:absolute;left:5px;bottom:5px;font-size:11px;background:rgba(255,255,255,.92);color:var(--ink);border-radius:4px;padding:1px 5px}
+.it .inf{display:flex;flex-direction:column;gap:2px;min-width:0}
+.it .row1{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.it .brand{font-weight:650;color:var(--ink)}
+.it .new{font-size:10.5px;font-weight:700;color:#fff;background:var(--acc);border-radius:4px;padding:1px 6px}
+.it .ttl{color:var(--ink2);font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.it .meta{color:var(--mute);font-size:12.5px}
+.it .pr{font-size:17px;font-weight:680;color:var(--ink)}
+.it .lk{font-size:12.5px;font-weight:560;text-decoration:none}.it .lk:hover{text-decoration:underline}
+.it .row2{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px}
+.it .row3{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px}
+.it .ago{color:var(--mute);font-size:12px;white-space:nowrap}
+.it .in{font-size:12px;font-weight:600;color:var(--acc2);background:var(--bs);border-radius:5px;padding:2px 7px;white-space:nowrap}
+
+/* --- graphiques en barres --- */
+.bars .bar b{color:var(--mute);font-weight:600}
+.bar i,.bar .b{background:var(--acc)!important}
+.spark .sl{stroke:var(--acc)}.spark .sa{fill:rgba(46,106,79,.09)}.spark .sd{fill:var(--acc)}
+
+/* --- flux direct : barre claire, cartes d'annonces --- */
+.lbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);
+  border-radius:var(--r);padding:10px 12px;margin:0 0 10px;color:var(--ink);box-shadow:var(--shadow)}
+.lbar .lstat{display:flex;align-items:center;gap:8px;margin-right:auto;font-weight:560}
+.lbar .chk{display:flex;align-items:center;gap:6px;color:var(--ink2);font-size:13.5px}
+.hpill{font-size:11px;font-weight:700;border-radius:5px;padding:2px 7px;background:var(--card2);color:var(--mute);border:1px solid var(--line)}
+.fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:18px}
+.fc{background:transparent;border:0;box-shadow:none}
+.fc .fimg{border-radius:var(--r);background:#e7e5dc}
+.fc.deal .fimg{box-shadow:0 0 0 3px var(--brass)}
+.chip{background:rgba(255,255,255,.94);color:var(--ink)}
+.chip.d{background:var(--brass);color:#fff}
+.buy{display:block;background:var(--acc);color:#fff;text-align:center;padding:9px;border-radius:var(--r-sm);font-weight:620;text-decoration:none}
+.buy:hover{background:var(--acc2)}
+
+/* --- trackers (accueil) --- */
+.tgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}
+.tc{display:block;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;text-decoration:none;color:inherit;box-shadow:var(--shadow)}
+.tc:hover{border-color:var(--acc)}
+
+/* --- onglets, filtres --- */
+.dtabs a.on{border-bottom-color:var(--acc);color:var(--ink)}
+.chipf.on,.chipf:hover{border-color:var(--acc);color:var(--ink)}.chipf.on{background:var(--bs)}
+.tabs{background:var(--card);border:1px solid var(--line);border-radius:var(--r-sm)}
+.tabs button[aria-selected=true]{background:var(--bs);color:var(--ink)}
+.dlg{border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);box-shadow:0 20px 60px rgba(22,48,42,.25)}
+.dlg::backdrop{background:rgba(22,48,42,.35)}
+
+/* --- opportunités (sur fond clair) --- */
+.ocard{background:var(--card);border-color:var(--line);box-shadow:var(--shadow)}
+.ocard.pepite{background:var(--card);border-color:var(--acc)}
+.ocard h3{color:var(--ink)}
+.ostats div,.odk div,.dbmini div{background:var(--card2);border-color:var(--line)}
+.ostats b,.odk b,.dbmini b{color:var(--ink)}
+.ring .rb{stroke:var(--line)}.ring text{fill:var(--ink)}
+.ob i,.orange i,.rp i{background:var(--line)}
+.opsvg .zone{fill:rgba(46,106,79,.05);stroke:rgba(46,106,79,.25)}.opsvg .zt{fill:var(--acc)}
+
+/* --- texte blanc sur fond vert (après conversion des couleurs) --- */
+.btn.pri,.btn.pri:hover,.new,.badge-new,.buy,.chip.d,.osrc.pepite,.switch input:checked+.slider:before{color:#fff}
+.switch input:checked+.slider{background:var(--acc)}.slider:before{background:#fff}
+.kpi.hl .dl{background:rgba(255,255,255,.12)}.kpi.hl .dl.up{color:#9fe0b2}.kpi.hl .dl.down{color:#f2a99e}
+.dl{background:none;padding:0;margin-right:4px}
+.tc .dl.up{color:var(--acc)}
+.bico{background:var(--card2);color:var(--ink2);border-color:var(--line2)}.bico.lv{background:var(--acc);color:#fff;border-color:var(--acc)}
+.card.pep{background:var(--card)}
+
+/* --- formulaires de filtre : options lisibles, aperçu net --- */
+.form label.pick{color:var(--ink2);background:var(--card);border-color:var(--line2)}
+.form label.pick:hover{border-color:var(--ink2)}
+.form label.pick:has(input:checked){background:var(--bs);border-color:var(--acc);color:var(--ink)}
+.perr{color:var(--red);background:#fbefed;border:1px solid #efcfc9;border-radius:var(--r-sm);padding:8px 10px 8px 26px;font-size:13px}
+.pok{color:var(--acc2);font-size:13px}.pvh{font-size:13px;color:var(--ink2);text-transform:none;letter-spacing:0;font-weight:650}
+.lbar .lstat span:last-child{color:var(--ink2)}
+.kpi .dl{display:inline;padding:0}
+
+/* --- graphique 14 jours : défile au lieu de déborder sur téléphone --- */
+.chart{overflow-x:auto;overflow-y:hidden}.chart .bar{min-width:26px}
+.bar i.z{background:var(--line2)!important}
+
+/* --- journal repliable --- */
+.logcard>summary{cursor:pointer;list-style:none;display:flex;align-items:baseline;gap:10px}
+.logcard>summary::-webkit-details-marker{display:none}
+.logcard>summary::before{content:"▸";color:var(--mute)}.logcard[open]>summary::before{content:"▾"}
+.logcard .h2s{margin:0}
+.logs{background:var(--card2);color:var(--ink2);border:1px solid var(--line);border-radius:var(--r-sm);padding:12px;margin:12px 0 0;
+  max-height:280px;overflow:auto;font:12px/1.55 ui-monospace,Menlo,monospace;white-space:pre-wrap}
+.tc h3{font-size:15px;margin:0;color:var(--ink)}.tcm b{font-size:22px;color:var(--ink)}
+
+/* --- responsive --- */
+@media(max-width:1100px){.two{grid-template-columns:1fr}}
+@media(max-width:900px){
+  .app{display:block}
+  body>.app>aside.masthead{position:sticky;top:0;z-index:30;height:auto;flex-direction:row;align-items:center;gap:4px;
+    overflow-x:auto;padding:8px 10px}
+  .masthead .logo{padding:0 6px 0 0;font-size:0;gap:0}
+  .masthead .navg,.masthead .side-foot{display:none}
+  .masthead .primary-nav{flex-direction:row;gap:2px}
+  .masthead .nav{white-space:nowrap;flex:none;padding:7px 10px}
+  .masthead .newbtn{margin:0 0 0 4px;flex:none;padding:7px 10px;white-space:nowrap}
+  main{padding:20px 14px 48px}
+}
+@media(max-width:640px){
+  h1{font-size:24px}.top{align-items:flex-start}
+  .grid{grid-template-columns:1fr}
+  .it{grid-template-columns:64px minmax(0,1fr)}.it .ph{width:64px;height:82px}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .fgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .card table{display:block;overflow-x:auto;white-space:nowrap}
+  .card{padding:16px}
+}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+"""
 
 
 
@@ -872,29 +1138,31 @@ def status_text():
 
 def layout(con, active, title, body, msg="", kind="ok"):
     trackers = con.execute(
-        """SELECT t.name, COALESCE(SUM(i.status='sold'),0) AS s FROM trackers t
-           LEFT JOIN items i ON i.tracker=t.name GROUP BY t.name ORDER BY t.name""").fetchall()
-    nav = "".join(
-        f'<a class="nav {"on" if active == t["name"] else ""}" href="/t?name={quote(t["name"])}">'
-        f'<span class="t">{esc(t["name"])}</span><span class="n">{t["s"]}</span></a>' for t in trackers)
+        """SELECT t.name, (SELECT count(*) FROM items i WHERE i.tracker=t.name AND i.status='sold') AS s
+           FROM trackers t ORDER BY t.name""").fetchall()
+    tnames = {t["name"] for t in trackers}
     running, stxt = status_text()
     banner = f'<div class="msg {kind}">{esc(msg)}</div>' if msg else ""
     return f"""<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)} · Vinted Tracker</title>
 <style>{CSS}</style></head><body><div class="app">
-<aside>
-  <a class="logo" href="/"><span class="mark">VT</span>Vinted Tracker</a>
-  <a class="nav {'on' if active == '__dashboard' else ''}" href="/dashboard"><span class="t">Tableau de bord</span></a>
+<aside class="masthead">
+  <a class="logo" href="/"><span class="mark" aria-hidden="true">VT</span>Vinted Tracker</a>
+  <nav class="primary-nav" aria-label="Navigation principale">
+  <div class="navg">Surveiller</div>
+  <a class="nav {'on' if active == '__home' or active in tnames else ''}" href="/"><span class="t">Accueil</span></a>
   <a class="nav {'on' if active == '__feed' else ''}" href="/feed"><span class="t">Flux direct</span><span class="hdot {L.health()[0]}" id="hdot" title="{esc(L.health()[1])}"></span></a>
-  <a class="nav {'on' if active == '__filters' else ''}" href="/filters"><span class="t">Filtres d'achat</span></a>
+  <a class="nav {'on' if active in ('__filters', '__new') else ''}" href="/filters"><span class="t">Filtres</span><span class="n">{len(trackers)}</span></a>
+  <div class="navg">Trouver</div>
   <a class="nav {'on' if active == '__opportunities' else ''}" href="/opportunities"><span class="t">Opportunités</span></a>
+  <div class="navg">Acheter et revendre</div>
+  <a class="nav {'on' if active == '__dashboard' else ''}" href="/dashboard"><span class="t">Carnet de revente</span></a>
+  <a class="nav {'on' if active == '__purchase' else ''}" href="/purchase"><span class="t">Achat automatique</span></a>
   <a class="nav {'on' if active == '__settings' else ''}" href="/settings"><span class="t">Réglages</span></a>
-  <a class="nav {'on' if active == '__home' else ''}" href="/"><span class="t">Vue d'ensemble</span></a>
-  <div class="navh">Trackers</div>
-  {nav or '<div class="sub" style="padding:0 10px">Aucun tracker</div>'}
-  <a class="newbtn" href="/filters/new">+ Nouveau filtre</a>
+  </nav>
+  <a class="newbtn" href="/filters/new">Nouveau filtre</a>
   <div class="side-foot">
-    <div><span class="dot {'on' if running else ''}" id="dot"></span><span id="stxt">{esc(stxt)}</span></div>
+    <div class="st"><span class="dot {'on' if running else ''}" id="dot"></span><span id="stxt">{esc(stxt)}</span></div>
     <form method="post" action="/run"><button class="btn full" type="submit">Analyser maintenant</button></form>
   </div>
 </aside>
@@ -960,9 +1228,9 @@ def page_home(con, cfg):
         <li>Copie l'adresse de la page de résultats et colle-la dans un nouveau tracker.</li>
         <li>L'outil relit tes recherches toutes les {cfg['intervalle_cycle_minutes']} min et repère les annonces qui se vendent.</li>
         <li>Après quelques jours, tu vois les marques qui partent, à quel prix et en combien de temps.</li></ol>
-        <a class="btn pri" href="/new">+ Créer un tracker</a></div>"""
-        return layout(con, "__home", "Vue d'ensemble", body + logs_card())
-    datas = {n: tracker_data(con, n, cfg) for n in trackers}
+        <a class="btn pri" href="/filters/new">Créer mon premier filtre</a></div>"""
+        return layout(con, "__home", "Accueil", body + logs_card())
+    datas = {n: tracker_data(con, n, cfg, overview=True) for n in trackers}
     tot = sum(d["total"] for d in datas.values())
     sold = sum(d["sold"] for d in datas.values())
     per_day = collections.OrderedDict()
@@ -970,7 +1238,7 @@ def page_home(con, cfg):
         for k, v in d["per_day"].items():
             per_day[k] = per_day.get(k, 0) + v
     all_cards = sorted((c for d in datas.values() for c in d["cards"]), key=lambda c: c["ago"] if c["ago"] is not None else 1e9)
-    prices = [c["price"] for c in all_cards]
+    prices = [price for d in datas.values() for price in d["recent_prices"]]
     sold_24 = sum(d["sold_24"] for d in datas.values())
     sold_prev = sum(d["sold_prev"] for d in datas.values())
     new_24 = sum(d["new_24"] for d in datas.values())
@@ -982,25 +1250,65 @@ def page_home(con, cfg):
       <div class="l">Délai médian<b>{duration(d['median_days'])}</b></div>
       <div class="l">Meilleure marque<b>{esc(d['brands'][0]['brand']) if d['brands'] else '—'}</b></div></a>"""
                      for n, d in datas.items())
-    body = f"""<div class="top"><div><h1>Vue d'ensemble</h1>
-      <p class="sub">{len(trackers)} tracker(s) · mis à jour en continu</p></div>
-      <a class="btn pri" href="/new">+ Nouveau tracker</a></div>
-    <div class="kpis">
+    body = f"""<div class="top"><div><h1>Accueil</h1>
+      <p class="sub">Ce qui se vend sur tes {len(trackers)} filtres, mis à jour en continu.</p></div>
+      <div class="tactions"><a class="btn" href="/feed">Voir le flux direct</a><a class="btn pri" href="/filters/new">Nouveau filtre</a></div></div>
+    <div class="kpis home-kpis">
       <div class="kpi hl"><span>Ventes 24 h</span><b>{sold_24}</b><small>{delta(sold_24, sold_prev)} vs 24 h précédentes</small></div>
       <div class="kpi"><span>Nouvelles annonces 24 h</span><b>{new_24}</b><small>sur tous les filtres</small></div>
-      <div class="kpi"><span>Ventes détectées</span><b>{sold}</b><small>{tot} annonces suivies</small></div>
-      <div class="kpi"><span>Taux de vente</span><b>{pct(sold / tot if tot else None)}</b><small>vendues / suivies</small></div>
-      <div class="kpi"><span>Prix médian vendu</span><b>{eur(med(prices))}</b><small>tous trackers</small></div>
+      <div class="kpi"><span>Taux de vente</span><b>{pct(sold / tot if tot else None)}</b><small>{sold} vendues sur {tot} suivies</small></div>
+      <div class="kpi"><span>Prix médian vendu</span><b>{eur(med(prices))}</b><small>tous filtres</small></div>
     </div>
-    <div class="card"><h2>Ventes détectées</h2><p class="h2s">14 derniers jours, tous trackers</p>{chart(per_day)}</div>
-    <div class="card"><h2>Tes trackers</h2><p class="h2s">Tendance 14 jours · variation des ventes sur 24 h</p><div class="tg">{tcards}</div></div>
-    <div class="card"><h2>Dernières ventes</h2><p class="h2s">Tous trackers confondus</p>
+    <div class="card"><h2>Ventes détectées</h2><p class="h2s">Par jour, sur les 14 derniers jours.</p>{chart(per_day)}</div>
+    <div class="card"><h2>Tes filtres</h2><p class="h2s">Ventes sur 14 jours et évolution sur 24 h. Clique pour le détail.</p><div class="tg">{tcards}</div></div>
+    <div class="card"><h2>Dernières ventes</h2><p class="h2s">Tous filtres confondus.</p>
       {cards_block(all_cards[:12], with_filters=False)}</div>
     {logs_card()}"""
-    return layout(con, "__home", "Vue d'ensemble", body)
+    return layout(con, "__home", "Accueil", body)
+
+
+_opportunity_cache = {}
+_opportunity_inflight = set()
+_opportunity_lock = threading.Lock()
+
+
+def refresh_opportunities(cfg, include_big, key):
+    try:
+        con = T.db()
+        try:
+            body = opportunity_body(con, cfg, include_big)
+        finally:
+            con.close()
+        with _opportunity_lock:
+            _opportunity_cache[key] = (time.monotonic(), body)
+    except Exception as exc:
+        log(f"Erreur de calcul des opportunités : {exc}")
+    finally:
+        with _opportunity_lock:
+            _opportunity_inflight.discard(key)
 
 
 def page_opportunities(con, cfg, include_big=False):
+    """Première visite : calcul immédiat (pas de page d'attente). Ensuite : page en cache, recalculée en fond
+    toutes les 60 s. Le cache dépend de la base ouverte, pour ne jamais mélanger deux bases."""
+    key = (T.DB_PATH, include_big)
+    with _opportunity_lock:
+        cached = _opportunity_cache.get(key)
+        stale = cached is not None and time.monotonic() - cached[0] >= 60 and key not in _opportunity_inflight
+        if stale:
+            _opportunity_inflight.add(key)
+    if cached is None:
+        body = opportunity_body(con, cfg, include_big)
+        with _opportunity_lock:
+            _opportunity_cache[key] = (time.monotonic(), body)
+    else:
+        body = cached[1]
+        if stale:
+            threading.Thread(target=refresh_opportunities, args=(cfg, include_big, key), daemon=True).start()
+    return layout(con, "__opportunities", "Opportunités", body)
+
+
+def opportunity_body(con, cfg, include_big=False):
     rows = opportunity_rows(con, 40, cfg, include_big)
     trends = product_trend_rows(con, cfg, 30, include_big)
     categories = category_trend_rows(con, 12, cfg)
@@ -1074,7 +1382,7 @@ def page_opportunities(con, cfg, include_big=False):
       fréquentes. Quand une marque devient prometteuse, sa catégorie Vinted devient une nouvelle recherche pour trouver ses
       voisines.</p>{queries_table(pep_queries)}</details>'''
     body = UO.render(cfg, brands, counts, prix_min(cfg), include_big, secondary)
-    return layout(con, "__opportunities", "Opportunités", body)
+    return body
 
 
 def page_tracker(con, cfg, name):
@@ -1191,10 +1499,10 @@ if(sel('fb')){{[...new Set(D.map(c=>c.brand))].sort().forEach(b=>sel('fb').add(n
 function card(c,i){{const p=c.photos||[];const ph=p.length?`<div class="ph ${{p.length<2?'one':''}}">${{p.map((u,k)=>`<img loading="lazy" src="${{e(u)}}" alt="">`).join('')}}${{c.favs?`<span class="fav">♥ ${{c.favs}}</span>`:''}}</div>`:'<div class="ph one"><img alt=""></div>';
 const fresh=c.ago!=null&&c.ago<1/24;
 return `<div class="it ${{fresh&&i===0?'fresh':''}}">${{ph}}<div class="inf"><div class="row1"><span class="brand">${{e(c.brand)}}</span>
-${{c.cond?`<span class="pill">${{e(c.cond)}}</span>`:''}}${{fresh?'<span class="new">NEW</span>':''}}</div>
-<div class="ttl">${{e(c.title)}}</div><div class="meta">${{c.size?'Taille '+e(c.size):''}}</div>
-<div class="pr">${{eur(c.price)}}</div><a class="lk" href="${{e(c.url)}}" target="_blank" rel="noopener">Voir l'annonce ↗</a></div>
-<div class="rt"><span class="ago">Vendu il y a ${{dur(c.ago)}}</span><span class="in">Vendu en ${{dur(c.in)}}</span></div></div>`;}}
+${{fresh?'<span class="new">Nouveau</span>':''}}</div>
+<div class="ttl" title="${{e(c.title)}}">${{e(c.title)}}</div><div class="meta">${{[c.size?'Taille '+e(c.size):'',e(c.cond||'')].filter(Boolean).join(' · ')}}</div>
+<div class="row2"><span class="pr">${{eur(c.price)}}</span><span class="in">Vendu en ${{dur(c.in)}}</span></div>
+<div class="row3"><span class="ago">il y a ${{dur(c.ago)}}</span><a class="lk" href="${{e(c.url)}}" target="_blank" rel="noopener">Voir l’annonce</a></div></div></div>`;}}
 function draw(){{let L=D.slice();if(sel('fb')){{const b=sel('fb').value,cd=sel('fc').value,mn=parseFloat(sel('fmin').value),mx=parseFloat(sel('fmax').value),s=sel('fs').value;
 L=L.filter(c=>(!b||c.brand===b)&&(!cd||c.cond===cd)&&(isNaN(mn)||c.price>=mn)&&(isNaN(mx)||c.price<=mx));
 if(s==='fast')L.sort((a,b)=>(a.in??1e9)-(b.in??1e9));if(s==='pdesc')L.sort((a,b)=>(b.price??0)-(a.price??0));
@@ -1290,7 +1598,7 @@ if(s<86400)return'il y a '+Math.round(s/3600)+' h';return'il y a '+Math.round(s/
 try{{OD.checked=localStorage.getItem('od')==='1';}}catch(_){{}}
 function card(c){{
  const est=c.est==null?`<div class="est">Revente : pas encore de données sur ce filtre</div>`:
-  `<div class="est">Revente ~<b>${{eur(c.est)}}</b> <span style="opacity:.7">(${{c.n}} ${{c.scope}})</span><br>
+  `<div class="est">Revente ~<b>${{eur(c.est)}}</b> <span class="sample">(${{c.n}} ${{c.scope}})</span><br>
    Marge <span class="${{c.margin>=0?'pos':'neg'}}">${{c.margin>=0?'+':''}}${{eur(c.margin)}}</span></div>`;
  return `<div class="fc ${{c.deal?'deal':''}}"><div class="fimg">${{c.photo?`<img loading="lazy" src="${{e(c.photo)}}" alt="">`:''}}
  <span class="chip l">${{e(c.tracker)}}</span><span class="chip r" data-t="${{c.seen}}">${{ago(c.seen)}}</span>
@@ -1300,6 +1608,11 @@ function card(c){{
  <div class="tags">${{[c.brand,c.size,c.cond].filter(Boolean).map(x=>`<span>${{e(x)}}</span>`).join('')}}${{c.status==='sold'?'<span style="color:var(--red)">Vendu</span>':''}}</div>
  ${{est}}</div><a class="buy" href="${{e(c.url)}}" target="_blank" rel="noopener">Voir sur Vinted ↗</a></div>`;}}
 function draw(){{const Lst=OD.checked?D.filter(c=>c.deal):D;F.innerHTML=Lst.slice(0,150).map(card).join('');E.style.display=Lst.length?'none':'';}}
+function insertCard(c){{
+ F.insertAdjacentHTML('afterbegin',card(c));
+ if(F.childElementCount>150)F.lastElementChild.remove();
+ E.style.display='none';
+}}
 OD.onchange=()=>{{try{{localStorage.setItem('od',OD.checked?'1':'0');}}catch(_){{}}draw();}};
 const AC=window.AudioContext?new AudioContext():null;
 function beep(deal){{if(!$('snd').checked||!AC)return;try{{const o=AC.createOscillator(),g=AC.createGain();
@@ -1323,10 +1636,19 @@ function browserNotify(c){{try{{
 }}catch(_){{/* Une permission refusée ne doit jamais bloquer la file. */}}}}
 window.__vt={{browserNotify,notified}};
 function drain(){{if(draining||!Q.length)return;draining=true;const c=Q.shift();
- try{{const show=!OD.checked||c.deal;if(show){{D=[c].concat(D).slice(0,500);draw();beep(c.deal);}}browserNotify(c);}}
+ try{{
+  D.unshift(c);
+  if(D.length>500)D.pop();
+  if(!OD.checked||c.deal){{insertCard(c);beep(c.deal);}}
+  browserNotify(c);
+ }}
  finally{{setTimeout(()=>{{draining=false;drain();}},90);}}
 }}
-async function tick(){{try{{
+let polling=false;
+async function tick(){{
+ if(polling)return;
+ polling=true;
+ try{{
  // bn=1 : cette page se charge des notifications ; le serveur évite alors le doublon macOS.
  const r=await(await fetch('/api/feed?after='+last+'&bn='+(browserReady()?1:0)+'&_='+Date.now(),{{cache:'no-store'}})).json();
  $('lstat').textContent=r.status;
@@ -1336,7 +1658,9 @@ async function tick(){{try{{
  const dp=$('dpills');if(dp){{const ds=r.domains||[];dp.hidden=ds.length<2;
   dp.innerHTML=ds.map(d=>`<span class="dpill ${{e(d.status)}}" title="${{e(d.text)}}"><i></i>${{e(d.domain)}}<b>${{e({{ok:'OK',degrade:'dégradé',pause:'pause',demarrage:'connexion'}}[d.status]||d.status)}}</b></span>`).join('');}}
  if(r.items.length){{last=Math.max(last,...r.items.map(x=>x.rid));r.items.sort((a,b)=>a.rid-b.rid).forEach(c=>{{if(!seenIds.has(c.id)){{seenIds.add(c.id);Q.push(c);}}}});drain();}}
-}}catch(_){{$('hpill').className='hpill pause';$('hpill').textContent='Hors ligne';$('lstat').textContent='Serveur local injoignable';}}}}
+ }}catch(_){{$('hpill').className='hpill pause';$('hpill').textContent='Hors ligne';$('lstat').textContent='Serveur local injoignable';}}
+ finally{{polling=false;}}
+}}
 setInterval(tick,1000);tick();
 setInterval(()=>document.querySelectorAll('[data-t]').forEach(x=>x.textContent=ago(+x.dataset.t)),1000);
 draw();}})();</script>"""
@@ -1344,8 +1668,8 @@ draw();}})();</script>"""
 
 
 def logs_card():
-    return f"""<div class="card"><h2>Journal</h2><p class="h2s">Ce que fait l'outil en ce moment</p>
-<pre class="logs" id="logs">{esc(chr(10).join(list(LOGS)[-60:]))}</pre></div>"""
+    return f"""<details class="card logcard"><summary><h2>Journal de l’outil</h2><span class="h2s">Ce que fait le tracker en ce moment</span></summary>
+<pre class="logs" id="logs">{esc(chr(10).join(list(LOGS)[-60:]))}</pre></details>"""
 
 
 # Identifiants des filtres Vinted (ceux des URL /catalog?...).
@@ -1494,7 +1818,7 @@ def page_new(con, values=None, multi=None, errors=None):
     if errors:
         err = '<div class="msg err" role="alert"><b>Le filtre n\'a pas été créé :</b><ul>' + "".join(
             f"<li>{esc(e)}</li>" for e in errors) + "</ul></div>"
-    body = f"""<div class="top"><div><h1>Nouveau tracker</h1>
+    body = f"""<div class="top"><div><h1>Nouveau filtre</h1>
       <p class="sub">Construis ton filtre et reçois chaque nouvelle annonce dans le flux direct.</p></div></div>
     {err}
     <div class="newgrid">
@@ -1529,7 +1853,7 @@ pv.innerHTML=(r.criteria.length?'<div class="filter-criteria">'+r.criteria.map(c
 +(r.errors.length?'<ul class="perr">'+r.errors.map(x=>`<li>${{e(x)}}</li>`).join('')+'</ul>':'<p class="pok">Prêt à être créé.</p>')
 +(r.url?`<a class="lk" href="${{e(r.url)}}" target="_blank" rel="noopener">Vérifier les résultats sur Vinted ↗</a>`:'');}}catch(_){{}}}}
 f.addEventListener('input',()=>{{clearTimeout(t);t=setTimeout(up,250);}});up();}})();</script>"""
-    return layout(con, "__new", "Nouveau tracker", body)
+    return layout(con, "__new", "Nouveau filtre", body)
 
 
 # ================================================================ serveur
@@ -1888,7 +2212,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/feed":
                 html_ = page_feed(con, cfg)
             elif u.path == "/purchase":
-                html_ = layout(con, "__purchase", "Achat auto", UA.page_purchase(con, cfg))
+                html_ = layout(con, "__purchase", "Achat automatique", UA.page_purchase(con, cfg))
             elif u.path == "/extension-vinted.zip":
                 from purchase import link as PL
                 return self.send_download(PL.extension_zip(), "application/zip", "vinted-tracker-liaison.zip")
@@ -1899,7 +2223,7 @@ class Handler(BaseHTTPRequestHandler):
                 import carnet as CN
                 return self.send_download(CN.export_csv(con), "text/csv; charset=utf-8", "carnet-revente.csv")
             elif u.path == "/dashboard":
-                html_ = layout(con, "__dashboard", "Tableau de bord", UD.page_dashboard(con, cfg, q))
+                html_ = layout(con, "__dashboard", "Carnet de revente", UD.page_dashboard(con, cfg, q))
             elif u.path == "/settings":
                 html_ = layout(con, "__settings", "Réglages", US.page_settings(con, cfg))
             elif u.path == "/":
@@ -1920,7 +2244,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.redirect("/filters", "Filtre introuvable.", "err")
                 html_ = layout(con, "__filters", "Modifier un filtre", UF.page_form(con, cfg, editing=q["name"]))
             elif u.path == "/filters":
-                html_ = layout(con, "__filters", "Filtres d'achat", UF.page_list(con, cfg))
+                html_ = layout(con, "__filters", "Filtres", UF.page_list(con, cfg))
             elif u.path == "/opportunities":
                 html_ = page_opportunities(con, cfg, include_big=q.get("grandes") == "1")
             elif u.path == "/t":
