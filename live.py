@@ -554,3 +554,4 @@ def run(log, on_new=None, stop=None):
             feed.con.close()
         except Exception:
             pass
+

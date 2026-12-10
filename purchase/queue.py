@@ -90,3 +90,4 @@ def claim_next_job(con, worker_id: str) -> dict | None:
     con.commit()
     return fetch_one(con, "SELECT * FROM purchase_jobs WHERE id=?", (job_id,))
 
+

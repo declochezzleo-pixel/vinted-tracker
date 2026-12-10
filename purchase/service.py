@@ -106,3 +106,4 @@ def on_new_item(con, log, item: dict, client_id: str | None = None) -> list[dict
             pass
         return []
 
+

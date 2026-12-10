@@ -82,3 +82,4 @@ def save_session(con, client_id, storage_state):
     update(con, "purchase_clients", "id", client_id, {"session_state": blob, "session_updated_at": now_iso(), "updated_at": now_iso()})
     insert(con, "purchase_audit", {"id": "pa_connect_" + client_id, "job_id": None, "client_id": client_id, "rule_id": None, "item_id": None, "item_url": None, "price_eur": None, "status": "session_connected", "reason": "guided_playwright", "screenshot_path": None, "metadata_json": None, "created_at": now_iso()})
     con.commit()
+

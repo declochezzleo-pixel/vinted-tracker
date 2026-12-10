@@ -373,3 +373,4 @@ def handle_purchase_api(handler, con, log, method: str, path: str) -> bool:
         }) or True
 
     return False
+

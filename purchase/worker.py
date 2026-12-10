@@ -549,3 +549,4 @@ def worker_loop(log, stop_event):
                 except Exception:
                     pass
 
+

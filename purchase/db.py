@@ -147,3 +147,4 @@ def update(con, table: str, key: str, key_value, data: dict) -> None:
     keys = list(data.keys())
     sql = f"UPDATE {table} SET {', '.join([f'{k}=?' for k in keys])} WHERE {key}=?"
     con.execute(sql, [data[k] for k in keys] + [key_value])
+

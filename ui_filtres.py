@@ -553,3 +553,4 @@ margin-bottom:6px;cursor:text}
 .frow>div:nth-child(5){grid-area:r;text-align:left}.frow>div:nth-child(6){grid-area:b;justify-self:end}.frow>div:nth-child(7){grid-area:f}
 .frow>div:nth-child(8){grid-area:m}.newgrid.wide{grid-template-columns:1fr}.swgrid{grid-template-columns:1fr}.top{flex-direction:column}.tactions{justify-content:flex-start}}
 """
+
