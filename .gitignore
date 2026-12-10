@@ -16,4 +16,6 @@ config.json
 config.json.tmp
 # Clé de chiffrement de la session Vinted (créée sur ta machine)
 .purchase_key
+# Profil Chrome dédié à la connexion Vinted
+.chrome-vinted/
 artifacts/

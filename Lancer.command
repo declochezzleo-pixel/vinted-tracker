@@ -21,7 +21,7 @@ if ! python3 --version >/dev/null 2>&1; then
   pause_and_exit
 fi
 
-if ! python3 -c "import curl_cffi, cryptography" >/dev/null 2>&1; then
+if ! python3 -c "import curl_cffi, cryptography, playwright" >/dev/null 2>&1; then
   echo "Installation des composants (une seule fois)…"
   python3 -m pip install --user -q -r requirements.txt 2>/dev/null \
     || python3 -m pip install --user -q --break-system-packages -r requirements.txt \
