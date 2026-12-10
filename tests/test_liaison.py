@@ -91,9 +91,9 @@ class Liaison(unittest.TestCase):
         self.assertIn("cookies", manifest["permissions"])
         self.assertTrue(all("vinted.fr" in h or "localhost" in h or "127.0.0.1" in h for h in manifest["host_permissions"]))
         html = urllib.request.urlopen(self.base + "/settings", timeout=10).read().decode()
+        self.assertIn("Connecter Vinted", html)
+        self.assertIn("la liaison se fait toute seule", html)
         self.assertIn("extension-vinted", html)
-        self.assertIn("La liaison se fait toute seule", html)
-        self.assertIn("x" * 32, html)
         self.assertIn("Pas encore relié", html)
 
     def test_local_key_created_once_and_private(self):
@@ -102,6 +102,30 @@ class Liaison(unittest.TestCase):
         blob = encrypt_json({"a": 1})
         self.assertEqual(oct(os.stat(C.KEY_FILE).st_mode & 0o777), "0o600")
         self.assertEqual(decrypt_json(blob), {"a": 1}, "même clé relue au second usage")
+
+    def test_window_login_detected_and_saved(self):
+        import purchase.connect as PC
+        saved = {}
+        PC.ON_READY, old = (lambda cid, st: saved.update({cid: st})), PC.ON_READY
+        self.addCleanup(setattr, PC, "ON_READY", old)
+        reads = iter([[], [{"name": "anon_id", "domain": ".vinted.fr"}],
+                      [{"name": "refresh_token_web", "domain": ".vinted.fr"}]])
+        last = [{"name": "refresh_token_web", "domain": ".vinted.fr"}, {"name": "datadome", "domain": ".vinted.fr"},
+                {"name": "autre", "domain": ".google.com"}]
+        PC._set("c1", status="waiting", message="")
+        import time as _t
+        PC.time, real = type("T", (), {"time": staticmethod(_t.time), "sleep": staticmethod(lambda s: None)}), PC.time
+        self.addCleanup(setattr, PC, "time", real)
+        PC._wait("c1", lambda: next(reads, last), 60)
+        self.assertEqual(PC.status("c1")["status"], "linked")
+        self.assertEqual(sorted(c["name"] for c in saved["c1"]["cookies"]), ["datadome", "refresh_token_web"])
+
+    def test_no_chrome_clear_message(self):
+        import purchase.connect as PC
+        old = PC.chrome_path
+        PC.chrome_path = lambda: None
+        self.addCleanup(setattr, PC, "chrome_path", old)
+        self.assertIn("Google Chrome est introuvable", PC.start(self.con, "c9")["message"])
 
     def get_code(self, headers):
         req = urllib.request.Request(self.base + "/api/vinted-link/code", headers=headers)

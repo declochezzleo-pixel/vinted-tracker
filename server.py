@@ -44,6 +44,18 @@ STARTED_AT = time.time()
 PURCHASE_CONNECT = purchase_connect
 
 
+def _save_connected(client_id, state):
+    """Session détectée dans la fenêtre Chrome : chiffrée et enregistrée tout de suite."""
+    con = T.db()
+    try:
+        purchase_connect.save_session(con, client_id, state)
+    finally:
+        con.close()
+
+
+purchase_connect.ON_READY = _save_connected
+
+
 def log(msg):
     line = f"[{datetime.now().strftime('%d/%m %H:%M:%S')}] {msg}"
     print(line, flush=True)
