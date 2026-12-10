@@ -180,6 +180,8 @@ CREATE TABLE IF NOT EXISTS items (
     PRIMARY KEY (id, tracker)
 );
 CREATE INDEX IF NOT EXISTS idx_items_status ON items(status, last_checked);
+CREATE INDEX IF NOT EXISTS idx_items_sold_tracker ON items(tracker) WHERE status='sold';
+CREATE INDEX IF NOT EXISTS idx_items_tracker ON items(tracker);
 """
 
 
@@ -223,6 +225,7 @@ def _db():
     con.execute("CREATE INDEX IF NOT EXISTS idx_items_live ON items(live_seen)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_items_live_seq ON items(live_seq)")
     migrate_filters(con, cols, tcols)
+    con.execute("CREATE INDEX IF NOT EXISTS idx_items_brand_id ON items(brand_id) WHERE brand_id IS NOT NULL")
     try:
         from purchase.db import migrate_purchase
         migrate_purchase(con)

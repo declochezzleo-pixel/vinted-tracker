@@ -67,7 +67,7 @@ class ServerCase(unittest.TestCase):
 
     # -- pages ---------------------------------------------------------------------
     def test_pages_render(self):
-        for path, marker in (("/", "Vue d'ensemble"), ("/feed", "Flux direct"), ("/filters", "Carhartt homme"),
+        for path, marker in (("/", "Accueil"), ("/feed", "Flux direct"), ("/filters", "Carhartt homme"),
                              ("/new", "Ce filtre suivra"), ("/t?name=Carhartt%20homme", "Prix qui se vendent"),
                              ("/opportunities", "Demande × rareté")):
             code, html, _ = self.get(path)
@@ -179,7 +179,8 @@ class ServerCase(unittest.TestCase):
 
     def test_feed_notification_queue_cannot_stall(self):
         html = self.get("/feed")[1]
-        self.assertIn("try{const show=!OD.checked||c.deal", html)
+        self.assertIn("if(!OD.checked||c.deal)", html)            # affichage dans un try…
+        self.assertIn("finally{setTimeout(()=>{draining=false;drain();}", html)  # …la file repart toujours
         self.assertIn("finally{setTimeout", html)
 
     def test_feed_page_notification_contract(self):
