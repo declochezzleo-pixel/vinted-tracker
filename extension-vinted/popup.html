@@ -1,0 +1,14 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><style>
+body{width:300px;margin:0;padding:16px;background:#0b0d12;color:#e8eaf0;font:13px -apple-system,system-ui,sans-serif}
+h1{font-size:15px;margin:0 0 4px}p{color:#9aa1ad;margin:0 0 12px;line-height:1.4}
+input{width:100%;box-sizing:border-box;padding:9px 10px;border-radius:9px;border:1px solid #303642;background:#13161d;color:#fff;font:12px ui-monospace,Menlo,monospace}
+button{margin-top:10px;width:100%;padding:10px;border:0;border-radius:9px;background:#d7ff38;color:#11140a;font-weight:700;cursor:pointer}
+#out{margin-top:10px;min-height:18px}.ok{color:#9ef01a}.err{color:#ff7a7a}
+</style></head><body>
+<h1>Relier Vinted au tracker</h1>
+<p>1. Connecte-toi à vinted.fr dans ce Chrome.<br>2. Colle le code de liaison (Réglages du tracker).<br>3. Clique sur Relier.</p>
+<input id="code" placeholder="Code de liaison" autocomplete="off">
+<button id="go">Relier mon compte Vinted</button>
+<div id="out"></div>
+<script src="link.js"></script><script src="popup.js"></script>
+</body></html>

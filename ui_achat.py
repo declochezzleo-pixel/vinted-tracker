@@ -1,7 +1,5 @@
 import html
-import json
-from urllib.parse import quote
-from purchase.db import fetch_all, fetch_one
+from purchase.db import fetch_all
 from purchase.limits import spend_snapshot
 
 

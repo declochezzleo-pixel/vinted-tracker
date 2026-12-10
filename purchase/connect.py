@@ -37,7 +37,10 @@ def status(client_id):
 def _run(client_id):
     try:
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(headless=False)
+            try:   # le vrai Google Chrome installé plutôt que le Chromium de test
+                browser = pw.chromium.launch(headless=False, channel="chrome")
+            except Exception:
+                browser = pw.chromium.launch(headless=False)
             context = browser.new_context()
             page = context.new_page()
             page.goto("https://www.vinted.fr/", wait_until="domcontentloaded", timeout=60000)

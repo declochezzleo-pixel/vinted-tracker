@@ -79,9 +79,9 @@ class Api(unittest.TestCase):
     def test_list_page(self):
         code, html, _ = self.req("GET", "/filters")
         self.assertEqual(code, 200)
-        for marker in ("Filtres d'achat", "V-Tools", "Kops", "Importer", "+ Nouveau filtre", "Workwear",
+        for marker in ("Filtres d'achat", "Importer", "+ Nouveau filtre", "Workwear",
                        "Marque : Carhartt", "Tous", "Actifs", "Inactifs", "Tout replier", "Tombées 7 j",
-                       "Non connecté", "data-toggle=\"active\""):
+                       "data-toggle=\"active\""):
             self.assertIn(marker, html, marker)
         self.assertIn("↑ 75 €", html)                               # recommandation : 45 -> 75 €
 
@@ -231,7 +231,7 @@ class Api(unittest.TestCase):
         f = F.fallen_7d(self.con, F.get(self.con, "Carhartt"))
         self.assertEqual(f["total"], before + 1)
         self.assertEqual(f["bots"], {"vtools": 2})
-        self.assertIn('title="V-Tools"', self.req("GET", "/filters")[1])
+        self.assertIn("Flux direct local", self.req("GET", "/filters")[1])   # icônes des bots retirées de la liste
         # déconnexion : plus de signal depuis 2 min
         self.con.execute("UPDATE bot_state SET last_seen=? WHERE bot='vtools'", (T.iso(T.now() - timedelta(minutes=2)),))
         self.con.commit()

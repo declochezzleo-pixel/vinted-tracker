@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Vinted Tracker · Liaison",
+  "version": "1.0.0",
+  "description": "Relie ton compte Vinted (connecté dans ce Chrome) à ton Vinted Tracker local. Rien ne sort de ton ordinateur.",
+  "permissions": ["cookies", "storage", "alarms"],
+  "host_permissions": ["https://*.vinted.fr/*", "http://localhost:8765/*", "http://127.0.0.1:8765/*"],
+  "background": {"service_worker": "background.js"},
+  "action": {"default_popup": "popup.html", "default_title": "Relier Vinted au tracker"}
+}
