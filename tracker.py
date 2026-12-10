@@ -1001,6 +1001,8 @@ def main():
     sub.add_parser("collect", help="collecter les nouvelles annonces")
     sub.add_parser("check", help="vérifier quelles annonces se sont vendues")
     sub.add_parser("report", help="générer rapport.html")
+    mq = sub.add_parser("marques", help="importer le catalogue complet des marques Vinted")
+    mq.add_argument("--domaine", default="www.vinted.fr")
     run = sub.add_parser("run", help="boucle : collecte + vérification + rapport")
     run.add_argument("--once", action="store_true", help="un seul cycle puis arrêt")
     args = p.parse_args()
@@ -1021,6 +1023,9 @@ def main():
         check(con, cfg)
     elif args.cmd == "report":
         report(con, cfg)
+    elif args.cmd == "marques":
+        import marques
+        marques.synchroniser(con, cfg, domaine=args.domaine, force=True)
     elif args.cmd == "run":
         if not HAS_CFFI:
             log("Attention : curl_cffi absent, Vinted risque de bloquer. Installe-le : pip install curl_cffi")
