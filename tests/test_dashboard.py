@@ -62,15 +62,17 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(O.stats(self.con)["ca"], 265.0)
 
     def test_page(self):
+        import carnet
+        carnet.from_vinted(self.con)                     # ce que fait la synchronisation
         srv = ThreadingHTTPServer(("127.0.0.1", 0), S.Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
-            html = urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/dashboard", timeout=10).read().decode()
+            html = urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/dashboard?periode=tout", timeout=10).read().decode()
         finally:
             srv.shutdown()
             srv.server_close()
-        for m in ("Tableau de bord", "Chiffre d’affaires", "135 €", "Marge brute", "95 €", "Blouson Schott cuir",
-                  "Barbour Ashby", "Synchroniser", "Achats automatiques du tracker", 'href="/dashboard"'):
+        for m in ("Tableau de bord", "Chiffre d’affaires", "265 €", "Bénéfice", "Caban Polo", "Synchroniser Vinted",
+                  "1</b><span>vente(s) en cours", 'href="/dashboard"', "sans prix d’achat"):
             self.assertIn(m, html, m)
 
 

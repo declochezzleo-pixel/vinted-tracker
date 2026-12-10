@@ -247,6 +247,8 @@ def run_sync(con=None, opener=None):
             finally:
                 proc.terminate()
         total = save(con, collect["sold"] + collect["purchased"])
+        import carnet
+        carnet.from_vinted(con)          # ventes et achats Vinted → carnet (prix d'achat à compléter)
         if total == 0:
             os.makedirs(T.DIAG_DIR, exist_ok=True)
             with open(os.path.join(T.DIAG_DIR, "commandes.json"), "w") as f:

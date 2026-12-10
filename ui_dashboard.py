@@ -1,6 +1,9 @@
-"""Page Tableau de bord : tes ventes, tes achats, ta marge."""
+"""Page Tableau de bord : carnet de revente (stock, ventes, virements, bilan, boost, sauvegardes) + sync Vinted."""
+import datetime as dt
 import html
+import json
 
+import carnet as C
 import orders as O
 
 
@@ -8,104 +11,315 @@ def esc(x):
     return html.escape(str(x)) if x is not None else ""
 
 
-def eur(v):
-    return "—" if v is None else f"{v:,.0f} €".replace(",", " ")
+def eur(v, dec=0):
+    if v is None:
+        return "—"
+    s = f"{v:,.{dec}f}".replace(",", " ").replace(".", ",")
+    return f"{s} €"
 
 
 MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
-ETAT = {"en_cours": ("En cours", "observation"), "finalisee": ("Finalisée", "collecte"), "annulee": ("Annulée", "")}
+TABS = [("apercu", "Vue d’ensemble"), ("stock", "Mon stock"), ("ventes", "Mes ventes"), ("virements", "Virements"),
+        ("bilan", "Bilan mensuel"), ("boost", "Calculateur de boost"), ("sauvegardes", "Sauvegardes")]
+PERIODS = [("mois", "Ce mois-ci"), ("30j", "30 derniers jours"), ("mois_prec", "Mois précédent"), ("annee", "Cette année"),
+           ("tout", "Depuis le début")]
 
 
-def _chart(mois):
-    if not mois:
-        return "<p class='h2s'>Pas encore de commandes datées.</p>"
-    top = max(max(v["ventes"], v["achats"]) for _, v in mois) or 1
-    bars = []
-    for m, v in mois:
-        y, mm = m.split("-")
-        lab = f"{MOIS[int(mm) - 1]} {y[2:]}"
-        bars.append(f"""<div class="dbm" title="{esc(lab)} · ventes {eur(v['ventes'])} · achats {eur(v['achats'])}">
-          <div class="dbb"><i class="v" style="height:{max(2, v['ventes'] / top * 100):.0f}%"></i>
-          <i class="a" style="height:{max(2, v['achats'] / top * 100):.0f}%"></i></div><em>{esc(lab)}</em></div>""")
-    return f"""<div class="dbchart">{''.join(bars)}</div>
-      <div class="op-legend"><span class="lg dv">Ventes</span><span class="lg da">Achats</span></div>"""
+def period_bounds(p, today=None):
+    t = today or dt.date.today()
+    if p == "30j":
+        return (t - dt.timedelta(days=29)).isoformat(), t.isoformat()
+    if p == "mois_prec":
+        first = t.replace(day=1)
+        last = first - dt.timedelta(days=1)
+        return last.replace(day=1).isoformat(), last.isoformat()
+    if p == "annee":
+        return f"{t.year}-01-01", t.isoformat()
+    if p == "tout":
+        return None, None
+    return t.replace(day=1).isoformat(), t.isoformat()
 
 
-def _rows(lst, empty):
-    if not lst:
-        return f"<p class='h2s'>{empty}</p>"
-    out = []
-    for r in lst:
-        lab, cls = ETAT.get(r["state"], (r["state"], ""))
-        img = f"<img src='{esc(r['photo'])}' alt='' loading='lazy'>" if r.get("photo") else "<span class='dbimg'></span>"
-        title = esc(r["title"] or "Article")
-        link = f"<a href='{esc(r['url'])}' target='_blank' rel='noopener'>{title}</a>" if r.get("url") else title
-        out.append(f"""<div class="dbrow">{img}<div class="dbt"><b>{link}</b>
-          <small>{esc(r.get('status') or '')}{' · ' + esc(str(r['date'])[:10]) if r.get('date') else ''}</small></div>
-          <span class="osrc {cls}">{esc(lab)}</span><b class="dbp">{eur(r['price'])}</b></div>""")
-    return "".join(out)
+def mlabel(m):
+    y, mm = m.split("-")
+    return f"{MOIS[int(mm) - 1]} {y[2:]}"
 
 
-def page_dashboard(con, cfg):
-    s = O.stats(con)
+def _kpis(s):
+    cls = "pos" if s["benefice"] >= 0 else "neg"
+    unk = f" · {s['inconnus']} sans prix d’achat" if s["inconnus"] else ""
+    return f"""<div class="kpis">
+      <div class="kpi hl"><span>Chiffre d’affaires</span><b>{eur(s['ca'])}</b><small>{s['n_ventes']} vente(s)</small></div>
+      <div class="kpi"><span>Bénéfice</span><b class="{cls}">{eur(s['benefice'])}</b>
+        <small>sur {eur(s['ca_connu'])} de ventes à coût connu{unk}</small></div>
+      <div class="kpi"><span>Achats</span><b>{eur(s['achats'])}</b><small>{s['n_achats']} article(s) entrés</small></div>
+      <div class="kpi"><span>Boosts + frais</span><b>{eur(s['boosts'] + s['frais'])}</b><small>boosts {eur(s['boosts'])} · frais {eur(s['frais'])}</small></div>
+      <div class="kpi"><span>Stock</span><b>{s['stock']}</b><small>valeur d’achat {eur(s['stock_valeur'])}</small></div>
+    </div>"""
+
+
+def _chart(rows):
+    if not rows:
+        return "<p class='h2s'>Pas encore de ventes datées.</p>"
+    top = max(max(v, abs(b)) for _, v, b in rows) or 1
+    bars = "".join(f"""<div class="dbm" title="{esc(mlabel(m))} · ventes {eur(v)} · bénéfice {eur(b)}">
+      <div class="dbb"><i class="v" style="height:{max(2, v / top * 100):.0f}%"></i>
+      <i class="a" style="height:{max(2, max(b, 0) / top * 100):.0f}%"></i></div><em>{esc(mlabel(m))}</em></div>"""
+                   for m, v, b in rows)
+    return f"""<div class="dbchart">{bars}</div>
+      <div class="op-legend"><span class="lg dv">Ventes</span><span class="lg da">Bénéfice à coût connu</span></div>"""
+
+
+def _item_row(i):
+    p = C.profit(i)
+    pcls = "" if p is None else ("pos" if p >= 0 else "neg")
+    st = {"a_publier": "", "en_ligne": "observation", "vendu": "collecte"}[i["status"]]
+    buy = "inconnu" if i["buy_unknown"] else eur(i["buy_price"], 2)
+    data = esc(json.dumps({k: i.get(k) for k in C.FIELDS}, ensure_ascii=False))
+    src = (" <span class='osrc signal' title='Repris de ton compte Vinted'>Vinted</span>"
+           if (i.get("vinted_sale_id") or i.get("vinted_buy_id")) else "")
+    return f"""<tr><td><b>{esc(i['name'])}</b>{src}<small class="mute">{esc(i['note'] or '')}</small></td>
+      <td><span class="osrc {st}">{esc(C.STATUSES[i['status']])}</span></td>
+      <td class="n">{buy}</td><td class="n">{eur(i['sale_price'], 2)}</td><td class="n">{eur(C.boost_cost(i), 2)}</td>
+      <td class="n {pcls}">{'—' if p is None else eur(p, 2)}</td>
+      <td class="n mute">{esc(i['sold_at'] or i['added_at'])}</td>
+      <td class="n"><button class="btn sm" type="button" data-edit="{data}">Modifier</button></td></tr>"""
+
+
+def _items_table(its, empty):
+    if not its:
+        return f"<div class='empty'>{empty}</div>"
+    return f"""<div class="table-scroll"><table class="ctab"><thead><tr><th>Article</th><th>Statut</th><th class="n">Achat</th>
+      <th class="n">Vente</th><th class="n">Boost</th><th class="n">Bénéfice</th><th class="n">Date</th><th></th></tr></thead>
+      <tbody>{''.join(_item_row(i) for i in its)}</tbody></table></div>"""
+
+
+def _item_dialog():
+    return """<dialog class="dlg" id="itemdlg"><form method="post" action="/carnet/item" class="form" id="itemform">
+  <button class="x" type="button" onclick="this.closest('dialog').close()">×</button>
+  <h2 id="itemtitle">Nouvel article</h2>
+  <input type="hidden" name="id">
+  <label>Nom de l’article</label><input name="name" required maxlength="200">
+  <div class="prices"><div><label>Prix d’achat (€)</label><input name="buy_price" inputmode="decimal"></div>
+  <div><label>Prix de vente (€) <em>vide si encore en stock</em></label><input name="sale_price" inputmode="decimal"></div></div>
+  <label class="pick" style="margin-bottom:12px"><input type="checkbox" name="buy_unknown" value="1"> Prix d’achat inconnu</label>
+  <div class="prices"><div><label>Statut</label><select name="status"><option value="a_publier">À publier</option>
+  <option value="en_ligne">En ligne</option><option value="vendu">Vendu</option></select></div>
+  <div><label>Frais (€)</label><input name="fees" inputmode="decimal" placeholder="0"></div></div>
+  <div class="prices"><div><label>Date d’entrée</label><input type="date" name="added_at"></div>
+  <div><label>Date de vente</label><input type="date" name="sold_at"></div></div>
+  <div class="prices"><div><label>Boost international 7 jours</label><select name="boost_mode">
+  <option value="estime">Coût estimé</option><option value="reel">Total réellement payé</option><option value="aucun">Aucun boost</option></select></div>
+  <div><label>Total payé (€) <em>après −10 %</em></label><input name="boost_paid" inputmode="decimal"></div></div>
+  <label>Note</label><input name="note" maxlength="500">
+  <div class="formact"><button class="btn pri" type="submit">Enregistrer l’article</button>
+  <button class="btn dan" type="submit" formaction="/carnet/item/delete" id="itemdel" hidden formnovalidate
+   onclick="return confirm('Supprimer cet article ?')">Supprimer</button></div></form></dialog>"""
+
+
+def tab_apercu(con, q):
+    per = q.get("periode", "mois")
+    start, end = period_bounds(per)
+    s = C.summary(con, start=start, end=end)
+    sel = "".join(f"<option value='{k}' {'selected' if k == per else ''}>{v}</option>" for k, v in PERIODS)
+    o = O.stats(con)
+    return f"""<form class="ftools" method="get"><input type="hidden" name="tab" value="apercu">
+      <select name="periode" onchange="this.form.submit()" aria-label="Période">{sel}</select></form>
+    {_kpis(s)}
+    <div class="two">
+      <div class="card"><h2>Ventes et bénéfice par mois</h2><p class="h2s">Bénéfice : ventes à coût connu − achat − frais − boosts.</p>{_chart(C.months(con))}</div>
+      <div class="card"><h2>Sur Vinted en ce moment</h2><p class="h2s">D’après la dernière synchronisation.</p>
+        <div class="dbmini"><div><b>{o['en_cours']['ventes']}</b><span>vente(s) en cours</span></div>
+        <div><b>{o['en_cours']['achats']}</b><span>achat(s) en cours</span></div>
+        <div><b>{s['attente']}</b><span>virement(s) en attente</span></div>
+        <div><b>{eur(s['virements'])}</b><span>virés sur la période</span></div></div></div>
+    </div>
+    <div class="card"><h2>Derniers articles</h2>{_items_table(C.items(con)[:5], 'Aucun article. Ajoute-en un ou synchronise Vinted.')}
+      <p class="foot"><a class="lk" href="/dashboard?tab=stock">Tout le stock</a> · <a class="lk" href="/dashboard?tab=ventes">Toutes les ventes</a></p></div>"""
+
+
+def tab_stock(con, q):
+    f = q.get("statut", "tout")
+    its = C.items(con)
+    its = [i for i in its if i["status"] != "vendu"] if f == "tout" else [i for i in its if i["status"] == f]
+    search = q.get("q", "").strip().lower()
+    if search:
+        its = [i for i in its if search in i["name"].lower()]
+    chips = "".join(f"<a class='chipf {'on' if f == k else ''}' href='/dashboard?tab=stock&statut={k}'>{v}</a>"
+                    for k, v in (("tout", "Tout le stock"), ("a_publier", "À publier"), ("en_ligne", "En ligne"), ("vendu", "Vendu")))
+    return f"""<form class="ftools" method="get"><input type="hidden" name="tab" value="stock"><input type="hidden" name="statut" value="{esc(f)}">
+      <div class="chips">{chips}</div><input type="search" name="q" value="{esc(q.get('q', ''))}" placeholder="Rechercher un article…"></form>
+      {_items_table(its, 'Rien ici pour l’instant.')}"""
+
+
+def tab_ventes(con, q):
+    per = q.get("periode", "tout")
+    start, end = period_bounds(per)
+    its = [i for i in C.items(con) if i["status"] == "vendu" and (not start or (i["sold_at"] or "") >= start)
+           and (not end or (i["sold_at"] or "") <= end)]
+    order = q.get("tri", "recent")
+    keys = {"recent": lambda i: i["sold_at"] or "", "ancien": lambda i: i["sold_at"] or "",
+            "montant": lambda i: i["sale_price"] or 0, "benefice": lambda i: C.profit(i) if C.profit(i) is not None else -1e9,
+            "nom": lambda i: i["name"].lower()}
+    its.sort(key=keys.get(order, keys["recent"]), reverse=order in ("recent", "montant", "benefice"))
+    sel = "".join(f"<option value='{k}' {'selected' if k == per else ''}>{v}</option>" for k, v in PERIODS)
+    tri = "".join(f"<option value='{k}' {'selected' if k == order else ''}>{v}</option>" for k, v in
+                  (("recent", "Plus récentes"), ("ancien", "Plus anciennes"), ("montant", "Montant"), ("benefice", "Bénéfice"),
+                   ("nom", "Nom A → Z")))
+    unknown = sum(1 for i in its if i["buy_unknown"])
+    hint = (f"<p class='hint'>{unknown} vente(s) sans prix d’achat : clique sur « Modifier » pour l’ajouter, "
+            f"elles compteront alors dans le bénéfice.</p>") if unknown else ""
+    return f"""<form class="ftools" method="get"><input type="hidden" name="tab" value="ventes">
+      <select name="periode" onchange="this.form.submit()" aria-label="Période">{sel}</select>
+      <select name="tri" onchange="this.form.submit()" aria-label="Tri">{tri}</select></form>
+      {_kpis(C.summary(con, start=start, end=end))}{hint}{_items_table(its, 'Aucune vente sur cette période.')}"""
+
+
+def tab_virements(con, q):
+    trs = C.transfers(con)
+    rows = "".join(f"""<tr><td>{esc(t['date'])}</td><td class="n">{eur(t['amount'], 2)}</td><td>{esc(t['note'] or '')}</td>
+      <td>{('<span class="osrc collecte">Reçu le ' + esc(t['received_at']) + '</span>') if t['received_at'] else '<span class="osrc observation">En attente</span>'}</td>
+      <td class="n"><form method="post" action="/carnet/transfer/received" class="inl"><input type="hidden" name="id" value="{esc(t['id'])}">
+      <input type="date" name="received_at" value="{esc(t['received_at'] or C.today())}" aria-label="Date de réception">
+      <button class="btn sm" type="submit">{'Corriger' if t['received_at'] else 'Reçu'}</button></form>
+      <form method="post" action="/carnet/transfer/delete" class="inl" onsubmit="return confirm('Supprimer ce virement ?')">
+      <input type="hidden" name="id" value="{esc(t['id'])}"><button class="btn sm dan" type="submit" aria-label="Supprimer">×</button></form></td></tr>"""
+                   for t in trs)
+    table = (f"""<div class="table-scroll"><table class="ctab"><thead><tr><th>Date</th><th class="n">Montant</th><th>Note</th>
+      <th>Réception</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>""" if trs else
+             "<div class='empty'>Aucun virement enregistré.</div>")
+    return f"""<div class="card"><h2>Virement vers ton compte</h2><p class="h2s">Suivi à part : un virement n’est pas une nouvelle vente.</p>
+      <form method="post" action="/carnet/transfer" class="form inlform"><div><label>Date</label><input type="date" name="date" value="{C.today()}"></div>
+      <div><label>Montant (€)</label><input name="amount" inputmode="decimal" required></div>
+      <div><label>Note</label><input name="note"></div><button class="btn pri" type="submit">Ajouter</button></form></div>{table}"""
+
+
+def tab_bilan(con, q):
+    its = C.items(con)
+    ms = sorted({C.month_of(i["sold_at"]) for i in its if i["sold_at"]} | {C.month_of(i["added_at"]) for i in its}
+                | {C.today()[:7]}, reverse=True)
+    m = q.get("mois") if q.get("mois") in ms else ms[0]
+    s = C.summary(con, month=m)
+    sel = "".join(f"<option value='{k}' {'selected' if k == m else ''}>{esc(mlabel(k))}</option>" for k in ms)
+    ca = s["ca_connu"] or 0
+    known_sold = [i for i in its if i["status"] == "vendu" and (i["sold_at"] or "").startswith(m) and C.profit(i) is not None]
+    achat = sum(i["buy_price"] for i in known_sold)
+    boosts = sum(C.boost_cost(i) for i in known_sold)
+    frais = sum(i["fees"] or 0 for i in known_sold)
+    parts = [("Prix d’achat", achat), ("Boosts", boosts), ("Frais", frais), ("Bénéfice", s["benefice"])]
+    tot = sum(max(v, 0) for _, v in parts) or 1
+    rep = ("".join(f"<div class='rp'><span>{lab}</span><i><b style='width:{max(v, 0) / tot * 100:.0f}%'></b></i><em>{eur(v)}</em></div>"
+                   for lab, v in parts) if ca else "<p class='h2s'>Pas de vente à coût connu ce mois-ci.</p>")
+    return f"""<form class="ftools" method="get"><input type="hidden" name="tab" value="bilan">
+      <select name="mois" onchange="this.form.submit()" aria-label="Mois">{sel}</select></form>{_kpis(s)}
+    <div class="two"><div class="card"><h2>Évolution</h2>{_chart(C.months(con))}</div>
+      <div class="card"><h2>Où va ton chiffre d’affaires ?</h2><p class="h2s">Ventes à coût connu du mois.</p>{rep}</div></div>
+    <div class="card"><h2>Repères</h2><ul class="steps">
+      <li><b>Bénéfice</b> = ventes à coût connu − prix d’achat − frais − boosts internationaux 7 jours. Les articles au prix d’achat
+      inconnu sont exclus ; coche « Prix d’achat inconnu » pour les anciens articles entrés à 0 €.</li>
+      <li><b>Boosts</b> : un pass par article vendu ou en ligne, −10 % déjà appliqué. Sans prix connu, base provisoire de 55 €.</li>
+      <li>Achats datés par leur date d’entrée, ventes par leur date de vente. Marges avant impôts et cotisations.
+      Les virements sont suivis à part.</li></ul></div>"""
+
+
+def tab_boost(con, q):
+    pts = "".join(f"<tr><td class='n'>{eur(p)}</td><td class='n'>{eur(c, 2)}</td></tr>" for p, c in C.BOOST_POINTS)
+    quick = "".join(f"<button class='chipf' type='button' data-p='{p}'>{p} €</button>" for p in (30, 55, 100, 155))
+    return f"""<div class="two"><div class="card"><h2>Calculateur de boost</h2>
+      <p class="h2s">Boost international 7 jours, réduction de 10 % déjà incluse.</p>
+      <div class="form"><label for="bprice">Prix de l’article (€)</label><input id="bprice" inputmode="decimal" placeholder="ex. 55"></div>
+      <div class="chips">{quick}</div>
+      <div class="dbmini"><div><b id="bcost">—</b><span>coût estimé du boost</span></div><div><b id="bshare">—</b><span>part du prix de l’article</span></div></div></div>
+      <div class="card"><h2>Barème de référence</h2><p class="h2s">Relevé le 26 octobre 2026. Entre deux points : interpolation.
+      Sous 15 € : 1,89 €. Au-delà de 155 € : prolongé.</p><table><thead><tr><th class="n">Prix</th><th class="n">Boost</th></tr></thead>
+      <tbody>{pts}</tbody></table></div></div>
+<script>(()=>{{const P={json.dumps(C.BOOST_POINTS)};
+const est=p=>{{if(p<=P[0][0])return P[0][1];for(let i=1;i<P.length;i++){{if(p<=P[i][0]){{const[a,b]=P[i-1],[c,d]=P[i];return b+(d-b)*(p-a)/(c-a);}}}}
+ const[a,b]=P[P.length-2],[c,d]=P[P.length-1];return d+(d-b)/(c-a)*(p-c);}};
+const f=v=>v.toFixed(2).replace('.',',')+' €',i=document.getElementById('bprice'),bc=document.getElementById('bcost'),bs=document.getElementById('bshare');
+const run=()=>{{const p=parseFloat((i.value||'').replace(',','.'));if(!(p>0)){{bc.textContent=bs.textContent='—';return;}}
+ const c=est(p);bc.textContent=f(c);bs.textContent=(c/p*100).toFixed(1).replace('.',',')+' %';}};
+i.oninput=run;document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{{i.value=b.dataset.p;run();}});}})();</script>"""
+
+
+def tab_sauvegardes(con, q):
+    n = len(C.items(con))
+    return f"""<div class="two"><div class="card"><h2>Exporter</h2><p class="h2s">{n} article(s). Tes données restent sur ton Mac (tracker.db).</p>
+      <div class="formact"><a class="btn pri" href="/carnet/export.json">Sauvegarde JSON</a>
+      <a class="btn" href="/carnet/export.csv">Export CSV (Excel, Google Sheets)</a></div></div>
+      <div class="card"><h2>Importer</h2><p class="h2s">Une sauvegarde JSON de ce carnet ou de ton « Studio Revente », ou un CSV.
+      Les articles sont <b>ajoutés</b> : rien n’est supprimé.</p>
+      <input type="file" id="impfile" accept=".json,.csv,application/json,text/csv"><p class="h2s" id="impmsg"></p></div></div>
+<script>document.getElementById('impfile').onchange=async e=>{{const f=e.target.files[0];if(!f)return;const m=document.getElementById('impmsg');
+m.textContent='Import…';const r=await fetch('/api/carnet/import?name='+encodeURIComponent(f.name),{{method:'POST',body:await f.text()}});
+const j=await r.json();m.textContent=r.ok?(j.items+' article(s) et '+j.transfers+' virement(s) importés.'):('Erreur : '+j.error);}};</script>"""
+
+
+def page_dashboard(con, cfg, q=None):
+    q = q or {}
+    C.ensure(con)
+    tab = q.get("tab", "apercu")
+    if tab not in dict(TABS):
+        tab = "apercu"
     info = O.sync_info(con)
-    running = O.STATE["running"]
     last = esc(str(info["last_ok"] or "")[:16].replace("T", " à ")) if info["last_ok"] else "jamais"
-    marge_cls = "pos" if s["marge"] >= 0 else "neg"
-    brands = "".join(f"<tr><td>{esc(b)}</td><td class='n'>{v['n']}</td><td class='n'>{eur(v['ca'])}</td></tr>"
-                     for b, v in s["marques"]) or "<tr><td colspan=3 class='mute'>Marque non fournie par Vinted pour l’instant.</td></tr>"
-    auto = "".join(f"<tr><td>{esc(a['title'] or '')}</td><td>{esc(a['brand'] or '')}</td><td class='n'>{eur(a['price_eur'])}</td>"
-                   f"<td>{esc({'paid': 'acheté', 'dry_run_ok': 'simulation', 'awaiting_manual_confirmation': 'à confirmer'}.get(a['status'], a['status']))}</td></tr>"
-                   for a in s["auto"]) or "<tr><td colspan=4 class='mute'>Aucun achat automatique pour l’instant.</td></tr>"
+    running = O.STATE["running"]
+    nav = "".join(f"<a href='/dashboard?tab={k}' class='{'on' if k == tab else ''}'>{v}</a>" for k, v in TABS)
+    body = {"apercu": tab_apercu, "stock": tab_stock, "ventes": tab_ventes, "virements": tab_virements, "bilan": tab_bilan,
+            "boost": tab_boost, "sauvegardes": tab_sauvegardes}[tab](con, q)
+    msg = esc(O.STATE["message"] or info["message"] or
+              "La synchronisation ouvre « Mes commandes » dans la fenêtre Chrome du tracker et la parcourt doucement. "
+              "Tes ventes et achats Vinted arrivent dans le carnet : il ne te reste qu’à compléter les prix d’achat.")
     return f"""<div class="top"><div><h1>Tableau de bord</h1>
-      <p class="sub">Tes ventes et tes achats Vinted. Dernière synchronisation : {last}.</p></div>
-      <button class="btn pri" id="dbsync" {'disabled' if running else ''}>{'Synchronisation…' if running else 'Synchroniser'}</button></div>
-    <p class="hint" id="dbmsg">{esc(O.STATE['message'] or info['message'] or 'La synchronisation ouvre « Mes commandes » dans la fenêtre Chrome du tracker et la parcourt doucement, comme toi.')}</p>
-    <div class="kpis">
-      <div class="kpi hl"><span>Chiffre d’affaires</span><b>{eur(s['ca'])}</b><small>{s['n_ventes']} vente(s) finalisée(s)</small></div>
-      <div class="kpi"><span>Achats</span><b>{eur(s['achats'])}</b><small>{s['n_achats']} achat(s), hors annulés</small></div>
-      <div class="kpi"><span>Marge brute</span><b class="{marge_cls}">{eur(s['marge'])}</b><small>ventes finalisées − achats</small></div>
-      <div class="kpi"><span>Panier moyen</span><b>{eur(s['panier'])}</b><small>par vente</small></div>
-      <div class="kpi"><span>En cours</span><b>{s['en_cours']['ventes'] + s['en_cours']['achats']}</b>
-        <small>{s['en_cours']['ventes']} vente(s) · {s['en_cours']['achats']} achat(s)</small></div>
-    </div>
-    <div class="two">
-      <div class="card"><h2>Par mois</h2><p class="h2s">Ventes et achats, hors commandes annulées.</p>{_chart(s['mois'])}</div>
-      <div class="card"><h2>Marques qui te rapportent</h2><p class="h2s">Ventes finalisées.</p>
-        <div class="table-scroll"><table><thead><tr><th>Marque</th><th class="n">Ventes</th><th class="n">CA</th></tr></thead>
-        <tbody>{brands}</tbody></table></div></div>
-    </div>
-    <div class="two">
-      <div class="card"><h2>Dernières ventes</h2>{_rows(s['ventes'], 'Aucune vente synchronisée.')}</div>
-      <div class="card"><h2>Derniers achats</h2>{_rows(s['achats_liste'], 'Aucun achat synchronisé.')}</div>
-    </div>
-    <div class="card"><h2>Achats automatiques du tracker</h2>
-      <div class="table-scroll"><table><thead><tr><th>Article</th><th>Marque</th><th class="n">Prix</th><th>État</th></tr></thead>
-      <tbody>{auto}</tbody></table></div></div>
+      <p class="sub">Ton carnet de revente. Synchronisation Vinted : {last}.</p></div>
+      <div class="tactions"><button class="btn" id="dbsync" {'disabled' if running else ''}>{'Synchronisation…' if running else 'Synchroniser Vinted'}</button>
+      <button class="btn pri" type="button" id="additem">+ Ajouter un article</button></div></div>
+    <p class="hint" id="dbmsg">{msg}</p>
+    <nav class="dtabs">{nav}</nav>
+    {body}
+    {_item_dialog()}
 <script>
-(()=>{{const b=document.getElementById('dbsync'),m=document.getElementById('dbmsg');
-const poll=async()=>{{const s=await(await fetch('/api/orders/status?_='+Date.now())).json();m.textContent=s.message||'';
- if(s.running)setTimeout(poll,3000);else location.reload();}};
-b.onclick=async()=>{{b.disabled=true;b.textContent='Synchronisation…';await fetch('/api/orders/sync',{{method:'POST'}});poll();}};
-if(b.disabled)setTimeout(poll,3000);}})();
+(()=>{{const d=document.getElementById('itemdlg'),f=document.getElementById('itemform');
+const open=data=>{{f.reset();f.elements.id.value='';document.getElementById('itemtitle').textContent=data?'Modifier l’article':'Nouvel article';
+ document.getElementById('itemdel').hidden=!data;
+ if(data)for(const[k,v]of Object.entries(data)){{const el=f.elements[k];if(!el||v===null)continue;
+  if(el.type==='checkbox')el.checked=!!v;else el.value=v;}}
+ d.showModal();}};
+document.getElementById('additem').onclick=()=>open(null);
+document.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>open(JSON.parse(b.dataset.edit)));
+const s=document.getElementById('dbsync'),m=document.getElementById('dbmsg');
+const poll=async()=>{{const r=await(await fetch('/api/orders/status?_='+Date.now())).json();m.textContent=r.message||'';
+ if(r.running)setTimeout(poll,3000);else location.reload();}};
+s.onclick=async()=>{{s.disabled=true;s.textContent='Synchronisation…';await fetch('/api/orders/sync',{{method:'POST'}});poll();}};
+if(s.disabled)setTimeout(poll,3000);}})();
 </script>"""
 
 
 CSS = """
-/* --- Tableau de bord --- */
-.kpi b.pos{color:var(--gok)}.kpi b.neg{color:var(--red)}
+/* --- Tableau de bord / carnet --- */
+.kpi b.pos,td.pos{color:var(--gok)}.kpi b.neg,td.neg{color:var(--red)}
+.dtabs{display:flex;gap:4px;overflow-x:auto;border-bottom:1px solid var(--line);margin:0 0 18px}
+.dtabs a{padding:10px 14px;color:var(--mute);text-decoration:none;font-weight:550;white-space:nowrap;border-bottom:2px solid transparent;margin-bottom:-1px}
+.dtabs a:hover{color:#fff}.dtabs a.on{color:#fff;border-bottom-color:var(--acc)}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chipf{font:inherit;font-size:12.5px;padding:6px 12px;border-radius:20px;border:1px solid #303642;color:#c3c8d2;background:none;text-decoration:none;cursor:pointer}
+.chipf.on,.chipf:hover{border-color:var(--acc);color:#fff}.chipf.on{background:#242832}
 .two>.card{min-width:0}
 .dbchart{display:flex;align-items:flex-end;gap:8px;height:170px;padding-top:8px;overflow-x:auto}
 .dbm{flex:1;min-width:38px;display:flex;flex-direction:column;align-items:center;gap:6px;height:100%}
 .dbb{flex:1;width:100%;display:flex;align-items:flex-end;justify-content:center;gap:3px}
-.dbb i{display:block;width:42%;max-width:16px;border-radius:5px 5px 2px 2px}.dbb i.v{background:var(--acc)}.dbb i.a{background:#8fb0ff}
+.dbb i{display:block;width:42%;max-width:16px;border-radius:5px 5px 2px 2px}.dbb i.v{background:var(--acc)}.dbb i.a{background:#43c22b}
 .dbm em{font-style:normal;font-size:10.5px;color:var(--mute);white-space:nowrap}
-.lg.dv:before{background:var(--acc)}.lg.da:before{background:#8fb0ff}
-.dbrow{display:grid;grid-template-columns:44px 1fr auto auto;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
-.dbrow:last-child{border-bottom:0}
-.dbrow img,.dbimg{width:44px;height:56px;object-fit:cover;border-radius:7px;background:#20242d;display:block}
-.dbt{min-width:0}.dbt b{display:block;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dbt b a{color:#fff;text-decoration:none}.dbt b a:hover{text-decoration:underline}
-.dbt small{color:var(--mute);font-size:11.5px}.dbp{font-variant-numeric:tabular-nums;white-space:nowrap}
-@media(max-width:640px){.dbrow{grid-template-columns:44px 1fr auto}.dbrow .osrc{display:none}}
+.lg.dv:before{background:var(--acc)}.lg.da:before{background:#43c22b}
+.dbmini{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:10px}
+.dbmini div{background:#13161d;border:1px solid var(--line);border-radius:12px;padding:12px}
+.dbmini b{display:block;font-size:20px;color:#fff;font-variant-numeric:tabular-nums}.dbmini span{font-size:12px;color:var(--mute)}
+.ctab td b{color:#fff}.ctab td small{display:block}.btn.sm{padding:5px 10px;font-size:12px}
+.inl{display:inline-flex;gap:6px;align-items:center;margin:0}.inl input{padding:5px 8px;font-size:12px}
+.inlform{display:grid;grid-template-columns:160px 140px 1fr auto;gap:12px;align-items:end}.inlform input{margin-bottom:0}
+.formact{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+.rp{display:grid;grid-template-columns:110px 1fr 90px;gap:10px;align-items:center;font-size:13px;margin:8px 0}
+.rp i{height:8px;border-radius:8px;background:#242832;overflow:hidden}.rp i b{display:block;height:100%;background:var(--acc);border-radius:8px}
+.rp em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums}
+@media(max-width:640px){.inlform{grid-template-columns:1fr}}
 """

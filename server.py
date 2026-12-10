@@ -1891,8 +1891,14 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/extension-vinted.zip":
                 from purchase import link as PL
                 return self.send_download(PL.extension_zip(), "application/zip", "vinted-tracker-liaison.zip")
+            elif u.path == "/carnet/export.json":
+                import carnet as CN
+                return self.send_download(CN.export_json(con), "application/json; charset=utf-8", "carnet-revente.json")
+            elif u.path == "/carnet/export.csv":
+                import carnet as CN
+                return self.send_download(CN.export_csv(con), "text/csv; charset=utf-8", "carnet-revente.csv")
             elif u.path == "/dashboard":
-                html_ = layout(con, "__dashboard", "Tableau de bord", UD.page_dashboard(con, cfg))
+                html_ = layout(con, "__dashboard", "Tableau de bord", UD.page_dashboard(con, cfg, q))
             elif u.path == "/settings":
                 html_ = layout(con, "__settings", "Réglages", US.page_settings(con, cfg))
             elif u.path == "/":
@@ -1938,6 +1944,49 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin") or ""
         if origin and not origin.startswith(("http://localhost", "http://127.0.0.1")):
             return self.send_html("Refusé", 403)
+        if self.path.startswith("/api/carnet/import"):
+            import carnet as CN
+            name = parse_qs(urlparse(self.path).query).get("name", [""])[0]
+            n = int(self.headers.get("Content-Length") or 0)
+            con = T.db()
+            try:
+                items, trs = CN.import_data(con, self.rfile.read(min(n, 20_000_000)), name)
+                return self.send_json({"items": items, "transfers": trs})
+            except Exception as e:
+                return self.send_json({"error": f"fichier illisible ({str(e)[:120]})"}, 400)
+            finally:
+                con.close()
+        if self.path.startswith("/carnet/"):
+            import carnet as CN
+            f = self.form()
+            con = T.db()
+            try:
+                if self.path == "/carnet/item":
+                    CN.save_item(con, f, f.get("id") or None)
+                    msg = "Article enregistré."
+                elif self.path == "/carnet/item/delete":
+                    CN.delete_item(con, f.get("id", ""))
+                    msg = "Article supprimé."
+                elif self.path == "/carnet/transfer":
+                    CN.save_transfer(con, f)
+                    msg = "Virement ajouté."
+                elif self.path == "/carnet/transfer/received":
+                    con.execute("UPDATE carnet_transfers SET received_at=? WHERE id=?", (CN.day(f.get("received_at")) or CN.today(), f.get("id", "")))
+                    con.commit()
+                    msg = "Date de réception enregistrée."
+                elif self.path == "/carnet/transfer/delete":
+                    CN.delete_transfer(con, f.get("id", ""))
+                    msg = "Virement supprimé."
+                else:
+                    return self.send_html("Introuvable", 404)
+            except ValueError as e:
+                return self.redirect(self.headers.get("Referer") or "/dashboard", str(e), "err")
+            finally:
+                con.close()
+            back = self.headers.get("Referer") or "/dashboard"
+            back = back.split("://", 1)[-1].split("/", 1)[-1]
+            back = "/" + back.split("&msg=")[0].split("?msg=")[0]
+            return self.redirect(back, msg)
         f = self.form()
         if self.path == "/api/orders/sync":
             return self.send_json({"started": ORD.start_sync(), "message": ORD.STATE["message"]})
