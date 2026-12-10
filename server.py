@@ -28,6 +28,8 @@ import filtres as F  # noqa: E402
 import bots as B  # noqa: E402
 import ui_filtres as UF  # noqa: E402
 import ui_opportunites as UO  # noqa: E402
+import ui_dashboard as UD  # noqa: E402
+import orders as ORD  # noqa: E402
 import ui_achat as UA  # noqa: E402
 import ui_settings as US  # noqa: E402
 from purchase.api import handle_purchase_api  # noqa: E402
@@ -851,6 +853,7 @@ body>.app>aside .nav{white-space:nowrap;padding:7px 10px;flex:none}body>.app>asi
 .fgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.fb{padding:10px}.ft{font-size:12.5px}.fp b{font-size:16px}}
 """
 CSS += UO.CSS
+CSS += UD.CSS
 CSS += UF.CSS
 
 
@@ -880,6 +883,7 @@ def layout(con, active, title, body, msg="", kind="ok"):
 <style>{CSS}</style></head><body><div class="app">
 <aside>
   <a class="logo" href="/"><span class="mark">VT</span>Vinted Tracker</a>
+  <a class="nav {'on' if active == '__dashboard' else ''}" href="/dashboard"><span class="t">Tableau de bord</span></a>
   <a class="nav {'on' if active == '__feed' else ''}" href="/feed"><span class="t">Flux direct</span><span class="hdot {L.health()[0]}" id="hdot" title="{esc(L.health()[1])}"></span></a>
   <a class="nav {'on' if active == '__filters' else ''}" href="/filters"><span class="t">Filtres d'achat</span></a>
   <a class="nav {'on' if active == '__opportunities' else ''}" href="/opportunities"><span class="t">Opportunités</span></a>
@@ -1828,6 +1832,8 @@ class Handler(BaseHTTPRequestHandler):
             if not self.bot_route("GET"):
                 self.send_json({"error": "introuvable"}, 404)
             return
+        if u.path == "/api/orders/status":
+            return self.send_json({"running": ORD.STATE["running"], "message": ORD.STATE["message"]})
         if u.path == "/api/purchase/connect/status":
             client_id = q.get("client_id", "")
             self.send_json(PURCHASE_CONNECT.status(client_id))
@@ -1885,6 +1891,8 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/extension-vinted.zip":
                 from purchase import link as PL
                 return self.send_download(PL.extension_zip(), "application/zip", "vinted-tracker-liaison.zip")
+            elif u.path == "/dashboard":
+                html_ = layout(con, "__dashboard", "Tableau de bord", UD.page_dashboard(con, cfg))
             elif u.path == "/settings":
                 html_ = layout(con, "__settings", "Réglages", US.page_settings(con, cfg))
             elif u.path == "/":
@@ -1931,6 +1939,8 @@ class Handler(BaseHTTPRequestHandler):
         if origin and not origin.startswith(("http://localhost", "http://127.0.0.1")):
             return self.send_html("Refusé", 403)
         f = self.form()
+        if self.path == "/api/orders/sync":
+            return self.send_json({"started": ORD.start_sync(), "message": ORD.STATE["message"]})
         if self.path == "/purchase/connect/start-form":
             client_id = f.get("client_id", "")
             con = T.db()
