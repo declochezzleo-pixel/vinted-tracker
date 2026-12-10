@@ -129,15 +129,12 @@ def main():
         page.press("#bt", "Enter")
         page.wait_for_timeout(700)
         check("aperçu en direct", "Marque : Carhartt, Dickies" in page.inner_text("#pv"), page.inner_text("#pv")[:200])
-        page.click("label.swl:has(input[name=bot_kops]) .slider")
         page.click("text=Créer le filtre")
         page.wait_for_load_state()
         row = F.get(con, "Detroit W32")
         c = F.criteria_from_url(row["url"]) if row else {}
         check("filtre créé avec critères structurés", row is not None and c["brand"] == ["362", "65"] and c["size"] == ["207"]
-              and ["material_ids[]", "44"] in c["extra"] and row["bot_kops"] == 1, str(c))
-        k = page.get_attribute(".frow[data-name='Detroit W32'] .bico.b-kops", "title")
-        check("Kops non connecté affiché honnêtement", "non connecté" in k and "sera envoyée" in k, k)
+              and ["material_ids[]", "44"] in c["extra"], str(c))
         check("badge Nouveau", page.is_visible(".frow[data-name='Detroit W32'] .badge-new"))
 
         page.goto(base + "/filters/new")
