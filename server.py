@@ -172,6 +172,17 @@ def pepite_worker(stop, factory=None):
         stop.wait(min(10, max(1, float(T.load_config().get("pepite_pause_s", 45)))))
 
 
+FEED_UPDATES = threading.Condition()
+FEED_REVISION = 0
+
+
+def wake_feed():
+    global FEED_REVISION
+    with FEED_UPDATES:
+        FEED_REVISION += 1
+        FEED_UPDATES.notify_all()
+
+
 class Background:
     """Analyse des ventes + flux direct, supervisés : un fil qui meurt est relancé (et compté), un fil figé
     est signalé dans /api/health. `start()` après un redémarrage reprend où les données s'étaient arrêtées
@@ -182,7 +193,7 @@ class Background:
         self.check_every = check_every
         self.threads = {}
         self.targets = {"analysis": lambda: worker(self.stop_event),
-                        "live": lambda: L.run(log, stop=self.stop_event),
+                        "live": lambda: L.run(log, on_new=wake_feed, stop=self.stop_event),
                         "exploration": lambda: exploration_worker(self.stop_event),
                         "pepites": lambda: pepite_worker(self.stop_event),
                         "purchase": lambda: purchase_worker_loop(log, self.stop_event)}
@@ -790,7 +801,7 @@ details summary{user-select:none}
 .chk{font-size:13px;color:var(--mute);display:flex;align-items:center;gap:6px;cursor:pointer;padding:7px 9px;border-radius:8px}
 .chk:hover{background:var(--card2)}
 .chk input{accent-color:var(--acc)}
-.fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:16px}
+.fgrid{overflow-anchor:none;display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:16px}
 .fc{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;display:flex;flex-direction:column;
 animation:in .35s ease;transition:transform .18s,border-color .18s}
 .fc:hover{transform:translateY(-2px);border-color:var(--line2)}
@@ -1512,9 +1523,9 @@ M.style.display=L.length>lim?'':'none';}}
 M.onclick=()=>{{lim+=24;draw();}};draw();}})();</script>"""
 
 
-def feed_rows(con, cfg, after=0, limit=80):
+def feed_rows(con, cfg, after=0, limit=80, *, incremental=False):
     # Historique récent en tête au chargement ; nouveautés dans l'ordre au polling.
-    order = "ASC" if after else "DESC"
+    order = "ASC" if after or incremental else "DESC"
     rows = con.execute(
         """SELECT i.live_seq AS rid, i.* FROM items i JOIN trackers t ON t.name=i.tracker
            WHERE i.live_seen=1 AND i.live_seq>? ORDER BY i.live_seq """ + order + " LIMIT ?", (after, limit)).fetchall()
@@ -1609,8 +1620,12 @@ function card(c){{
  ${{est}}</div><a class="buy" href="${{e(c.url)}}" target="_blank" rel="noopener">Voir sur Vinted ↗</a></div>`;}}
 function draw(){{const Lst=OD.checked?D.filter(c=>c.deal):D;F.innerHTML=Lst.slice(0,150).map(card).join('');E.style.display=Lst.length?'none':'';}}
 function insertCard(c){{
+ const anchor=F.getBoundingClientRect().top<0
+  ?Array.from(F.children).find(node=>node.getBoundingClientRect().bottom>0):null;
+ const top=anchor?.getBoundingClientRect().top;
  F.insertAdjacentHTML('afterbegin',card(c));
  if(F.childElementCount>150)F.lastElementChild.remove();
+ if(anchor?.isConnected)window.scrollBy(0,anchor.getBoundingClientRect().top-top);
  E.style.display='none';
 }}
 OD.onchange=()=>{{try{{localStorage.setItem('od',OD.checked?'1':'0');}}catch(_){{}}draw();}};
@@ -1644,13 +1659,11 @@ function drain(){{if(draining||!Q.length)return;draining=true;const c=Q.shift();
  }}
  finally{{setTimeout(()=>{{draining=false;drain();}},90);}}
 }}
-let polling=false;
 async function tick(){{
- if(polling)return;
- polling=true;
+ let retry=0;
  try{{
  // bn=1 : cette page se charge des notifications ; le serveur évite alors le doublon macOS.
- const r=await(await fetch('/api/feed?after='+last+'&bn='+(browserReady()?1:0)+'&_='+Date.now(),{{cache:'no-store'}})).json();
+ const r=await(await fetch('/api/feed?wait=1&after='+last+'&bn='+(browserReady()?1:0)+'&_='+Date.now(),{{cache:'no-store'}})).json();
  $('lstat').textContent=r.status;
  $('hpill').className='hpill '+r.health;$('hpill').textContent={{ok:'OK',degrade:'Dégradé',pause:'Pause',demarrage:'Démarrage',inactif:'Inactif'}}[r.health]||r.health;
  if(typeof r.notifications==='boolean'&&r.notifications!==notificationsOn&&!NT.disabled){{notificationsOn=r.notifications;paint();}}
@@ -1658,10 +1671,10 @@ async function tick(){{
  const dp=$('dpills');if(dp){{const ds=r.domains||[];dp.hidden=ds.length<2;
   dp.innerHTML=ds.map(d=>`<span class="dpill ${{e(d.status)}}" title="${{e(d.text)}}"><i></i>${{e(d.domain)}}<b>${{e({{ok:'OK',degrade:'dégradé',pause:'pause',demarrage:'connexion'}}[d.status]||d.status)}}</b></span>`).join('');}}
  if(r.items.length){{last=Math.max(last,...r.items.map(x=>x.rid));r.items.sort((a,b)=>a.rid-b.rid).forEach(c=>{{if(!seenIds.has(c.id)){{seenIds.add(c.id);Q.push(c);}}}});drain();}}
- }}catch(_){{$('hpill').className='hpill pause';$('hpill').textContent='Hors ligne';$('lstat').textContent='Serveur local injoignable';}}
- finally{{polling=false;}}
+ }}catch(_){{retry=1000;$('hpill').className='hpill pause';$('hpill').textContent='Hors ligne';$('lstat').textContent='Serveur local injoignable';}}
+ finally{{setTimeout(tick,retry);}}
 }}
-setInterval(tick,1000);tick();
+tick();
 setInterval(()=>document.querySelectorAll('[data-t]').forEach(x=>x.textContent=ago(+x.dataset.t)),1000);
 draw();}})();</script>"""
     return layout(con, "__feed", "Flux direct", body)
@@ -2182,7 +2195,15 @@ class Handler(BaseHTTPRequestHandler):
                     after = 0
                 if q.get("bn") == "1":
                     L.STATE["browser_notif_at"] = time.time()
-                data = json.dumps({"items": feed_rows(con, cfg, after, 60), "status": live_status(),
+                wait = q.get("wait") == "1"
+                with FEED_UPDATES:
+                    revision = FEED_REVISION
+                items = feed_rows(con, cfg, after, 60, incremental=wait)
+                if wait and not items:
+                    with FEED_UPDATES:
+                        FEED_UPDATES.wait_for(lambda: FEED_REVISION != revision, timeout=5)
+                    items = feed_rows(con, cfg, after, 60, incremental=True)
+                data = json.dumps({"items": items, "status": live_status(),
                                    "health": L.health()[0], "on": L.STATE["on"],
                                    "domains": [{"domain": L.short(d), "status": v["status"], "text": v["status_text"]}
                                                for d, v in L.health_domains().items()],

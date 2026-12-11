@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -116,6 +118,32 @@ class ServerCase(unittest.TestCase):
         self.assertIn("health", r)
         last = r["items"][0]["rid"]
         self.assertEqual(json.loads(self.get(f"/api/feed?after={last}")[1])["items"], [])
+
+    def test_feed_wait_wakes_after_a_new_item_is_committed(self):
+        r = json.loads(self.get("/api/feed?after=0")[1])
+        last = r["items"][0]["rid"]
+        waiting = threading.Event()
+        real_wait = S.FEED_UPDATES.wait_for
+
+        def wait_for(*args, **kwargs):
+            waiting.set()
+            return real_wait(*args, **kwargs)
+
+        con = T.db()
+        try:
+            with patch.object(S.FEED_UPDATES, "wait_for", side_effect=wait_for):
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    response = pool.submit(self.get, f"/api/feed?after={last}&wait=1")
+                    self.assertTrue(waiting.wait(timeout=2))
+                    T.mark_live(con, 29, "Carhartt homme")
+                    con.commit()
+                    S.wake_feed()
+                    _, body, _ = response.result(timeout=2)
+            self.assertEqual([item["id"] for item in json.loads(body)["items"]], [29])
+        finally:
+            con.execute("UPDATE items SET live_seen=0, live_seq=NULL, live_at=NULL WHERE id=29")
+            con.commit()
+            con.close()
 
     def test_feed_heartbeat_marks_browser_as_notifier(self):
         L.STATE["browser_notif_at"] = None
