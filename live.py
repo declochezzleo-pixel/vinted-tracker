@@ -373,7 +373,9 @@ class Feed:
             ok = True
             STATE["confirms"] += 1
             all_new = bool(items)
-            for it in items:
+            # Vinted renvoie les plus récentes en premier. Publier dans l’ordre inverse
+            # conserve la plus récente en tête quand les cartes arrivent une à une.
+            for it in reversed(items):
                 try:
                     d = T.parse_item(it, "https://" + w.domain)
                 except (KeyError, TypeError, ValueError):
@@ -385,7 +387,10 @@ class Feed:
                     all_new = False
                     continue
                 if self.claim(w, d["id"]):
+                    self.con.commit()
                     fresh.append(d)
+                    if self.on_new:
+                        self.on_new()
             self.con.commit()
             if not all_new or len(items) < 96:
                 break  # on a rejoint des annonces connues : rien d'autre à rattraper
@@ -460,8 +465,6 @@ class Feed:
         STATE["notified"] += sent
         if len(fresh) > sent and sent == limit and limit:
             self.log(f"  {len(fresh) - sent} autre(s) annonce(s) visibles dans le flux (notifications limitées à {limit})")
-        if self.on_new:
-            self.on_new()
 
     # -- une itération ----------------------------------------------------------
     def reload(self):
