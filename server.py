@@ -1010,7 +1010,7 @@ th.n,td.n{text-align:right}
 .it .ph img{width:100%;height:100%;object-fit:cover;display:block}
 .it .ph img:not(:first-child){display:none}
 .it .ph img:not([src]){visibility:hidden}
-.it .fav{position:absolute;left:5px;bottom:5px;font-size:11px;background:rgba(255,255,255,.92);color:var(--ink);border-radius:4px;padding:1px 5px}
+.it .fav{position:absolute;inset:auto auto 5px 5px;font-size:11px;background:rgba(255,255,255,.92);color:var(--ink);border-radius:4px;padding:1px 5px}
 .it .inf{display:flex;flex-direction:column;gap:2px;min-width:0}
 .it .row1{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .it .brand{font-weight:650;color:var(--ink)}
@@ -1242,10 +1242,16 @@ def page_home(con, cfg):
     datas = {n: tracker_data(con, n, cfg, overview=True) for n in trackers}
     tot = sum(d["total"] for d in datas.values())
     sold = sum(d["sold"] for d in datas.values())
-    per_day = collections.OrderedDict()
-    for d in datas.values():
-        for k, v in d["per_day"].items():
-            per_day[k] = per_day.get(k, 0) + v
+    per_day = collections.OrderedDict.fromkeys(next(iter(datas.values()))["per_day"], 0)
+    # Une annonce peut appartenir à plusieurs filtres et à l’exploration générale.
+    for day, count in con.execute("""
+        SELECT date(first_detection, 'localtime'), COUNT(*) FROM (
+            SELECT id, MIN(sold_at) AS first_detection FROM items
+            WHERE status='sold' AND sold_at IS NOT NULL GROUP BY id
+        ) GROUP BY 1
+    """):
+        if day in per_day:
+            per_day[day] = count
     all_cards = sorted((c for d in datas.values() for c in d["cards"]), key=lambda c: c["ago"] if c["ago"] is not None else 1e9)
     prices = [price for d in datas.values() for price in d["recent_prices"]]
     sold_24 = sum(d["sold_24"] for d in datas.values())
@@ -1268,7 +1274,7 @@ def page_home(con, cfg):
       <div class="kpi"><span>Taux de vente</span><b>{pct(sold / tot if tot else None)}</b><small>{sold} vendues sur {tot} suivies</small></div>
       <div class="kpi"><span>Prix médian vendu</span><b>{eur(med(prices))}</b><small>tous filtres</small></div>
     </div>
-    <div class="two home-panels"><section class="card"><h2>Ventes détectées</h2><p class="h2s">Par jour, sur les 14 derniers jours.</p>{chart(per_day)}</section>
+    <div class="two home-panels"><section class="card"><h2>Ventes détectées</h2><p class="h2s">Filtres et exploration générale · Chaque annonce est comptée une fois, le jour de sa détection.</p>{chart(per_day)}</section>
     <section class="card tool-card"><h2>Flux direct</h2>
       <img class="tool-image" src="/assets/flux-direct.webp" alt="">
       <p class="h2s">Retrouve les dernières annonces repérées par tes filtres, avec leur marge estimée.</p>
