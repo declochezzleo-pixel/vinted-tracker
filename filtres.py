@@ -9,6 +9,7 @@ conservés tels quels : modifier un filtre ne perd jamais un critère importé.
 import json
 import re
 import secrets
+from pathlib import Path
 from datetime import timedelta
 from urllib.parse import parse_qsl, urlencode, urlparse
 
@@ -16,7 +17,9 @@ import tracker as T
 
 # ---------------------------------------------------------------- référentiels
 
-GENRES = (("1904", "Femmes"), ("5", "Hommes"), ("1193", "Enfants"), ("1918", "Maison"))
+with Path(__file__).with_name("assets").joinpath("catalogue-fr.json").open(encoding="utf-8") as source:
+    CATALOGUE = json.load(source)
+GENRES = tuple((key, path[0]) for key, path in CATALOGUE if len(path) == 1)
 ETATS = (("6", "Neuf avec étiquette"), ("1", "Neuf sans étiquette"), ("2", "Très bon état"),
          ("3", "Bon état"), ("4", "Satisfaisant"))
 COULEURS = (("1", "Noir"), ("3", "Gris"), ("12", "Blanc"), ("4", "Beige"), ("2", "Marron"), ("9", "Bleu"),
@@ -28,7 +31,7 @@ PAYS = (("www.vinted.fr", "France"), ("www.vinted.be", "Belgique"), ("www.vinted
         ("www.vinted.es", "Espagne"), ("www.vinted.it", "Italie"), ("www.vinted.nl", "Pays-Bas"),
         ("www.vinted.pt", "Portugal"), ("www.vinted.pl", "Pologne"), ("www.vinted.at", "Autriche"),
         ("www.vinted.lu", "Luxembourg"), ("www.vinted.co.uk", "Royaume-Uni"))
-STATIC_LABELS = {"catalog": dict(GENRES), "status": dict(ETATS), "color": dict(COULEURS)}
+STATIC_LABELS = {"catalog": {key: " › ".join(path) for key, path in CATALOGUE}, "status": dict(ETATS), "color": dict(COULEURS)}
 
 # Paramètres d'URL Vinted pilotés par le formulaire ; tout le reste est conservé dans `extra`.
 LIST_KEYS = {"catalog": "catalog[]", "brand": "brand_ids[]", "status": "status_ids[]", "size": "size_ids[]",
