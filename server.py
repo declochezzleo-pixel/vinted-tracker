@@ -891,53 +891,53 @@ def _clair(css):
 CSS = _clair(CSS)
 
 CSS += """
-/* ===== Thème « ciré & laine » : une seule couche, cohérente =====
-   Forêt pour la navigation, papier pour le fond, mousse pour les actions, laiton pour les bonnes affaires. */
+/* Interface du Tracker */
 :root{
   color-scheme:light;
-  --bg:#f2f1eb; --side:#16302a; --card:#fff; --card2:#f6f5f0;
-  --line:#e2e1d9; --line2:#cbc9bd;
-  --ink:#1a221e; --ink2:#38423c; --mute:#5d675f; --mute2:#7a837b;
-  --acc:#2e6a4f; --acc2:#245a42; --acci:#fff;
-  --brass:#a87a1f; --brass-bg:#f6edd6;
-  --g:#3f8a5f; --gok:#2e6a4f; --blue:#2e6a4f; --bs:#e8f0ea;
+  --bg:#f7f8fa; --side:#fff; --card:#fff; --card2:#f2f4f7;
+  --line:#e1e5eb; --line2:#cdd4df;
+  --ink:#182132; --ink2:#344157; --mute:#536078; --mute2:#637189;
+  --acc:#4e46a3; --acc2:#3d3584; --acci:#fff;
+  --brass:#8a6023; --brass-bg:#fbf1dd;
+  --g:#237953; --gok:#237953; --blue:#4e46a3; --bs:#eeecfa;
   --red:#a8392c; --warn:#8a5a0b;
-  --r:10px; --r-sm:7px;
-  --shadow:0 1px 0 rgba(22,48,42,.04),0 1px 3px rgba(22,48,42,.06);
+  --r:10px; --r-sm:6px;
+  --shadow:none;
 }
 html,body{background:var(--bg);color:var(--ink)}
-body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Helvetica Neue",Arial,sans-serif;
-  font-size:14.5px;line-height:1.5;-webkit-font-smoothing:antialiased}
+body{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
 b,strong{font-weight:620}
 .kpi b,.tcm b,.pr,.n,td.n,.odk b,.ostats b,.dbmini b{font-variant-numeric:tabular-nums}
 a{color:var(--acc)}
 :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 
-/* --- cadre : navigation à gauche, contenu en haut (jamais centré verticalement) --- */
-.app{display:grid;grid-template-columns:232px minmax(0,1fr);min-height:100vh;align-items:start}
-body>.app>aside.masthead{position:sticky;top:0;height:100vh;overflow:auto;display:flex;flex-direction:column;gap:2px;
-  padding:20px 14px 16px;background:var(--side);color:#e6efe9;border:0}
-.masthead .logo{display:flex;align-items:center;gap:10px;padding:2px 8px 18px;color:#f4faf6;text-decoration:none;
-  font-size:16px;font-weight:650;letter-spacing:-.01em;text-transform:none}
-.masthead .logo .mark{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;background:#d9e8dd;
-  color:var(--side);font-size:12px;font-weight:750;letter-spacing:.02em}
-.masthead .primary-nav{display:flex;flex-direction:column;gap:2px}
-.masthead .navg{font-size:11.5px;color:#8fa79b;padding:14px 10px 4px;letter-spacing:.01em}
-.masthead .nav{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:var(--r-sm);
-  color:#c9d8cf;text-decoration:none;font-size:14px;font-weight:500;letter-spacing:0;text-transform:none;border:0}
-.masthead .nav:hover{background:#213f37;color:#fff}
-.masthead .nav.on{background:#2a4c42;color:#fff;font-weight:600}
-.masthead .nav .n{font-size:12px;color:#9fb6aa;background:none}
-.masthead .newbtn{display:block;margin:14px 0 4px;padding:9px 10px;border-radius:var(--r-sm);text-align:center;text-decoration:none;
-  background:#d9e8dd;color:var(--side);font-weight:650;border:0}
-.masthead .newbtn:hover{background:#eaf3ec}
-.masthead .side-foot{margin-top:auto;padding:14px 4px 0;border-top:1px solid #2a4840;display:flex;flex-direction:column;gap:10px;font-size:12.5px;color:#b4c7bc}
+.app{display:grid;grid-template-columns:220px minmax(0,1fr);min-height:100vh;align-items:start}
+body>.app>aside.masthead{position:sticky;top:0;height:100dvh;overflow:auto;display:flex;flex-direction:column;gap:4px;
+  padding:0 12px 16px;background:var(--side);color:var(--ink);border:0;border-right:1px solid var(--line)}
+.masthead .logo{display:flex;align-items:center;gap:10px;padding:0 6px;min-height:58px;color:var(--ink);text-decoration:none;
+  font-size:15px;font-weight:700;letter-spacing:-.02em;text-transform:none;border-bottom:1px solid var(--line)}
+.masthead .logo .mark{display:block;width:34px;height:34px;flex:none;border-radius:9px;object-fit:cover}
+.masthead .primary-nav{display:flex;flex-direction:column;gap:3px}
+.masthead .navg{font-size:11px;color:var(--mute);padding:16px 9px 5px;font-weight:650}
+.masthead .nav{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border-radius:var(--r-sm);
+  color:var(--ink2);text-decoration:none;font-size:13px;font-weight:500;letter-spacing:0;text-transform:none;border:0}
+.masthead .nav:hover{background:var(--card2);color:var(--ink)}
+.masthead .nav.on{background:var(--bs);color:var(--acc2);font-weight:650}
+.masthead .nav .t{border-left:2px solid transparent;padding-left:7px}
+.masthead .nav.on .t{border-left-color:var(--acc)}
+.masthead .nav .n{font-size:12px;color:var(--mute);background:none}
+.masthead .side-foot{margin-top:auto;padding:14px 4px 0;border-top:1px solid var(--line);
+  display:flex;flex-direction:column;gap:10px;font-size:12px;color:var(--mute)}
 .masthead .side-foot .st{display:flex;align-items:center;gap:8px}
-.masthead .side-foot .btn{background:transparent;color:#e6efe9;border:1px solid #3c5d53;width:100%}
-.masthead .side-foot .btn:hover{background:#213f37}
-.dot{width:8px;height:8px;border-radius:50%;background:#6f857a;flex:none}.dot.on{background:#7fd39a;box-shadow:0 0 0 3px rgba(127,211,154,.18)}
-
-main{padding:30px clamp(18px,3.4vw,48px) 72px;margin:0;max-width:1480px;width:100%;min-width:0;align-self:start}
+.masthead .side-foot .btn{width:100%}
+.dot{width:8px;height:8px;border-radius:50%;background:#738097;flex:none}.dot.on{background:var(--g)}
+.workspace{min-width:0}
+.workspace-head{position:sticky;top:0;z-index:20;display:flex;justify-content:space-between;align-items:center;gap:12px;
+  min-height:58px;padding:8px clamp(18px,3vw,38px);background:var(--card);border-bottom:1px solid var(--line)}
+.workspace-head .location{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink2);font-weight:600}
+.workspace-head .btn{white-space:nowrap;flex:none}
+main{padding:30px clamp(18px,3vw,38px) 72px;margin:0 auto;max-width:1520px;width:100%;min-width:0;align-self:start}
 .workspace-line{display:none}
 
 /* --- en-tête de page : compact, l'action principale à droite --- */
@@ -958,7 +958,7 @@ h2{font-size:16px;font-weight:650;letter-spacing:-.01em;margin:0 0 2px;color:var
 .kpi b{display:block;font-size:26px;font-weight:680;letter-spacing:-.02em;color:var(--ink);margin:4px 0 2px;line-height:1.15;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kpi small{color:var(--mute);font-size:12px}
-.kpi.hl{background:var(--side);border-color:var(--side)}.kpi.hl span,.kpi.hl small{color:#b4c7bc}.kpi.hl b{color:#fff}
+.kpi.hl{background:var(--bs);border-color:#ded9f5}.kpi.hl b{color:var(--acc2)}
 .kpi.hl::after{display:none}
 .empty{border:1px dashed var(--line2);border-radius:var(--r);padding:28px;text-align:center;color:var(--mute);background:var(--card2)}
 
@@ -1010,7 +1010,7 @@ th.n,td.n{text-align:right}
 .it .ph img{width:100%;height:100%;object-fit:cover;display:block}
 .it .ph img:not(:first-child){display:none}
 .it .ph img:not([src]){visibility:hidden}
-.it .fav{position:absolute;left:5px;bottom:5px;font-size:11px;background:rgba(255,255,255,.92);color:var(--ink);border-radius:4px;padding:1px 5px}
+.it .fav{position:absolute;inset:auto auto 5px 5px;font-size:11px;background:rgba(255,255,255,.92);color:var(--ink);border-radius:4px;padding:1px 5px}
 .it .inf{display:flex;flex-direction:column;gap:2px;min-width:0}
 .it .row1{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .it .brand{font-weight:650;color:var(--ink)}
@@ -1070,7 +1070,7 @@ th.n,td.n{text-align:right}
 /* --- texte blanc sur fond vert (après conversion des couleurs) --- */
 .btn.pri,.btn.pri:hover,.new,.badge-new,.buy,.chip.d,.osrc.pepite,.switch input:checked+.slider:before{color:#fff}
 .switch input:checked+.slider{background:var(--acc)}.slider:before{background:#fff}
-.kpi.hl .dl{background:rgba(255,255,255,.12)}.kpi.hl .dl.up{color:#9fe0b2}.kpi.hl .dl.down{color:#f2a99e}
+.kpi.hl .dl.up{color:var(--g)}.kpi.hl .dl.down{color:var(--red)}
 .dl{background:none;padding:0;margin-right:4px}
 .tc .dl.up{color:var(--acc)}
 .bico{background:var(--card2);color:var(--ink2);border-color:var(--line2)}.bico.lv{background:var(--acc);color:#fff;border-color:var(--acc)}
@@ -1098,17 +1098,22 @@ th.n,td.n{text-align:right}
   max-height:280px;overflow:auto;font:12px/1.55 ui-monospace,Menlo,monospace;white-space:pre-wrap}
 .tc h3{font-size:15px;margin:0;color:var(--ink)}.tcm b{font-size:22px;color:var(--ink)}
 
+.home-panels{grid-template-columns:minmax(0,1.08fr) minmax(0,1fr)}
+.tool-card .tool-image{display:block;width:100%;height:auto;aspect-ratio:3.35;object-fit:cover;
+  border-radius:var(--r-sm);background:var(--bs);margin:8px 0 14px}
+.tool-card .btn{margin-top:3px}
+
 /* --- responsive --- */
-@media(max-width:1100px){.two{grid-template-columns:1fr}}
+@media(max-width:1100px){.two,.home-panels{grid-template-columns:1fr}}
 @media(max-width:900px){
   .app{display:block}
   body>.app>aside.masthead{position:sticky;top:0;z-index:30;height:auto;flex-direction:row;align-items:center;gap:4px;
     overflow-x:auto;padding:8px 10px}
-  .masthead .logo{padding:0 6px 0 0;font-size:0;gap:0}
+  .masthead .logo{padding:0 6px 0 0;min-height:0;border:0;font-size:0;gap:0}
   .masthead .navg,.masthead .side-foot{display:none}
   .masthead .primary-nav{flex-direction:row;gap:2px}
   .masthead .nav{white-space:nowrap;flex:none;padding:7px 10px}
-  .masthead .newbtn{margin:0 0 0 4px;flex:none;padding:7px 10px;white-space:nowrap}
+  .workspace-head{position:static;min-height:46px;padding:6px 14px}
   main{padding:20px 14px 48px}
 }
 @media(max-width:640px){
@@ -1145,9 +1150,10 @@ def layout(con, active, title, body, msg="", kind="ok"):
     banner = f'<div class="msg {kind}">{esc(msg)}</div>' if msg else ""
     return f"""<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)} · Vinted Tracker</title>
+<link rel="icon" href="/assets/logo-tracker.webp" type="image/webp">
 <style>{CSS}</style></head><body><div class="app">
 <aside class="masthead">
-  <a class="logo" href="/"><span class="mark" aria-hidden="true">VT</span>Vinted Tracker</a>
+  <a class="logo" href="/"><img class="mark" src="/assets/logo-tracker.webp" width="34" height="34" alt="">Vinted Tracker</a>
   <nav class="primary-nav" aria-label="Navigation principale">
   <div class="navg">Surveiller</div>
   <a class="nav {'on' if active == '__home' or active in tnames else ''}" href="/"><span class="t">Accueil</span></a>
@@ -1160,13 +1166,16 @@ def layout(con, active, title, body, msg="", kind="ok"):
   <a class="nav {'on' if active == '__purchase' else ''}" href="/purchase"><span class="t">Achat automatique</span></a>
   <a class="nav {'on' if active == '__settings' else ''}" href="/settings"><span class="t">Réglages</span></a>
   </nav>
-  <a class="newbtn" href="/filters/new">Nouveau filtre</a>
   <div class="side-foot">
     <div class="st"><span class="dot {'on' if running else ''}" id="dot"></span><span id="stxt">{esc(stxt)}</span></div>
     <form method="post" action="/run"><button class="btn full" type="submit">Analyser maintenant</button></form>
   </div>
 </aside>
-<main>{banner}{body}</main></div>
+<div class="workspace">
+  <header class="workspace-head"><span class="location">{esc(title)}</span>
+    <a class="btn pri" href="/filters/new">Nouveau filtre</a></header>
+  <main>{banner}{body}</main>
+</div></div>
 <script>
 let wasRunning={str(running).lower()};
 async function poll(){{try{{const s=await (await fetch('/api/state')).json();
@@ -1176,7 +1185,7 @@ const hd=document.getElementById('hdot');if(hd&&s.health){{hd.className='hdot '+
 const lg=document.getElementById('logs');if(lg){{const b=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-10;
 lg.textContent=s.logs.join('\\n');if(b)lg.scrollTop=lg.scrollHeight;}}
 const typing=[...document.querySelectorAll('input')].some(i=>i===document.activeElement||(i.type!=='hidden'&&i.value));
-if(wasRunning&&!s.running&&!typing)location.reload();wasRunning=s.running;}}catch(e){{}}}}
+if(wasRunning&&!s.running&&!typing&&!document.getElementById('feed'))location.reload();wasRunning=s.running;}}catch(e){{}}}}
 setInterval(poll,5000);
 const lg=document.getElementById('logs');if(lg)lg.scrollTop=lg.scrollHeight;
 </script></body></html>"""
@@ -1233,10 +1242,16 @@ def page_home(con, cfg):
     datas = {n: tracker_data(con, n, cfg, overview=True) for n in trackers}
     tot = sum(d["total"] for d in datas.values())
     sold = sum(d["sold"] for d in datas.values())
-    per_day = collections.OrderedDict()
-    for d in datas.values():
-        for k, v in d["per_day"].items():
-            per_day[k] = per_day.get(k, 0) + v
+    per_day = collections.OrderedDict.fromkeys(next(iter(datas.values()))["per_day"], 0)
+    # Une annonce peut appartenir à plusieurs filtres et à l’exploration générale.
+    for day, count in con.execute("""
+        SELECT date(first_detection, 'localtime'), COUNT(*) FROM (
+            SELECT id, MIN(sold_at) AS first_detection FROM items
+            WHERE status='sold' AND sold_at IS NOT NULL GROUP BY id
+        ) GROUP BY 1
+    """):
+        if day in per_day:
+            per_day[day] = count
     all_cards = sorted((c for d in datas.values() for c in d["cards"]), key=lambda c: c["ago"] if c["ago"] is not None else 1e9)
     prices = [price for d in datas.values() for price in d["recent_prices"]]
     sold_24 = sum(d["sold_24"] for d in datas.values())
@@ -1252,14 +1267,19 @@ def page_home(con, cfg):
                      for n, d in datas.items())
     body = f"""<div class="top"><div><h1>Accueil</h1>
       <p class="sub">Ce qui se vend sur tes {len(trackers)} filtres, mis à jour en continu.</p></div>
-      <div class="tactions"><a class="btn" href="/feed">Voir le flux direct</a><a class="btn pri" href="/filters/new">Nouveau filtre</a></div></div>
+      </div>
     <div class="kpis home-kpis">
       <div class="kpi hl"><span>Ventes 24 h</span><b>{sold_24}</b><small>{delta(sold_24, sold_prev)} vs 24 h précédentes</small></div>
       <div class="kpi"><span>Nouvelles annonces 24 h</span><b>{new_24}</b><small>sur tous les filtres</small></div>
       <div class="kpi"><span>Taux de vente</span><b>{pct(sold / tot if tot else None)}</b><small>{sold} vendues sur {tot} suivies</small></div>
       <div class="kpi"><span>Prix médian vendu</span><b>{eur(med(prices))}</b><small>tous filtres</small></div>
     </div>
-    <div class="card"><h2>Ventes détectées</h2><p class="h2s">Par jour, sur les 14 derniers jours.</p>{chart(per_day)}</div>
+    <div class="two home-panels"><section class="card"><h2>Ventes détectées</h2><p class="h2s">Filtres et exploration générale · Chaque annonce est comptée une fois, le jour de sa détection.</p>{chart(per_day)}</section>
+    <section class="card tool-card"><h2>Flux direct</h2>
+      <img class="tool-image" src="/assets/flux-direct.webp" alt="">
+      <p class="h2s">Retrouve les dernières annonces repérées par tes filtres, avec leur marge estimée.</p>
+      <a class="btn" href="/feed">Ouvrir le flux direct</a>
+    </section></div>
     <div class="card"><h2>Tes filtres</h2><p class="h2s">Ventes sur 14 jours et évolution sur 24 h. Clique pour le détail.</p><div class="tg">{tcards}</div></div>
     <div class="card"><h2>Dernières ventes</h2><p class="h2s">Tous filtres confondus.</p>
       {cards_block(all_cards[:12], with_filters=False)}</div>
@@ -2108,6 +2128,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if u.path in ("/assets/flux-direct.webp", "/assets/logo-tracker.webp"):
+            with open(os.path.join(T.BASE_DIR, u.path.lstrip("/")), "rb") as image_file:
+                data = image_file.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/webp")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "public, max-age=3600")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if u.path == "/api/health":
             con = T.db()
             try:

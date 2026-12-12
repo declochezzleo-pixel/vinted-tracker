@@ -313,8 +313,10 @@ def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None):
         for i, n in known_brands
     )
     size_opts = "".join(f'<option value="{esc(n)} #{esc(i)}">' for i, n in F.suggestions(con, "size"))
-    cat_opts = F.suggestions(con, "catalog")
-    extra_cats = [(i, F.labels(con, "catalog").get(i, f"#{i}")) for i in c.get("catalog") or [] if i not in dict(cat_opts)]
+    selected = [str(x) for x in c.get("catalog") or []]
+    cat_labels = F.labels(con, "catalog")
+    cat_opts = [(i, cat_labels.get(i, "#"+i)) for i in selected]
+    catalog_json = json.dumps(F.CATALOGUE, ensure_ascii=False).replace("<", "\\u003c")
     pays = "".join(f'<option value="{d}" {"selected" if c.get("domain") == d else ""}>{esc(n)}</option>' for d, n in F.PAYS)
 
     def sw(name, label, on, hint="", disabled_note=""):
@@ -373,7 +375,12 @@ def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None):
       </div>
       <div class="step"><span>3</span>Critères</div>
       <label for="fs">Mots-clés</label><input id="fs" name="search_text" value="{esc(c.get('search_text') or '')}" placeholder="ex. veste detroit">
-      <label>Catégories</label><div class="picks">{_picks('catalog', list(cat_opts[:4]) + extra_cats, [str(x) for x in c.get('catalog') or []])}</div>
+      <style>#cat-picker{{border:1px solid #cbd1de;border-radius:10px;padding:10px 12px}}#cat-picker summary{{cursor:pointer;font-weight:600}}#cat-levels{{max-height:230px;overflow:auto}}#cat-levels .cat-row{{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #eee;gap:6px;padding:3px 0}}#cat-levels label{{display:flex;align-items:center;gap:8px;margin:0;flex:1;padding:5px}}#cat-picker input[type=checkbox]{{width:auto;margin:0}}#cat-picks{{display:flex;gap:5px;flex-wrap:wrap;margin:6px 0}}#cat-picks button{{border:0;border-radius:16px;background:#eeedff;color:#403783;padding:5px 10px;cursor:pointer}}#cat-back{{margin:5px 0}}</style>
+      <label>Catégories</label><div id="cat-picks">{_picks('catalog',cat_opts,selected)}</div>
+      <details id="cat-picker"><summary>Choisir des catégories</summary>
+      <input id="cat-search" type="search" aria-label="Rechercher une catégorie" placeholder="Rechercher une catégorie…">
+      <button type="button" class="btn" id="cat-back" hidden></button><div id="cat-levels"></div></details>
+      <script type="application/json" id="cat-tree">{catalog_json}</script>
       <label for="bt">Marques</label>
       <div class="tagbox" data-name="brand">{_tags(con, 'brand', c.get('brand') or [], meta)}
         <input id="bt" list="brands" placeholder="Tape une marque…"><datalist id="brands">{brand_opts}</datalist></div>
@@ -406,6 +413,46 @@ const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const f=$('#ff'),pv=$('#pv');let t;
 const e=s=>(s??'').toString().replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const eur=x=>x==null?'—':Math.round(x).toLocaleString('fr-FR')+' €';
+const catalog=JSON.parse($('#cat-tree').textContent);
+const levels=$('#cat-levels'), query=$('#cat-search');
+const fold=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+const chosen=new Map($$('#cat-picks input').map(i=>[i.value,i.parentElement.textContent.trim()]));
+const paths=new Map(catalog), parents=new Set(catalog.map(([,p])=>JSON.stringify(p.slice(0,-1))));
+let prefix=[];
+function syncCategories(){
+ const box=$('#cat-picks');box.replaceChildren();
+ for(const [id,title] of chosen){
+   const hidden=document.createElement('input');hidden.type='hidden';hidden.name='catalog';hidden.value=id;
+   const chip=document.createElement('button');chip.type='button';chip.title=title;
+   const path=paths.get(id)||[title];
+   chip.textContent=(path.length>1?path[0]+' · ':'')+path[path.length-1]+' ×';
+   chip.setAttribute('aria-label','Retirer '+title);
+   chip.onclick=()=>{chosen.delete(id);syncCategories();browse();schedule();};
+   box.append(hidden,chip);
+ }
+}
+function browse(){
+ const term=fold(query.value.trim());
+ const items=term?catalog.filter(([,path])=>fold(path.join(' ')).includes(term)):
+   catalog.filter(([,path])=>path.length===prefix.length+1 && prefix.every((part,i)=>path[i]===part));
+ const back=$('#cat-back');back.hidden=!!term||!prefix.length;
+ back.textContent='‹ '+prefix.join(' › ');
+ levels.replaceChildren();levels.scrollTop=0;
+ if(!items.length)levels.textContent='Aucune catégorie trouvée.';
+ for(const [id,path] of items){
+   const row=document.createElement('div'),label=document.createElement('label'),check=document.createElement('input');
+   row.className='cat-row';check.type='checkbox';check.checked=chosen.has(id);
+   label.append(check,term?path.join(' › '):path[path.length-1]);row.append(label);
+   check.onchange=()=>{if(check.checked)chosen.set(id,path.join(' › '));else chosen.delete(id);syncCategories();};
+   if(!term && parents.has(JSON.stringify(path))){
+     const next=document.createElement('button');next.type='button';next.className='btn';next.textContent='›';
+     next.setAttribute('aria-label','Parcourir '+path.join(' › '));next.onclick=()=>{prefix=path;browse();};row.append(next);
+   }
+   levels.append(row);
+ }
+}
+$('#cat-back').onclick=()=>{prefix=prefix.slice(0,-1);browse();};
+query.oninput=browse;syncCategories();browse();
 function addTag(box,v){v=v.trim();if(!v)return;if([...box.querySelectorAll('.tag')].some(x=>x.dataset.v===v))return;
  const s=document.createElement('span');s.className='tag';s.dataset.v=v;s.textContent=v.replace(/\s*#\d+$/,'')||v;
  const b=document.createElement('button');b.type='button';b.textContent='×';b.setAttribute('aria-label','Retirer');s.appendChild(b);
@@ -439,9 +486,8 @@ $('#impbtn').onclick=async()=>{const u=$('#impurl').value.trim();if(!u)return;
  const c=r.criteria;$('#baseurl').value=r.url;$('#fs').value=c.search_text||'';
  $('#fmax').value=c.price_to??'';$('#fmin').value=c.price_from??'';$('#fp').value=c.domain;
  for(const k of ['status','color']){$$(`input[name=${k}]`).forEach(i=>i.checked=c[k].includes(i.value));}
- const cats=$$('input[name=catalog]');cats.forEach(i=>i.checked=c.catalog.includes(i.value));
- c.catalog.filter(v=>!cats.some(i=>i.value===v)).forEach(v=>{const l=document.createElement('label');l.className='pick';
-  l.innerHTML=`<input type="checkbox" name="catalog" value="${e(v)}" checked>${e(r.labels.catalog[v]||'#'+v)}`;cats[0].closest('.picks').appendChild(l);});
+ chosen.clear();for(const id of c.catalog)chosen.set(id,r.labels.catalog[id]||paths.get(id)?.join(' › ')||'#'+id);
+ syncCategories();browse();
  for(const k of ['brand','size']){const box=$(`.tagbox[data-name=${k}]`);box.querySelectorAll('.tag').forEach(x=>x.remove());
   c[k].forEach(v=>addTag(box,(r.labels[k][v]?r.labels[k][v]+' #':'#')+v));}
  if(!$('#fn').value&&r.name)$('#fn').value=r.name;
