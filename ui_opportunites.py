@@ -318,8 +318,8 @@ draw();})();"""
 
 
 CSS = """
-/* --- Opportunités : style clair, cartes arrondies, accent vert citron --- */
-.opx{--lime:#c6f432;--lime2:#b2e01f;--limei:#10140a}
+/* --- Opportunités : style clair, cartes arrondies, accent violet du thème --- */
+.opx{--lime:var(--acc);--lime2:var(--acc2);--limei:var(--acci)}
 .opx .card{border-radius:22px;border-color:#e6e8ee;box-shadow:0 1px 2px rgba(16,20,30,.04)}
 .opx .btn.pri,.opx .ocard footer .btn.pri{background:var(--lime);border-color:var(--lime);color:var(--limei)!important}
 .opx .btn.pri:hover{background:var(--lime2)}
@@ -357,19 +357,19 @@ background:var(--card);transition:transform .15s}.rt-sale:hover{transform:transl
 .op-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(280px,1fr);gap:20px;margin-bottom:20px}
 .op-grid .card{margin:0}
 .opsvg{width:100%;height:auto;display:block}.opsvg .ax{stroke:#3a404d}.opsvg .at{fill:var(--mute);font-size:11px}
-.opsvg .zone{fill:rgba(215,255,56,.05);stroke:rgba(215,255,56,.18);stroke-dasharray:4 4}.opsvg .zt{fill:#a9c94a;font-size:11px}
+.opsvg .zone{fill:rgba(78,70,163,.05);stroke:rgba(78,70,163,.18);stroke-dasharray:4 4}.opsvg .zt{fill:var(--acc);font-size:11px}
 .pt{cursor:pointer}.pt circle{stroke:#0b0d12;stroke-width:1.5;transition:r .15s}
 .pt:hover circle,.pt:focus circle{stroke:#fff}.pt.sel circle{stroke:#fff;stroke-width:3}
-.pt.pepite circle{fill:#d7ff38}.pt.collecte circle{fill:#43c22b}.pt.observation circle{fill:#f2c14e}.pt.signal circle{fill:#8fb0ff}
+.pt.pepite circle{fill:var(--acc)}.pt.collecte circle{fill:#43c22b}.pt.observation circle{fill:#f2c14e}.pt.signal circle{fill:#8fb0ff}
 .op-legend{display:flex;gap:14px;font-size:11.5px;color:var(--mute);margin-top:6px}
 .lg:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:middle}
-.lg.pepite:before{background:#d7ff38}.lg.collecte:before{background:#43c22b}.lg.observation:before{background:#f2c14e}.lg.signal:before{background:#8fb0ff}
+.lg.pepite:before{background:var(--acc)}.lg.collecte:before{background:#43c22b}.lg.observation:before{background:#f2c14e}.lg.signal:before{background:#8fb0ff}
 .op-detail .odh{display:flex;align-items:center;gap:10px;justify-content:space-between}.op-detail h2{font-size:20px}
 .odk{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}
 .odk div{background:#13161d;border:1px solid var(--line);border-radius:10px;padding:9px 10px}
 .odk b{display:block;font-size:16px;color:#fff;font-variant-numeric:tabular-nums}.odk span{font-size:11px;color:var(--mute)}
 .orange{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mute)}.orange i{flex:1;height:8px;border-radius:8px;background:#20242d;position:relative}
-.orange i b{position:absolute;left:25%;right:25%;top:0;bottom:0;border-radius:8px;background:linear-gradient(90deg,#43c22b,#d7ff38)}
+.orange i b{position:absolute;left:25%;right:25%;top:0;bottom:0;border-radius:8px;background:linear-gradient(90deg,#43c22b,var(--acc))}
 #optabs{overflow-x:auto;max-width:100%;flex-wrap:nowrap}
 .op-more{overflow-x:auto}
 .op-tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 14px}
@@ -388,7 +388,7 @@ cursor:pointer;transition:transform .15s,border-color .15s,box-shadow .15s;anima
 .osrc.pepite{background:var(--acc);color:var(--acci)}.osrc.collecte{background:#1d2b12;color:#9ef01a}
 .osrc.observation{background:#2e2714;color:var(--warn)}.osrc.signal{background:var(--bs);color:var(--blue)}
 .ring{width:56px;height:56px;flex:none}.ring .rb{fill:none;stroke:#242832;stroke-width:6}
-.ring .rf{fill:none;stroke-width:6;stroke-linecap:round;stroke:#d7ff38}.ring.collecte .rf{stroke:#43c22b}.ring.observation .rf{stroke:#f2c14e}
+.ring .rf{fill:none;stroke-width:6;stroke-linecap:round;stroke:var(--acc)}.ring.collecte .rf{stroke:#43c22b}.ring.observation .rf{stroke:#f2c14e}
 .ring.signal .rf{stroke:#8fb0ff}.ring text{fill:#fff;font-size:14px;font-weight:700}
 .ob{display:grid;grid-template-columns:92px 1fr auto;gap:8px;align-items:center;font-size:11.5px;color:var(--mute)}
 .ob i{height:6px;border-radius:6px;background:#242832;overflow:hidden}.ob i b{display:block;height:100%;border-radius:6px;background:var(--g)}
