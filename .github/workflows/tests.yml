@@ -82,6 +82,10 @@ jobs:
         id: opportunites
         continue-on-error: true
         run: python tests/browser_opportunities.py
+      - name: Scénario opportunités (scan, niches, modèles, vendeurs, traces, favoris)
+        id: scan
+        continue-on-error: true
+        run: python tests/browser_scan.py
       - name: Résumé
         if: always()
         run: |
@@ -105,7 +109,7 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
       - name: Échec si un scénario a échoué
-        if: steps.notifications.outcome != 'success' || steps.filtres.outcome != 'success' || steps.domaines.outcome != 'success' || steps.opportunites.outcome != 'success'
+        if: steps.notifications.outcome != 'success' || steps.filtres.outcome != 'success' || steps.domaines.outcome != 'success' || steps.opportunites.outcome != 'success' || steps.scan.outcome != 'success'
         run: |
-          echo "notifications=${{ steps.notifications.outcome }} filtres=${{ steps.filtres.outcome }} domaines=${{ steps.domaines.outcome }} opportunites=${{ steps.opportunites.outcome }}"
+          echo "notifications=${{ steps.notifications.outcome }} filtres=${{ steps.filtres.outcome }} domaines=${{ steps.domaines.outcome }} opportunites=${{ steps.opportunites.outcome }} scan=${{ steps.scan.outcome }}"
           exit 1

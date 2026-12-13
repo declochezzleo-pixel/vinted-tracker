@@ -69,7 +69,9 @@ class ServerCase(unittest.TestCase):
     def test_pages_render(self):
         for path, marker in (("/", "Accueil"), ("/feed", "Flux direct"), ("/filters", "Carhartt homme"),
                              ("/new", "Ce filtre suivra"), ("/t?name=Carhartt%20homme", "Prix qui se vendent"),
-                             ("/opportunities", "Demande × rareté")):
+                             ("/opportunities/pepites", "Demande × rareté"), ("/opportunities/scan", "Lancer le scan"),
+                             ("/opportunities/traces", "Poser une trace"), ("/opportunities/sellers", "vus dans ta collecte"),
+                             ("/opportunities/favorites", "Dossiers")):
             code, html, _ = self.get(path)
             self.assertEqual(code, 200, path)
             self.assertIn(marker, html, path)
@@ -78,7 +80,8 @@ class ServerCase(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node absent : contrôle de syntaxe JavaScript ignoré")
     def test_inline_javascript_is_valid(self):
         """Une apostrophe mal échappée dans une f-string casse tout le script de la page sans erreur Python."""
-        for path in ("/", "/feed", "/filters", "/new", "/t?name=Carhartt%20homme", "/opportunities"):
+        for path in ("/", "/feed", "/filters", "/new", "/t?name=Carhartt%20homme", "/opportunities/pepites",
+                     "/opportunities/scan", "/opportunities/traces", "/opportunities/sellers", "/opportunities/favorites"):
             html = self.get(path)[1]
             for n, js in enumerate(re.findall(r"<script>(.*?)</script>", html, re.S)):
                 with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
@@ -93,6 +96,20 @@ class ServerCase(unittest.TestCase):
         html = self.get("/filters")[1]
         self.assertIn("Catégorie : Hommes", html)
         self.assertIn("État : Très bon état", html)
+
+    def test_old_opportunities_url_redirects(self):
+        code, _, headers = self.get("/opportunities")
+        self.assertEqual(code, 303)
+        self.assertEqual(headers["Location"], "/opportunities/scan")
+        code, _, headers = self.get("/opportunities?grandes=1")
+        self.assertEqual(headers["Location"], "/opportunities/pepites?grandes=1")
+
+    def test_sidebar_opportunities_group(self):
+        html = self.get("/opportunities/sellers")[1]
+        self.assertIn('id="navopp" open', html)
+        for label in ("Scan", "Pépites", "Traces", "Top Vendeurs", "Favoris"):
+            self.assertIn(f'<span class="t">{label}</span>', html)
+        self.assertIn('class="nav sub on" href="/opportunities/sellers"', html)
 
     def test_unknown_page_and_tracker(self):
         self.assertEqual(self.get("/nope")[0], 404)

@@ -703,7 +703,7 @@ class Page(Base):
         self.verify_all()
         self.age(7)
         base = self.serve()
-        html = urllib.request.urlopen(base + "/opportunities", timeout=10).read().decode()
+        html = urllib.request.urlopen(base + "/opportunities/pepites", timeout=10).read().decode()
         cards = {c["name"]: c for c in op_data(html)}
         self.assertEqual(cards["Fulsap"]["source"], "pepite")
         self.assertIn("brand_ids[]=4242", cards["Fulsap"]["vinted"])

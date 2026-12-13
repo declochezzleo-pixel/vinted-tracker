@@ -128,7 +128,7 @@ class Tables(unittest.TestCase):
             srv.server_close()
 
     def test_page_products_first_default_and_toggle(self):
-        html = self.get("/opportunities")
+        html = self.get("/opportunities/pepites")
         names = {b["name"] for b in op_data(html)}
         self.assertEqual(names, {"Fulsap"})
         self.assertIn("d’au moins 25 €", html)
@@ -136,7 +136,7 @@ class Tables(unittest.TestCase):
         self.assertLess(html.index('class="rt-kpis"'), html.index('id="opcards"'), "chiffres clés en haut")
         self.assertLess(html.index('id="opcards"'), html.index("Ventes récentes"), "pépites en premier")
         self.assertLess(html.index("Ventes récentes"), html.index("Tendances marque × catégorie"))
-        big = {b["name"] for b in op_data(self.get("/opportunities?grandes=1"))}
+        big = {b["name"] for b in op_data(self.get("/opportunities/pepites?grandes=1"))}
         self.assertEqual(big, {"Fulsap", "Ralph Lauren", "Barbour", "Schott"})
         self.assertNotIn("Cheapo", big)
 
@@ -147,7 +147,7 @@ class Tables(unittest.TestCase):
 
     def test_brands_already_in_my_filters_are_not_proposed(self):
         add_tracker(self.con, "Mes Fulsap", "https://www.vinted.fr/catalog?search_text=fulsap%20veste")
-        self.assertEqual(op_data(self.get("/opportunities")), [])
+        self.assertEqual(op_data(self.get("/opportunities/pepites")), [])
         trends = S.product_trend_rows(self.con, T.load_config(), 30)
         self.assertEqual(trends, [], "pas de produit d'une marque déjà suivie")
 
@@ -155,10 +155,10 @@ class Tables(unittest.TestCase):
         import filtres as F
         F.remember_labels(self.con, "brand", {"4242": "Fulsap"})
         add_tracker(self.con, "Strict", "https://www.vinted.fr/catalog?brand_ids[]=4242")
-        self.assertEqual(op_data(self.get("/opportunities")), [])
+        self.assertEqual(op_data(self.get("/opportunities/pepites")), [])
 
     def test_cards_carry_what_the_ui_needs(self):
-        b = op_data(self.get("/opportunities"))[0]
+        b = op_data(self.get("/opportunities/pepites"))[0]
         for k in ("name", "source", "score", "rate", "days", "price", "supply", "rarity", "create", "vinted",
                   "source_label", "confidence"):
             self.assertIn(k, b)

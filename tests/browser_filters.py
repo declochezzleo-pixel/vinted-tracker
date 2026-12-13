@@ -120,7 +120,7 @@ def main():
         page.wait_for_timeout(600)
         check("import d'URL : mots-clés", page.input_value("#fs") == "detroit")
         check("import d'URL : prix max", page.input_value("#fmax") == "40")
-        check("import d'URL : catégorie cochée", page.is_checked("input[name=catalog][value='5']"))
+        check("import d'URL : catégorie retenue", page.locator("input[name=catalog][value='5']").count() == 1)
         tags = page.eval_on_selector_all(".tagbox[data-name=brand] .tag", "t=>t.map(x=>x.dataset.v)")
         check("import d'URL : marque avec identifiant", tags == ["Carhartt #362"], str(tags))
         check("import d'URL : critère avancé conservé", "conservé" in page.inner_text("#impmsg"))

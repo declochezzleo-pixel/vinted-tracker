@@ -172,6 +172,12 @@ def log(msg):
 
 # ---------------------------------------------------------------- base SQLite
 
+# Un « tracker » peut être un filtre d'achat (kind='filter', le cas historique), un scan de catégorie
+# (kind='scan') ou une trace vendeur (kind='seller'). Scans et traces ont leur propre file (scans.py) :
+# ils ne passent ni par la collecte des filtres, ni par le flux direct, ni par les bots.
+FILTER_SQL = "COALESCE(kind,'filter')='filter'"
+OTHER_TRACKERS_SQL = "SELECT name FROM trackers WHERE COALESCE(kind,'filter')!='filter'"
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS trackers (
     name TEXT PRIMARY KEY,
@@ -221,7 +227,7 @@ def _db():
     con.executescript(SCHEMA)
     cols = {r[1] for r in con.execute("PRAGMA table_info(items)")}
     for col, typ in (("photos", "TEXT"), ("favs", "INTEGER"), ("last_seen", "TEXT"), ("missing", "INTEGER DEFAULT 0"),
-                     ("total", "REAL"), ("live_seen", "INTEGER DEFAULT 0")):
+                     ("total", "REAL"), ("live_seen", "INTEGER DEFAULT 0"), ("seller_pro", "INTEGER")):
         if col not in cols:
             try:
                 con.execute(f"ALTER TABLE items ADD COLUMN {col} {typ}")
@@ -290,7 +296,8 @@ def migrate_filters(con, cols, tcols):
     for col, typ in (("folder", "TEXT DEFAULT ''"), ("active", "INTEGER DEFAULT 1"),
                      ("bot_vtools", "INTEGER DEFAULT 0"), ("bot_kops", "INTEGER DEFAULT 0"),
                      ("meta", "TEXT DEFAULT '{}'"), ("rev", "INTEGER DEFAULT 1"), ("updated_at", "TEXT"),
-                     ("import_batch", "TEXT"), ("live_hwm", "INTEGER"), ("live_hwm_at", "TEXT")):
+                     ("import_batch", "TEXT"), ("live_hwm", "INTEGER"), ("live_hwm_at", "TEXT"),
+                     ("kind", "TEXT DEFAULT 'filter'")):
         if col not in tcols:
             try:
                 con.execute(f"ALTER TABLE trackers ADD COLUMN {col} {typ}")
@@ -573,6 +580,7 @@ def parse_item(it, base):
         "total": total,
         "seller_id": user.get("id"),
         "seller_login": user.get("login"),
+        "business": (1 if (user.get("business") or it.get("is_business_user")) else 0) if user or "is_business_user" in it else None,
         "brand_id": brand_id, "size_id": size_id, "catalog_id": catalog_id,
     }
 
@@ -584,11 +592,11 @@ def insert_item(con, tracker, domain, d, stamp, live=False):
     cur = con.execute(
         """INSERT OR IGNORE INTO items
            (id, tracker, domain, title, brand, size, condition, price, currency, url, photo, photos,
-            favs, total, seller_id, seller_login, first_seen, last_seen, live_seen)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)""",
+            favs, total, seller_id, seller_login, first_seen, last_seen, live_seen, seller_pro)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)""",
         (d["id"], tracker, domain, d["title"], d["brand"], d["size"], d["condition"], d["price"],
          d["currency"], d["url"], d["photo"], d["photos"], d["favs"], d.get("total"), d["seller_id"],
-         d["seller_login"], stamp, stamp))
+         d["seller_login"], stamp, stamp, d.get("business")))
     if cur.rowcount == 1 and (d.get("brand_id") or d.get("size_id") or d.get("catalog_id")):
         con.execute("UPDATE items SET brand_id=?, size_id=?, catalog_id=? WHERE id=? AND tracker=?",
                     (d.get("brand_id"), d.get("size_id"), d.get("catalog_id"), d["id"], tracker))
@@ -615,7 +623,7 @@ def mark_live(con, item_id, tracker):
 
 def collect(con, cfg):
     """Relit chaque recherche : nouvelles annonces + annonces encore en ligne + annonces disparues."""
-    trackers = con.execute("SELECT * FROM trackers WHERE COALESCE(active,1)=1").fetchall()
+    trackers = con.execute(f"SELECT * FROM trackers WHERE COALESCE(active,1)=1 AND {FILTER_SQL}").fetchall()
     if not trackers:
         log("Aucun filtre actif. Ajoute-en un ou réactive-en un depuis le site.")
         return
@@ -765,6 +773,7 @@ def check(con, cfg):
     rows = con.execute(
         """SELECT id, domain, MAX(missing) AS m FROM items
            WHERE status IN ('active','reserved','hidden')
+             AND tracker NOT IN (""" + OTHER_TRACKERS_SQL + """)
              AND (missing=1 OR (COALESCE(last_seen, first_seen) < ? AND COALESCE(last_checked, '') < ?))
            GROUP BY id
            ORDER BY m DESC, COALESCE(last_checked, '')
@@ -906,7 +915,7 @@ th { font-weight:600; color:var(--mute); font-size:12px; }
 
 def render_sections(con, cfg, actions=None):
     """Renvoie (nav_html, sections_html). `actions(name)` ajoute du HTML sous le titre d'un tracker."""
-    trackers = con.execute("SELECT * FROM trackers ORDER BY name").fetchall()
+    trackers = con.execute(f"SELECT * FROM trackers WHERE {FILTER_SQL} ORDER BY name").fetchall()
     sections, nav = [], []
     for idx, t in enumerate(trackers):
         rows = con.execute("SELECT * FROM items WHERE tracker=?", (t["name"],)).fetchall()
@@ -1000,7 +1009,7 @@ def cmd_add(con, args):
 def cmd_list(con, args):
     rows = con.execute(
         """SELECT t.name, t.url, COUNT(i.id) AS n, SUM(i.status='sold') AS s
-           FROM trackers t LEFT JOIN items i ON i.tracker=t.name GROUP BY t.name ORDER BY t.name""").fetchall()
+           FROM trackers t LEFT JOIN items i ON i.tracker=t.name WHERE COALESCE(t.kind,'filter')='filter' GROUP BY t.name ORDER BY t.name""").fetchall()
     if not rows:
         print("Aucun tracker.")
     for r in rows:

@@ -89,7 +89,19 @@ POST /api/bots/<vtools|kops>/hits    {"hits": [{"filter": "…", "id": 123, "url
 
 Chaque modification d'un filtre (critères, activation) augmente sa révision ; le bot est « à jour » quand il a confirmé la dernière. Une erreur renvoyée par `ack` s'affiche sur le filtre et dans l'en-tête. Ajouter un bot = une entrée dans `bots.ADAPTERS`.
 
-## Page Opportunités
+## Opportunités (Scan, Pépites, Traces, Top Vendeurs, Favoris)
+
+Dans le menu, « Opportunités » se déplie en cinq pages. `/opportunities` ouvre Scan ; les anciennes adresses redirigent.
+
+- **Scan** (`/opportunities/scan`) : analyse d'une catégorie Vinted (recherche, catégories, marques, prix, état, pays ; une URL Vinted collée remplit le formulaire). Un scan est un tracker à part (`kind='scan'`) collecté par une file séparée, une tranche (site × catégorie) à la fois, qui ne touche ni au flux direct ni aux bots. Statut « Collecte en cours · J+X » puis « Résultats fiables » dès `scan_fiable_jours` jours et `scan_fiable_ventes` ventes. Page du scan : onglets **Overview** (vitesse, prix moyen, taux de vente et variation, top marque/taille/genre), **Niche** (marque × catégorie, score Bonne niche / À surveiller / Faible, colonnes, filtres avancés, nouvelles marques uniquement, tiroir Flux des ventes, « Créer le filtre ») et **Modèles** (groupes de 1 à 3 mots des titres vendus au moins 3 fois, curseur Objectif x1,5 à x4 : « Achète sous → Se revend → Marge »). Export CSV, favoris, option « Inclure les republications ».
+- **Formulaire de filtre** : bloc « Ce filtre en ce moment » (annonces par jour, alerte Trop strict / Trop large) et curseur « Ton objectif » qui propose un prix d'achat maximum.
+- **Traces** (`/opportunities/traces`) : un de tes filtres (niche) ou le dressing d'un vendeur (login ou URL de profil), relu régulièrement dans la file séparée : ventes, nouvelles annonces, baisses de prix, republications.
+- **Top Vendeurs** (`/opportunities/sellers`) : classement des vendeurs **vus dans ta collecte** (filtres, scans, traces, pépites), sans requête de plus ; page vendeur avec CA estimé, ventes, panier, délai, publications, marques et catégories, et « Poser une trace ».
+- **Favoris** (`/opportunities/favorites`) : scans, niches, modèles et vendeurs rangés en dossiers.
+
+Prix et CA sont des estimations (dernier prix affiché). Une annonce retirée n'est jamais comptée comme vendue.
+
+## Pépites : page Opportunités › Pépites
 
 Les marques d'abord, en cartes : **uniquement des marques absentes de tes filtres** (nom de filtre, mots recherchés ou marque ciblée par identifiant, y compris les variantes comme « Barbour International »), hors grandes marques et hors marques à moins de 25 € de prix médian.
 Chaque carte indique sa source (Pépite = ventes vérifiées, Vendue dans ta collecte, En observation, Signal = offre et favoris sans vente mesurée), un score, la part vendue en moins de 7 jours, la rareté sur Vinted, le prix médian, le délai et les favoris, avec « Créer le filtre » et « Vinted ».
@@ -97,7 +109,7 @@ Graphique Demande × rareté cliquable, filtres par type, recherche, tri, curseu
 
 Recherche des marques : tous les types de vêtements et accessoires (manteau, pull, jean, chemise, robe, sac, baskets, bottes, lunettes…), plus des recherches de style où sortent les marques pointues (streetwear, skate, techwear, gorpcore, archive, y2k, made in Japan, scandinave, créateur, petite marque…). L'exploration reprend après un redémarrage par la recherche la moins récente ; elle ne repart plus de « doudoune ».
 
-## Pépites (page Opportunités)
+### Comment les pépites sont trouvées
 
 But : trouver des **marques pointues, désirables et rentables**, du niveau d'Our Legacy, Auralee, Kapital, Needles, Lemaire ou Engineered Garments, mais moins connues. Pas de marques sans nom, de dropshipping, de boutiques d'un seul vendeur ni de noms génériques.
 
@@ -189,10 +201,11 @@ python3 tests/browser_notifications.py                 # scénarios navigateur
 python3 tests/browser_filters.py
 python3 tests/browser_domains.py
 python3 tests/browser_opportunities.py
+python3 tests/browser_scan.py
 VT_ARTIFACTS=artifacts python3 tests/browser_filters.py  # + captures, trace Playwright, console, resultats.json
 ```
 
-La CI GitHub (`.github/workflows/tests.yml`) lance à chaque push : compilation, pyflakes, tests unitaires et API, puis les quatre scénarios navigateur dans Chromium. Les artefacts « diagnostic-navigateur » (captures des états clés, capture de chaque vérification ratée, trace Playwright, journal de console) sont conservés 14 jours, et le résumé de chaque scénario s'affiche dans l'onglet de l'exécution.
+La CI GitHub (`.github/workflows/tests.yml`) lance à chaque push : compilation, pyflakes, tests unitaires et API, puis les cinq scénarios navigateur dans Chromium. Les artefacts « diagnostic-navigateur » (captures des états clés, capture de chaque vérification ratée, trace Playwright, journal de console) sont conservés 14 jours, et le résumé de chaque scénario s'affiche dans l'onglet de l'exécution.
 
 ## Réglages (`config.json`)
 
@@ -224,6 +237,11 @@ La CI GitHub (`.github/workflows/tests.yml`) lance à chaque push : compilation,
 | `reco_ventes_min` | 5 | Ventes détectées minimum avant de recommander un prix max |
 | `reco_ecart_min_eur` | 3 | Écart minimal (ou 5 %) pour proposer de changer le prix max |
 | `frais_protection_pct` / `frais_protection_fixe` | 5 / 0,70 | Frais de protection acheteur estimés, utilisés par la recommandation |
+| `scan_pause_s` | 20 | Scans et traces : pause entre deux actions de la file séparée |
+| `scan_pages_max` / `scan_repasse_minutes` | 3 / 30 | Pages lues par tranche de scan et délai avant de relire une tranche |
+| `scan_fiable_jours` / `scan_fiable_ventes` | 5 / 30 | Seuils de « Résultats fiables » d'un scan |
+| `trace_pages_max` / `trace_repasse_minutes` | 4 / 60 | Pages du dressing relues par trace vendeur et fréquence |
+| `objectif_coef` | 2 | Objectif par défaut (revente ÷ achat) des onglets Modèles et du formulaire de filtre |
 
 **Comment l'outil limite ses requêtes** : à chaque analyse, il relit tes recherches (96 annonces par requête). Une annonce encore présente est en vente. Il n'ouvre la page d'une annonce que si elle a disparu des résultats, pour savoir si elle a été vendue ou supprimée.
 

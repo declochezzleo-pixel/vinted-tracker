@@ -170,7 +170,7 @@ def get(con, name):
 
 def folders(con):
     return [r[0] for r in con.execute(
-        "SELECT DISTINCT COALESCE(folder,'') FROM trackers WHERE COALESCE(folder,'')!='' ORDER BY 1 COLLATE NOCASE")]
+        "SELECT DISTINCT COALESCE(folder,'') FROM trackers WHERE COALESCE(folder,'')!='' AND " + T.FILTER_SQL + " ORDER BY 1 COLLATE NOCASE")]
 
 
 # ---------------------------------------------------------------- statistiques par filtre
@@ -349,7 +349,7 @@ def export_filter(con, row):
 
 
 def export_all(con, names=None):
-    rows = con.execute("SELECT * FROM trackers ORDER BY COALESCE(folder,''), name COLLATE NOCASE").fetchall()
+    rows = con.execute(f"SELECT * FROM trackers WHERE {T.FILTER_SQL} ORDER BY COALESCE(folder,''), name COLLATE NOCASE").fetchall()
     if names is not None:
         rows = [r for r in rows if r["name"] in names]
     return {"format": "vinted-tracker/filtres", "version": EXPORT_VERSION, "exported_at": T.iso(T.now()),
@@ -529,8 +529,14 @@ def niche_preview(con, cfg, c, name=None):
     else:
         where, args = ["price IS NOT NULL"], []
         if c.get("brand"):
-            where.append(f"brand_id IN ({','.join('?' * len(c['brand']))})")
+            # brand_id est rarement renseigné par la recherche Vinted : on compare aussi le nom de la marque
+            names = [n.lower() for n in (labels(con, "brand").get(str(x)) for x in c["brand"]) if n]
+            cond = f"brand_id IN ({','.join('?' * len(c['brand']))})"
             args += [int(x) for x in c["brand"]]
+            if names:
+                cond += f" OR LOWER(brand) IN ({','.join('?' * len(names))})"
+                args += names
+            where.append(f"({cond})")
         elif c.get("search_text"):
             for w in c["search_text"].split()[:4]:
                 where.append("(title LIKE ? OR brand LIKE ?)")

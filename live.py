@@ -465,7 +465,7 @@ class Feed:
 
     # -- une itération ----------------------------------------------------------
     def reload(self):
-        rows = self.con.execute("SELECT * FROM trackers WHERE COALESCE(live,1)=1 AND COALESCE(active,1)=1").fetchall()
+        rows = self.con.execute("SELECT * FROM trackers WHERE COALESCE(live,1)=1 AND COALESCE(active,1)=1 AND COALESCE(kind,'filter')='filter'").fetchall()
         fresh = {}
         for t in rows:
             old = self.watches.get(t["name"])

@@ -33,6 +33,9 @@ import orders as ORD  # noqa: E402
 import ui_achat as UA  # noqa: E402
 import ui_settings as US  # noqa: E402
 import marques as M  # noqa: E402
+import scans as SC  # noqa: E402
+import ui_scan as UX  # noqa: E402
+import routes_opportunites as RO  # noqa: E402
 from purchase.api import handle_purchase_api  # noqa: E402
 from purchase.worker import worker_loop as purchase_worker_loop  # noqa: E402
 from purchase import connect as purchase_connect  # noqa: E402
@@ -76,7 +79,7 @@ def worker(stop=None):
     if T.load_config().get("diag_au_demarrage", True):
         try:
             con = T.db()
-            row = con.execute("SELECT url FROM trackers LIMIT 1").fetchone()
+            row = con.execute(f"SELECT url FROM trackers WHERE {T.FILTER_SQL} LIMIT 1").fetchone()
             con.close()
             T.diag(T.load_config(), row["url"] if row else None)
         except Exception as e:
@@ -89,9 +92,9 @@ def worker(stop=None):
         try:
             con = T.db()
             live_count = con.execute(
-                "SELECT COUNT(*) FROM trackers WHERE COALESCE(live,1)=1 AND COALESCE(active,1)=1"
+                f"SELECT COUNT(*) FROM trackers WHERE COALESCE(live,1)=1 AND COALESCE(active,1)=1 AND {T.FILTER_SQL}"
             ).fetchone()[0]
-            if con.execute("SELECT COUNT(*) FROM trackers WHERE COALESCE(active,1)=1").fetchone()[0]:
+            if con.execute(f"SELECT COUNT(*) FROM trackers WHERE COALESCE(active,1)=1 AND {T.FILTER_SQL}").fetchone()[0]:
                 # Le flux direct reste indépendant, mais l'analyse classique
                 # doit continuer : c'est elle qui vérifie les disparitions et
                 # détecte les ventes. Elle est lancée une fois par cycle afin
@@ -184,6 +187,31 @@ def pepite_worker(stop, factory=None):
         stop.wait(min(10, max(1, float(T.load_config().get("pepite_pause_s", 45)))))
 
 
+def scan_worker(stop, factory=None):
+    """Scans de catégorie et traces vendeur : une action par tour, file et rythme séparés (scans.py)."""
+    while not stop.is_set():
+        con = None
+        try:
+            cfg = T.load_config()
+            con = T.db()
+            res = SC.run_once(con, cfg, factory=factory)
+            if res.get("error"):
+                log(f"Scans : {res['error']} (pause)")
+            elif res.get("action") == "scan" and (res.get("new") or res.get("missing")):
+                log(f"Scan « {res['scan']} » ({res['slice'].split('|')[0][4:]}) : {res['new']} nouvelle(s), "
+                    f"{res['missing']} disparue(s) à vérifier")
+            elif res.get("action") == "trace":
+                log(f"Trace {res.get('seller')} : {res.get('new', 0)} nouvelle(s) annonce(s), {res.get('events', 0)} changement(s)")
+            elif res.get("action") == "verification" and res.get("checked"):
+                log("Scans et traces : " + ", ".join(f"{k} {v}" for k, v in sorted(res["result"].items())))
+        except Exception as e:
+            log(f"Erreur scans : {e}")
+        finally:
+            if con is not None:
+                con.close()
+        stop.wait(min(10, max(1, float(T.load_config().get("scan_pause_s", 20)))))
+
+
 class Background:
     """Analyse des ventes + flux direct, supervisés : un fil qui meurt est relancé (et compté), un fil figé
     est signalé dans /api/health. `start()` après un redémarrage reprend où les données s'étaient arrêtées
@@ -197,7 +225,8 @@ class Background:
                         "live": lambda: L.run(log, stop=self.stop_event),
                         "exploration": lambda: exploration_worker(self.stop_event),
                         "pepites": lambda: pepite_worker(self.stop_event),
-                        "purchase": lambda: purchase_worker_loop(log, self.stop_event)}
+                        "purchase": lambda: purchase_worker_loop(log, self.stop_event),
+                        "scans": lambda: scan_worker(self.stop_event)}
         # Un compteur par fil : un fil ajouté plus tard ne doit jamais faire planter le superviseur.
         self.restarts = {name: 0 for name in self.targets}
 
@@ -253,7 +282,7 @@ class Background:
                      "restarts": self.restarts["live"], "last_beat": live_beat,
                      "stalled": bool(live_beat and now - live_beat > live_stall)},
             **{name: {"alive": self.threads.get(name) is not None and self.threads[name].is_alive(),
-                      "restarts": self.restarts.get(name, 0)} for name in ("exploration", "pepites", "purchase")},
+                      "restarts": self.restarts.get(name, 0)} for name in ("exploration", "pepites", "purchase", "scans")},
         }
 
 
@@ -1242,6 +1271,7 @@ th.n,td.n{text-align:right}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 """
+CSS += UX.CSS
 
 
 
@@ -1259,7 +1289,7 @@ def status_text():
 def layout(con, active, title, body, msg="", kind="ok"):
     trackers = con.execute(
         """SELECT t.name, (SELECT count(*) FROM items i WHERE i.tracker=t.name AND i.status='sold') AS s
-           FROM trackers t ORDER BY t.name""").fetchall()
+           FROM trackers t WHERE COALESCE(t.kind,'filter')='filter' ORDER BY t.name""").fetchall()
     tnames = {t["name"] for t in trackers}
     running, stxt = status_text()
     banner = f'<div class="msg {kind}">{esc(msg)}</div>' if msg else ""
@@ -1275,7 +1305,7 @@ def layout(con, active, title, body, msg="", kind="ok"):
   <a class="nav {'on' if active == '__feed' else ''}" href="/feed"><span class="t">Flux direct</span><span class="hdot {L.health()[0]}" id="hdot" title="{esc(L.health()[1])}"></span></a>
   <a class="nav {'on' if active in ('__filters', '__new') else ''}" href="/filters"><span class="t">Filtres</span><span class="n">{len(trackers)}</span></a>
   <div class="navg">Trouver</div>
-  <a class="nav {'on' if active == '__opportunities' else ''}" href="/opportunities"><span class="t">Opportunités</span></a>
+  {opp_nav(active)}
   <div class="navg">Acheter et revendre</div>
   <a class="nav {'on' if active == '__dashboard' else ''}" href="/dashboard"><span class="t">Carnet de revente</span></a>
   <a class="nav {'on' if active == '__purchase' else ''}" href="/purchase"><span class="t">Achat automatique</span></a>
@@ -1304,6 +1334,21 @@ if(wasRunning&&!s.running&&!typing&&!document.getElementById('feed'))location.re
 setInterval(poll,5000);
 const lg=document.getElementById('logs');if(lg)lg.scrollTop=lg.scrollHeight;
 </script></body></html>"""
+
+
+OPP_ACTIVE = {"__opp_scan": "scan", "__opportunities": "pepites", "__opp_traces": "traces", "__opp_sellers": "sellers",
+              "__opp_favorites": "favorites"}
+
+
+def opp_nav(active):
+    """Rubrique repliable « Opportunités » et ses sous-pages (ouverte sur ses pages ; repli mémorisé sinon)."""
+    cur = OPP_ACTIVE.get(active)
+    links = "".join(f'<a class="nav sub {"on" if k == cur else ""}" href="{h}" {"aria-current=page" if k == cur else ""}>'
+                    f'<span class="t">{esc(t)}</span></a>' for k, t, h in UX.SUBPAGES)
+    return (f'<details class="navgrp" id="navopp" {"open" if cur else ""}><summary class="nav {"on" if cur else ""}">'
+            f'<span class="t">Opportunités</span></summary>{links}</details>'
+            '<script>(()=>{const d=document.getElementById("navopp");if(!d.open&&localStorage.getItem("vt-navopp")==="1")d.open=true;'
+            'd.addEventListener("toggle",()=>localStorage.setItem("vt-navopp",d.open?"1":"0"));})();</script>')
 
 
 def sparkline(values, w=120, h=32):
@@ -1343,7 +1388,7 @@ def chart(per_day):
 # ================================================================ pages
 
 def page_home(con, cfg):
-    trackers = [r["name"] for r in con.execute("SELECT name FROM trackers ORDER BY name")]
+    trackers = [r["name"] for r in con.execute(f"SELECT name FROM trackers WHERE {T.FILTER_SQL} ORDER BY name")]
     if not trackers:
         body = f"""<div class="top"><div><h1>Bienvenue</h1>
         <p class="sub">Crée ton premier tracker pour voir ce qui se vend vraiment sur Vinted.</p></div></div>
@@ -2198,7 +2243,8 @@ class Handler(BaseHTTPRequestHandler):
                     c = data["criteria"]
                     return self.send_json({"url": F.url_from_criteria(c), "errors": errors, "warnings": warnings,
                                            "pills": [t for _, t in F.pills(con, c, data["meta"])],
-                                           "niche": F.niche_preview(con, cfg, c, editing)})
+                                           "niche": F.niche_preview(con, cfg, c, editing),
+                                           "activity": RO.activity(con, c)})
                 if errors:
                     body = UF.page_form(con, cfg, data, editing, errors, warnings)
                     return self.send_html(layout(con, "__filters", "Filtre", body), 400)
@@ -2313,8 +2359,8 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/health":
             con = T.db()
             try:
-                trackers = con.execute("SELECT COUNT(*) FROM trackers").fetchone()[0]
-                active = con.execute("SELECT COUNT(*) FROM trackers WHERE COALESCE(live,1)=1").fetchone()[0]
+                trackers = con.execute(f"SELECT COUNT(*) FROM trackers WHERE {T.FILTER_SQL}").fetchone()[0]
+                active = con.execute(f"SELECT COUNT(*) FROM trackers WHERE COALESCE(live,1)=1 AND {T.FILTER_SQL}").fetchone()[0]
                 items = con.execute("SELECT COUNT(*) FROM items").fetchone()[0]
                 sold = con.execute("SELECT COUNT(*) FROM items WHERE status='sold'").fetchone()[0]
                 bots_status = {k: {x: v[x] for x in ("state", "connected", "text")} for k, v in B.statuses(con).items()}
@@ -2411,6 +2457,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if u.path == "/api/vinted-link/code":   # l'extension de liaison récupère seule son code
                 return self.vinted_link_code()
+            if (u.path == "/opportunities" or u.path.startswith("/opportunities/") or u.path in RO.OLD_PATHS
+                    or u.path == "/api/opportunities/flux"):
+                if RO.get(self, con, cfg, u.path, q, sys.modules[__name__]):
+                    return
             if u.path == "/feed":
                 html_ = page_feed(con, cfg)
             elif u.path == "/purchase":
@@ -2445,15 +2495,17 @@ class Handler(BaseHTTPRequestHandler):
                         F.remember_labels(con, "brand", {q["brand_id"]: name})
                     seed = {"name": name[:60], "folder": "Découvertes", "criteria": F.criteria_from_url(seed_url),
                             "active": True, "live": True, "bot_vtools": False, "bot_kops": False, "meta": {}}
-                html_ = layout(con, "__new", "Nouveau filtre", UF.page_form(con, cfg, data=seed))
+                heading = None
+                if q.get("from_scan"):
+                    seed = RO.filter_seed(con, cfg, q) or seed
+                    heading = "Nouveau filtre · Depuis ton scan" if seed else None
+                html_ = layout(con, "__new", "Nouveau filtre", UF.page_form(con, cfg, data=seed, heading=heading))
             elif u.path == "/filters/edit":
                 if not F.get(con, q.get("name", "")):
                     return self.redirect("/filters", "Filtre introuvable.", "err")
                 html_ = layout(con, "__filters", "Modifier un filtre", UF.page_form(con, cfg, editing=q["name"]))
             elif u.path == "/filters":
                 html_ = layout(con, "__filters", "Filtres", UF.page_list(con, cfg))
-            elif u.path == "/opportunities":
-                html_ = page_opportunities(con, cfg, include_big=q.get("grandes") == "1")
             elif u.path == "/t":
                 html_ = page_tracker(con, cfg, q.get("name", ""))
                 if html_ is None:
@@ -2695,6 +2747,8 @@ class Handler(BaseHTTPRequestHandler):
             ref = urlparse(self.headers.get("Referer") or "")
             back = "/filters" if ref.path == "/filters" else f"/t?name={quote(name)}"
             return self.redirect(back)
+        if RO.post(self, urlparse(self.path).path, f, self.multi, sys.modules[__name__]):
+            return
         if self.path in ("/pepites/reference", "/pepites/rejeter"):
             key = f.get("key", "")
             try:
@@ -2704,13 +2758,13 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     con.close()
             except Exception:
-                return self.redirect("/opportunities", "Base occupée, réessaie.", "err")
+                return self.redirect("/opportunities/pepites", "Base occupée, réessaie.", "err")
             if not name:
-                return self.redirect("/opportunities", "Marque introuvable.", "err")
+                return self.redirect("/opportunities/pepites", "Marque introuvable.", "err")
             msg = (f"« {name} » ajoutée aux marques de référence : ses vendeurs serviront à découvrir d’autres marques."
                    if self.path == "/pepites/reference" else
                    f"« {name} » exclue. Les vendeurs qui l’ont fait remonter comptent moins.")
-            return self.redirect("/opportunities", msg)
+            return self.redirect("/opportunities/pepites", msg)
         if self.path == "/run":
             if not STATE["running"]:
                 WAKE.set()

@@ -163,7 +163,7 @@ def import_dialog(con):
 def page_list(con, cfg):
     now = T.now()
     statuses = B.statuses(con)
-    rows = con.execute("SELECT * FROM trackers ORDER BY name COLLATE NOCASE").fetchall()
+    rows = con.execute(f"SELECT * FROM trackers WHERE {T.FILTER_SQL} ORDER BY name COLLATE NOCASE").fetchall()
     datas = [row_data(con, cfg, r, statuses, now) for r in rows]
     groups = {}
     for d in datas:
@@ -281,7 +281,7 @@ def _tags(con, kind, ids, meta):
                    for i in ids)
 
 
-def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None):
+def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None, heading=None):
     """Création (editing=None) ou modification d'un filtre. `data` = saisie à réafficher après une erreur."""
     row = F.get(con, editing) if editing else None
     if data is None:
@@ -330,7 +330,13 @@ def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None):
                + "".join(f"<li>{esc(e)}</li>" for e in errors) + "</ul></div>")
     if warnings:
         msg += '<div class="warn">' + "<br>".join(esc(w) for w in warnings) + "</div>"
-    title = f"Modifier « {esc(editing)} »" if editing else "Nouveau filtre"
+    title = f"Modifier « {esc(editing)} »" if editing else esc(heading or "Nouveau filtre")
+    coef = cfg.get("objectif_coef", 2)
+    try:
+        coef = min(4.0, max(1.5, float(coef)))
+    except (TypeError, ValueError):
+        coef = 2.0
+    fees = {"pct": float(cfg.get("frais_protection_pct", 5)), "fix": float(cfg.get("frais_protection_fixe", 0.7)), "coef": coef}
     reco_html = ""
     if row:
         r = F.recommend(con, cfg, row)
@@ -402,6 +408,13 @@ def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None):
     </form>
     <div class="card preview" aria-live="polite"><h2>Aperçu</h2>
       <div id="pv"><p class="h2s">Ce filtre suivra… (l'aperçu se met à jour pendant la saisie)</p></div>
+      <div class="pvnow" id="pvnow" hidden></div>
+      <div class="objbox" id="objbox" hidden><div class="ob"><span>Ton objectif <b id="objv">x{coef:g}</b></span>
+        <span>Prix d'achat max conseillé <b id="objp">—</b></span></div>
+        <input type="range" id="objc" min="1.5" max="4" step="0.1" value="{coef:g}" aria-label="Coefficient de revente visé">
+        <p class="h2s" id="objw">Revente médiane de la niche ÷ objectif, frais de protection acheteur déduits.</p>
+        <button class="btn" type="button" id="objapply">Appliquer au prix max</button></div>
+      <script type="application/json" id="fees">{json.dumps(fees)}</script>
       {reco_html}
     </div></div>
 <script>{FORM_JS}</script>"""
@@ -477,7 +490,22 @@ async function preview(){try{const r=await(await fetch('/api/filters/preview',{m
    <div><b>${n.rate==null?'—':Math.round(n.rate*100)+' %'}</b><span>taux de vente</span></div>
    <div><b>${eur(n.median_sold)}</b><span>prix médian vendu</span></div>
    <div><b>${n.under_max}</b><span>sous ton prix max</span></div></div><p class="h2s">Source : ${e(n.source)}.</p>`
-   :'<p class="h2s">Pas encore de données locales pour cette niche : elles arriveront avec la collecte.</p>');}catch(_){}}
+   :'<p class="h2s">Pas encore de données locales pour cette niche : elles arriveront avec la collecte.</p>');
+ const a=r.activity||{},now=$('#pvnow');now.hidden=a.n7==null;
+ if(a.n7!=null){const lv={strict:['strict','Trop strict : moins d’une annonce par jour'],large:['large','Trop large : plus de 50 annonces par jour'],ok:['ok','Rythme raisonnable']}[a.level];
+  now.innerHTML=`<h3 class="pvh">Ce filtre en ce moment</h3><div class="niche"><div><b>${a.per_day<10?a.per_day.toFixed(1).replace('.',','):Math.round(a.per_day)}</b><span>annonces/jour</span></div>
+  <div><b>${a.n7}</b><span>sur 7 jours</span></div></div><span class="alert ${lv[0]}">${lv[1]}</span>
+  <p class="h2s">Estimé à partir des annonces déjà collectées par tous tes trackers.</p>`;}
+ resale=n.median_sold??null;objDraw();}catch(_){}}
+let resale=null;const fees=JSON.parse($('#fees').textContent),ls=parseFloat(localStorage.getItem('vt-objectif'));
+if(ls>=1.5&&ls<=4)$('#objc').value=ls;
+function objBuy(){const k=parseFloat($('#objc').value);if(!resale)return null;const p=Math.floor((resale/k-fees.fix)/(1+fees.pct/100));return p>0?p:null;}
+function objDraw(){const k=parseFloat($('#objc').value);$('#objv').textContent='x'+String(k).replace('.',',');$('#objbox').hidden=!resale;
+ const p=objBuy();$('#objp').textContent=p==null?'—':p+' €';$('#objapply').disabled=p==null;
+ $('#objw').textContent=resale?`Revente médiane ${Math.round(resale)} € ÷ ${String(k).replace('.',',')}, frais de protection acheteur déduits (${String(fees.pct).replace('.',',')} % + ${fees.fix.toFixed(2).replace('.',',')} €).`:'';}
+$('#objc').addEventListener('input',()=>{localStorage.setItem('vt-objectif',$('#objc').value);objDraw();});
+$('#objapply').onclick=()=>{const p=objBuy();if(p!=null){$('#fmax').value=p;const mn=document.querySelector('[name=price_from]');
+ if(mn&&parseFloat(mn.value)>p)mn.value='';schedule();}};
 function schedule(){clearTimeout(t);t=setTimeout(preview,250);}
 f.addEventListener('input',schedule);f.addEventListener('change',schedule);
 $('#impbtn').onclick=async()=>{const u=$('#impurl').value.trim();if(!u)return;

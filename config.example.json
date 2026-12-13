@@ -60,5 +60,15 @@
     "prix": 10,
     "prime": 5,
     "gout": 25
-  }
+  },
+  "scan_pause_s": 20,
+  "scan_pages_max": 3,
+  "scan_repasse_minutes": 30,
+  "scan_verifs_par_tour": 6,
+  "scan_verif_heures": 12,
+  "scan_fiable_jours": 5,
+  "scan_fiable_ventes": 30,
+  "trace_pages_max": 4,
+  "trace_repasse_minutes": 60,
+  "objectif_coef": 2
 }
