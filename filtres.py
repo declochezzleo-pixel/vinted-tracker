@@ -9,6 +9,7 @@ conservés tels quels : modifier un filtre ne perd jamais un critère importé.
 import json
 import re
 import secrets
+from pathlib import Path
 from datetime import timedelta
 from urllib.parse import parse_qsl, urlencode, urlparse
 
@@ -16,7 +17,9 @@ import tracker as T
 
 # ---------------------------------------------------------------- référentiels
 
-GENRES = (("1904", "Femmes"), ("5", "Hommes"), ("1193", "Enfants"), ("1918", "Maison"))
+with Path(__file__).with_name("assets").joinpath("catalogue-fr.json").open(encoding="utf-8") as source:
+    CATALOGUE = json.load(source)
+GENRES = tuple((key, path[0]) for key, path in CATALOGUE if len(path) == 1)
 ETATS = (("6", "Neuf avec étiquette"), ("1", "Neuf sans étiquette"), ("2", "Très bon état"),
          ("3", "Bon état"), ("4", "Satisfaisant"))
 COULEURS = (("1", "Noir"), ("3", "Gris"), ("12", "Blanc"), ("4", "Beige"), ("2", "Marron"), ("9", "Bleu"),
@@ -28,7 +31,7 @@ PAYS = (("www.vinted.fr", "France"), ("www.vinted.be", "Belgique"), ("www.vinted
         ("www.vinted.es", "Espagne"), ("www.vinted.it", "Italie"), ("www.vinted.nl", "Pays-Bas"),
         ("www.vinted.pt", "Portugal"), ("www.vinted.pl", "Pologne"), ("www.vinted.at", "Autriche"),
         ("www.vinted.lu", "Luxembourg"), ("www.vinted.co.uk", "Royaume-Uni"))
-STATIC_LABELS = {"catalog": dict(GENRES), "status": dict(ETATS), "color": dict(COULEURS)}
+STATIC_LABELS = {"catalog": {key: " › ".join(path) for key, path in CATALOGUE}, "status": dict(ETATS), "color": dict(COULEURS)}
 
 # Paramètres d'URL Vinted pilotés par le formulaire ; tout le reste est conservé dans `extra`.
 LIST_KEYS = {"catalog": "catalog[]", "brand": "brand_ids[]", "status": "status_ids[]", "size": "size_ids[]",
@@ -167,7 +170,7 @@ def get(con, name):
 
 def folders(con):
     return [r[0] for r in con.execute(
-        "SELECT DISTINCT COALESCE(folder,'') FROM trackers WHERE COALESCE(folder,'')!='' ORDER BY 1 COLLATE NOCASE")]
+        "SELECT DISTINCT COALESCE(folder,'') FROM trackers WHERE COALESCE(folder,'')!='' AND " + T.FILTER_SQL + " ORDER BY 1 COLLATE NOCASE")]
 
 
 # ---------------------------------------------------------------- statistiques par filtre
@@ -346,7 +349,7 @@ def export_filter(con, row):
 
 
 def export_all(con, names=None):
-    rows = con.execute("SELECT * FROM trackers ORDER BY COALESCE(folder,''), name COLLATE NOCASE").fetchall()
+    rows = con.execute(f"SELECT * FROM trackers WHERE {T.FILTER_SQL} ORDER BY COALESCE(folder,''), name COLLATE NOCASE").fetchall()
     if names is not None:
         rows = [r for r in rows if r["name"] in names]
     return {"format": "vinted-tracker/filtres", "version": EXPORT_VERSION, "exported_at": T.iso(T.now()),
@@ -526,8 +529,14 @@ def niche_preview(con, cfg, c, name=None):
     else:
         where, args = ["price IS NOT NULL"], []
         if c.get("brand"):
-            where.append(f"brand_id IN ({','.join('?' * len(c['brand']))})")
+            # brand_id est rarement renseigné par la recherche Vinted : on compare aussi le nom de la marque
+            names = [n.lower() for n in (labels(con, "brand").get(str(x)) for x in c["brand"]) if n]
+            cond = f"brand_id IN ({','.join('?' * len(c['brand']))})"
             args += [int(x) for x in c["brand"]]
+            if names:
+                cond += f" OR LOWER(brand) IN ({','.join('?' * len(names))})"
+                args += names
+            where.append(f"({cond})")
         elif c.get("search_text"):
             for w in c["search_text"].split()[:4]:
                 where.append("(title LIKE ? OR brand LIKE ?)")

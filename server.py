@@ -33,6 +33,9 @@ import orders as ORD  # noqa: E402
 import ui_achat as UA  # noqa: E402
 import ui_settings as US  # noqa: E402
 import marques as M  # noqa: E402
+import scans as SC  # noqa: E402
+import ui_scan as UX  # noqa: E402
+import routes_opportunites as RO  # noqa: E402
 from purchase.api import handle_purchase_api  # noqa: E402
 from purchase.worker import worker_loop as purchase_worker_loop  # noqa: E402
 from purchase import connect as purchase_connect  # noqa: E402
@@ -76,7 +79,7 @@ def worker(stop=None):
     if T.load_config().get("diag_au_demarrage", True):
         try:
             con = T.db()
-            row = con.execute("SELECT url FROM trackers LIMIT 1").fetchone()
+            row = con.execute(f"SELECT url FROM trackers WHERE {T.FILTER_SQL} LIMIT 1").fetchone()
             con.close()
             T.diag(T.load_config(), row["url"] if row else None)
         except Exception as e:
@@ -89,9 +92,9 @@ def worker(stop=None):
         try:
             con = T.db()
             live_count = con.execute(
-                "SELECT COUNT(*) FROM trackers WHERE COALESCE(live,1)=1 AND COALESCE(active,1)=1"
+                f"SELECT COUNT(*) FROM trackers WHERE COALESCE(live,1)=1 AND COALESCE(active,1)=1 AND {T.FILTER_SQL}"
             ).fetchone()[0]
-            if con.execute("SELECT COUNT(*) FROM trackers WHERE COALESCE(active,1)=1").fetchone()[0]:
+            if con.execute(f"SELECT COUNT(*) FROM trackers WHERE COALESCE(active,1)=1 AND {T.FILTER_SQL}").fetchone()[0]:
                 # Le flux direct reste indépendant, mais l'analyse classique
                 # doit continuer : c'est elle qui vérifie les disparitions et
                 # détecte les ventes. Elle est lancée une fois par cycle afin
@@ -154,11 +157,23 @@ def pepite_worker(stop, factory=None):
             res = P.run_once(con, cfg, factory=factory)
             if res.get("error"):
                 log(f"Pépites : {res['error']} (pause)")
-            elif res.get("action") == "mesure":
+            elif res.get("action") in ("mesure", "identite"):
                 verdict = {"grand_public": "grand public, exclue", "observation": "mise en observation",
                            "trop_bon_marche": "trop bon marché, exclue", "confidentielle": "trop confidentielle",
-                           "introuvable": "introuvable"}.get(res["status"], res["status"])
-                log(f"Pépites : « {res['brand']} » {res['supply']} annonces sur Vinted → {verdict}")
+                           "introuvable": "introuvable", "non_reference": "inconnue du catalogue Vinted, exclue",
+                           "boutique": "boutique, exclue", "contrefacon": "contrefaçon ou dropshipping, exclue", "candidat": "marque officielle, à mesurer"
+                           }.get(res["status"], res["status"])
+                offre = f" {res['supply']} annonces sur Vinted" if res.get("supply") is not None else ""
+                why = f" ({res['reason']})" if res.get("reason") else ""
+                log(f"Pépites : « {res['brand']} »{offre} → {verdict}{why}")
+            elif res.get("action") == "vendeurs":
+                log(f"Pépites : vendeurs de « {res['brand']} » p.{res['page']} → {res['new']} nouveau(x) vendeur(s)")
+            elif res.get("action") == "dressing":
+                log(f"Pépites : dressing de {res['seller'] or 'un vendeur'} → {res['brands']} marque(s), "
+                    f"{res['new']} nouvelle(s)")
+            elif res.get("action") == "verification_marque":
+                log(f"Pépites : « {res['brand']} » vérifiée en {res['pages']} page(s) : {res['present']} en vente "
+                    f"sans requête, {res['checked']} page(s) d'annonce ouverte(s)")
             elif res.get("action") == "decouverte" and res.get("new"):
                 log(f"Pépites : recherche « {res['query']} » p.{res['page']} → {res['new']} nouvelle(s) marque(s) "
                     f"({', '.join(res['brands'])}{'…' if res['new'] > len(res['brands']) else ''})")
@@ -170,6 +185,31 @@ def pepite_worker(stop, factory=None):
             if con is not None:
                 con.close()
         stop.wait(min(10, max(1, float(T.load_config().get("pepite_pause_s", 45)))))
+
+
+def scan_worker(stop, factory=None):
+    """Scans de catégorie et traces vendeur : une action par tour, file et rythme séparés (scans.py)."""
+    while not stop.is_set():
+        con = None
+        try:
+            cfg = T.load_config()
+            con = T.db()
+            res = SC.run_once(con, cfg, factory=factory)
+            if res.get("error"):
+                log(f"Scans : {res['error']} (pause)")
+            elif res.get("action") == "scan" and (res.get("new") or res.get("missing")):
+                log(f"Scan « {res['scan']} » ({res['slice'].split('|')[0][4:]}) : {res['new']} nouvelle(s), "
+                    f"{res['missing']} disparue(s) à vérifier")
+            elif res.get("action") == "trace":
+                log(f"Trace {res.get('seller')} : {res.get('new', 0)} nouvelle(s) annonce(s), {res.get('events', 0)} changement(s)")
+            elif res.get("action") == "verification" and res.get("checked"):
+                log("Scans et traces : " + ", ".join(f"{k} {v}" for k, v in sorted(res["result"].items())))
+        except Exception as e:
+            log(f"Erreur scans : {e}")
+        finally:
+            if con is not None:
+                con.close()
+        stop.wait(min(10, max(1, float(T.load_config().get("scan_pause_s", 20)))))
 
 
 class Background:
@@ -185,7 +225,8 @@ class Background:
                         "live": lambda: L.run(log, stop=self.stop_event),
                         "exploration": lambda: exploration_worker(self.stop_event),
                         "pepites": lambda: pepite_worker(self.stop_event),
-                        "purchase": lambda: purchase_worker_loop(log, self.stop_event)}
+                        "purchase": lambda: purchase_worker_loop(log, self.stop_event),
+                        "scans": lambda: scan_worker(self.stop_event)}
         # Un compteur par fil : un fil ajouté plus tard ne doit jamais faire planter le superviseur.
         self.restarts = {name: 0 for name in self.targets}
 
@@ -241,7 +282,7 @@ class Background:
                      "restarts": self.restarts["live"], "last_beat": live_beat,
                      "stalled": bool(live_beat and now - live_beat > live_stall)},
             **{name: {"alive": self.threads.get(name) is not None and self.threads[name].is_alive(),
-                      "restarts": self.restarts.get(name, 0)} for name in ("exploration", "pepites", "purchase")},
+                      "restarts": self.restarts.get(name, 0)} for name in ("exploration", "pepites", "purchase", "scans")},
         }
 
 
@@ -413,64 +454,127 @@ def opportunity_rows(con, limit=30, cfg=None, include_big=False):
     return out[:limit]
 
 
-def product_trend_rows(con, cfg=None, limit=30, include_big=False):
+NICHE_WINDOW_DAYS = 2
+
+
+def product_trend_rows(con, cfg=None, limit=30, include_big=False, *, watch=False):
     """Niches produit fines : marque + public + catégorie + détail discriminant.
 
     Les couleurs, tailles et états ne participent jamais à la signature : ils
     fragmenteraient artificiellement les tendances sans aider à créer un filtre.
     """
-    rows = con.execute("SELECT title, brand, price, status, first_seen, sold_at, tracker FROM items").fetchall()
+    now = T.now()
+    # Une cohorte récente dont chaque annonce a eu la même durée pour se vendre.
+    # Agréger avant le regroupement évite qu'un article présent dans plusieurs filtres pèse plusieurs fois.
+    pep_sample = ""
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pep_items'").fetchone():
+        P.ensure(con)                      # colonne photo des annonces suivies
+        pep_sample = """
+            UNION ALL
+            SELECT i.id, '__pepites__', i.title, b.name, b.brand_id, NULL, i.price, 'EUR',
+                   i.first_seen, i.status, i.sold_at, i.photo
+            FROM pep_items i JOIN pep_brands b ON b.key=i.brand_key
+        """
+    rows = con.execute(f"""
+        WITH observations AS (
+            SELECT id,tracker,title,brand,brand_id,catalog_id,price,currency,first_seen,status,sold_at,photo
+            FROM items
+            {pep_sample}
+        ), ranked AS (
+            SELECT title, brand, brand_id, catalog_id, price, currency, photo,
+                   MIN(first_seen) OVER (PARTITION BY id) AS observed_at,
+                   MIN(CASE WHEN status='sold' THEN sold_at END) OVER (PARTITION BY id) AS sold_at,
+                   ROW_NUMBER() OVER (PARTITION BY id ORDER BY
+                       CASE WHEN status='sold' AND sold_at IS NOT NULL THEN 0 ELSE 1 END,
+                       CASE WHEN status='sold' THEN sold_at END,
+                       brand_id IS NULL, catalog_id IS NULL, first_seen, tracker) AS rank
+            FROM observations
+        )
+        SELECT *, observed_at AS first_seen FROM ranked
+        WHERE rank=1 AND observed_at BETWEEN ? AND ?
+    """, (T.iso(now - timedelta(days=30)), T.iso(now - timedelta(days=NICHE_WINDOW_DAYS)))).fetchall()
     groups = collections.defaultdict(list)
     cfg = cfg or {}
     big = set() if include_big else big_brands(con, cfg or None)
     mine = FilterBrands(con)
+    catalog_paths = dict(getattr(F, "CATALOGUE", ()))
+    families = {"polo ralph lauren": "ralph lauren"}
     for r in rows:
         title = (r["title"] or "").lower()
         types = title_terms(title, PRODUCT_PATTERN, PRODUCT_TYPES)
         brand = (r["brand"] or "Sans marque").strip()
-        if P.norm(brand) in big or brand in mine:
+        key = families.get(P.norm(brand), P.norm(brand))
+        if not types or key in ("", "sans marque") or key in big or brand in mine or r["currency"] != "EUR":
             continue
         brand_words = set(re.findall(r"[a-zà-ÿ]+", brand.lower()))
-        sex = next(iter(title_terms(title, SEX_PATTERN, SEX_TERMS)), "mixte")
+        path = catalog_paths.get(str(r["catalog_id"])) or []
+        sex = {"Femmes": "femme", "Hommes": "homme", "Enfants": "enfant"}.get(path[0]) if path else None
+        if not sex:
+            public = set(title_terms(title, SEX_PATTERN, SEX_TERMS))
+            if public & {"enfant", "bébé", "garçon", "fille"}:
+                sex = "enfant"
+            elif len(public & {"homme", "femme"}) == 1:
+                sex = next(iter(public & {"homme", "femme"}))
+            else:
+                sex = "public non précisé"
         details = [w for w in re.findall(r"[A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9'-]{2,}", title)
                    if w in PRODUCT_DETAILS and w not in brand_words]
-        detail = " ".join(dict.fromkeys(details[:2]))
-        for typ in dict.fromkeys(types):
-            groups[(brand, sex, typ, detail)].append(r)
+        # Un modèle reconnu est utile à l'achat ; les adjectifs et matières trop génériques fragmentent le signal.
+        detail = next((w for w in details if w in {"maya", "bady", "badia", "everest", "grenoble", "armstrong"}), "")
+        specific = [t for t in types if t not in {"veste", "manteau", "blouson"}]
+        groups[(key, sex, (specific or types)[0], detail)].append(r)
     out = []
-    for (brand, sex, typ, detail), rs in groups.items():
-        sold = [r for r in rs if r["status"] == "sold" and r["price"] is not None]
-        if len(sold) < 3 or len(rs) < 20:
-            continue
-        resale = med([r["price"] for r in sold])
-        if resale is None or resale < prix_min(cfg):
-            continue
+    for (key, sex, typ, detail), rs in groups.items():
+        brand = collections.Counter(r["brand"] for r in rs).most_common(1)[0][0]
+        sold = []
         days = []
-        for r in sold:
+        for r in rs:
             try:
-                if r["sold_at"] and r["first_seen"]:
-                    days.append((T.parse_iso(r["sold_at"]) - T.parse_iso(r["first_seen"])).total_seconds() / 86400)
+                if r["sold_at"]:
+                    delay = (T.parse_iso(r["sold_at"]) - T.parse_iso(r["first_seen"])).total_seconds() / 86400
+                    if 0 <= delay <= NICHE_WINDOW_DAYS:
+                        sold.append(r)
+                        days.append(delay)
             except (TypeError, ValueError, OverflowError):
                 continue
-        # Taux lissé (prior neutre) pour empêcher les petits échantillons de
-        # monopoliser le classement avec un artificiel 100 %.
-        rate = (len(sold) + 1) / (len(rs) + 2)
-        # Modèle explicite : marge cible + risque d'invendu + frais opérationnels.
+        prices = sorted(r["price"] for r in sold if r["price"] is not None and r["price"] > 0)
+        resale = med(prices)
+        if resale is None or resale < prix_min(cfg):
+            continue
+        confirmed = len(prices) >= 5 and len(rs) >= 20
+        if (watch is True and confirmed) or (watch is False and not confirmed) or len(prices) < 2:
+            continue
+        rate = len(sold) / len(rs)
+        # Borne basse de Wilson : pénalise les taux élevés sur peu d'annonces.
+        z = 1.96
+        n = len(rs)
+        score = (rate + z*z/(2*n) - z*math.sqrt(rate*(1-rate)/n + z*z/(4*n*n))) / (1 + z*z/n)
         target = float(cfg.get("niche_marge_cible_pct", 0.25))
         risk = float(cfg.get("niche_risque_invendu_pct", 0.10))
         costs = float(cfg.get("niche_couts_pct", 0.05))
-        buy = round(resale * max(0.05, 1 - target - risk - costs), 2)
-        margin = round(resale - buy, 2)
-        score = round(100 * rate * min(1, math.log1p(len(sold)) / math.log1p(20)) /
-                      (1 + (med(days) or 30) / 30))
+        prudent = prices[(len(prices) - 1) // 4]
+        fee_pct = float(cfg.get("frais_protection_pct", 5)) / 100
+        fee_fixed = float(cfg.get("frais_protection_fixe", 0.7))
+        buy = max(0, math.floor((prudent * (1 - target - risk - costs) - fee_fixed) / (1 + fee_pct)))
+        if confirmed and buy <= 0:
+            continue
         label = f"{brand} · {sex} · {typ}" + (f" · {detail}" if detail else "")
-        confidence = min(100, round(100 * min(1, len(sold) / 10) * min(1, len(rs) / 100)))
-        out.append({"name": label, "brand": brand, "sex": sex, "type": typ, "detail": detail, "sold": len(sold),
-                    "closed": len(rs), "active": sum(r["status"] == "active" for r in rs),
-                    "rate": rate, "days": med(days), "resale": resale, "buy": buy,
-                    "margin": margin, "roi": margin / buy if buy else 0, "score": score, "confidence": confidence})
-    out.sort(key=lambda x: (x["score"], x["sold"], x["roi"]), reverse=True)
-    return out[:limit]
+        photo = next((r["photo"] for r in sold if r["photo"]), None) or next((r["photo"] for r in rs if r["photo"]), None)
+        out.append({"name": label, "brand": brand, "brand_key": key, "sex": sex, "type": typ, "detail": detail, "photo": photo,
+                    "sold": len(sold), "closed": n, "rate": rate, "days": med(days), "resale": resale,
+                    "buy": buy if confirmed else None, "prudent": prudent, "score": score})
+    out.sort(key=lambda x: (x["score"], x["sold"], x["resale"]), reverse=True)
+    per_brand = collections.Counter()
+    diversified = []
+    for row in out:
+        bucket = (row["brand_key"], row["buy"] is None)
+        if per_brand[bucket] < 2:
+            diversified.append(row)
+            per_brand[bucket] += 1
+    if watch is None:
+        return ([r for r in diversified if r["buy"] is not None][:limit],
+                [r for r in diversified if r["buy"] is None][:limit])
+    return diversified[:limit]
 
 
 def category_trend_rows(con, limit=12, cfg=None):
@@ -520,10 +624,37 @@ def discovery_candidates(con, limit=12, cfg=None, include_big=False):
     le taux de vente tant qu'une disparition n'a pas été vérifiée.
     """
     mine = FilterBrands(con)   # marques déjà ciblées par tes filtres : pas des découvertes
-    rows = con.execute("""SELECT brand, title, price, favs FROM items
+    rows = con.execute("""SELECT brand, title, price, favs, seller_id, condition FROM items
                          WHERE tracker='__exploration__' AND status='active'""").fetchall()
     big = set() if include_big else big_brands(con, cfg)
     rows = [r for r in rows if P.norm(r["brand"]) not in big]
+    # Filtres anti-bruit avant d'afficher une piste : marques exclues par le moteur des pépites (contrefaçon,
+    # boutique, générique…), noms qui imitent une grande marque, annonces clonées, prix identiques,
+    # un vendeur qui porte la marque à lui seul.
+    cfg_ = cfg or T.load_config()
+    try:
+        P.ensure(con)
+        banned = {r[0] for r in con.execute(f"SELECT key FROM pep_brands WHERE status IN ({','.join('?' * len(P.EXCLUES))})",
+                                              P.EXCLUES)}
+    except Exception:
+        banned = set()
+    by_brand = collections.defaultdict(list)
+    for r in rows:
+        by_brand[(r["brand"] or "").strip()].append(r)
+    cote = P.cote_marques(con, cfg_)
+    verdict = {}
+
+    def bad(brand):
+        """Exclue, imitation, annonces clonées, prix identiques ou un vendeur dominant (calculé une fois)."""
+        if brand not in verdict:
+            rs, key = by_brand.get(brand, []), P.norm(brand)
+            sample = [{"title": r["title"], "price": r["price"], "nwt": P.is_nwt(r["condition"])} for r in rs]
+            sellers = collections.Counter(r["seller_id"] for r in rs if r["seller_id"])
+            verdict[brand] = bool(key in banned or P.filtre_nom(brand, cfg_) or P.imitation(brand, cfg_)
+                                  or P.suspect(sample, cfg_, brand, cote)
+                                  or (len(rs) >= 8 and sellers and sellers.most_common(1)[0][1] > 0.25 * len(rs)))
+        return verdict[brand]
+
     groups = collections.defaultdict(list)
     for r in rows:
         brand = (r["brand"] or "Sans marque").strip()
@@ -538,6 +669,8 @@ def discovery_candidates(con, limit=12, cfg=None, include_big=False):
         groups[(brand, typ)].append(r)
     out = []
     for (brand, typ), rs in groups.items():
+        if len(rs) < 10 or bad(brand):
+            continue
         prices = [float(r["price"]) for r in rs if r["price"] is not None]
         if med(prices) is None or med(prices) < prix_min(cfg):
             continue  # prix affichés trop bas : pas de bénéfice possible
@@ -554,7 +687,18 @@ def discovery_candidates(con, limit=12, cfg=None, include_big=False):
                           60 * min(1, avg_favs / 40)))
         out.append({"brand": brand, "type": typ, "count": len(rs), "avg_favs": avg_favs,
                     "price": med(prices), "score": score})
-    return sorted(out, key=lambda x: (x["score"], x["avg_favs"], x["count"]), reverse=True)[:limit]
+    # Équilibre des catégories : sacs et accessoires comptent moins, et un même type de produit ne prend pas
+    # plus d'un quart des pistes (les sacs à main noyaient les vêtements).
+    for o in out:
+        o["rank"] = o["score"] * (0.5 if o["type"] in P.TYPES_SECONDAIRES else 1.0)
+    out.sort(key=lambda x: (x["rank"], x["avg_favs"], x["count"]), reverse=True)
+    cap, per_type, kept = max(2, limit // 4), collections.Counter(), []
+    for o in out:
+        if per_type[o["type"]] >= cap:
+            continue
+        per_type[o["type"]] += 1
+        kept.append(o)
+    return kept[:limit]
 
 
 def days_between(a, b):
@@ -891,53 +1035,53 @@ def _clair(css):
 CSS = _clair(CSS)
 
 CSS += """
-/* ===== Thème « ciré & laine » : une seule couche, cohérente =====
-   Forêt pour la navigation, papier pour le fond, mousse pour les actions, laiton pour les bonnes affaires. */
+/* Interface du Tracker */
 :root{
   color-scheme:light;
-  --bg:#f2f1eb; --side:#16302a; --card:#fff; --card2:#f6f5f0;
-  --line:#e2e1d9; --line2:#cbc9bd;
-  --ink:#1a221e; --ink2:#38423c; --mute:#5d675f; --mute2:#7a837b;
-  --acc:#2e6a4f; --acc2:#245a42; --acci:#fff;
-  --brass:#a87a1f; --brass-bg:#f6edd6;
-  --g:#3f8a5f; --gok:#2e6a4f; --blue:#2e6a4f; --bs:#e8f0ea;
+  --bg:#f7f8fa; --side:#fff; --card:#fff; --card2:#f2f4f7;
+  --line:#e1e5eb; --line2:#cdd4df;
+  --ink:#182132; --ink2:#344157; --mute:#536078; --mute2:#637189;
+  --acc:#4e46a3; --acc2:#3d3584; --acci:#fff;
+  --brass:#8a6023; --brass-bg:#fbf1dd;
+  --g:#237953; --gok:#237953; --blue:#4e46a3; --bs:#eeecfa;
   --red:#a8392c; --warn:#8a5a0b;
-  --r:10px; --r-sm:7px;
-  --shadow:0 1px 0 rgba(22,48,42,.04),0 1px 3px rgba(22,48,42,.06);
+  --r:10px; --r-sm:6px;
+  --shadow:none;
 }
 html,body{background:var(--bg);color:var(--ink)}
-body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Helvetica Neue",Arial,sans-serif;
-  font-size:14.5px;line-height:1.5;-webkit-font-smoothing:antialiased}
+body{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
 b,strong{font-weight:620}
 .kpi b,.tcm b,.pr,.n,td.n,.odk b,.ostats b,.dbmini b{font-variant-numeric:tabular-nums}
 a{color:var(--acc)}
 :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 
-/* --- cadre : navigation à gauche, contenu en haut (jamais centré verticalement) --- */
-.app{display:grid;grid-template-columns:232px minmax(0,1fr);min-height:100vh;align-items:start}
-body>.app>aside.masthead{position:sticky;top:0;height:100vh;overflow:auto;display:flex;flex-direction:column;gap:2px;
-  padding:20px 14px 16px;background:var(--side);color:#e6efe9;border:0}
-.masthead .logo{display:flex;align-items:center;gap:10px;padding:2px 8px 18px;color:#f4faf6;text-decoration:none;
-  font-size:16px;font-weight:650;letter-spacing:-.01em;text-transform:none}
-.masthead .logo .mark{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;background:#d9e8dd;
-  color:var(--side);font-size:12px;font-weight:750;letter-spacing:.02em}
-.masthead .primary-nav{display:flex;flex-direction:column;gap:2px}
-.masthead .navg{font-size:11.5px;color:#8fa79b;padding:14px 10px 4px;letter-spacing:.01em}
-.masthead .nav{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:var(--r-sm);
-  color:#c9d8cf;text-decoration:none;font-size:14px;font-weight:500;letter-spacing:0;text-transform:none;border:0}
-.masthead .nav:hover{background:#213f37;color:#fff}
-.masthead .nav.on{background:#2a4c42;color:#fff;font-weight:600}
-.masthead .nav .n{font-size:12px;color:#9fb6aa;background:none}
-.masthead .newbtn{display:block;margin:14px 0 4px;padding:9px 10px;border-radius:var(--r-sm);text-align:center;text-decoration:none;
-  background:#d9e8dd;color:var(--side);font-weight:650;border:0}
-.masthead .newbtn:hover{background:#eaf3ec}
-.masthead .side-foot{margin-top:auto;padding:14px 4px 0;border-top:1px solid #2a4840;display:flex;flex-direction:column;gap:10px;font-size:12.5px;color:#b4c7bc}
+.app{display:grid;grid-template-columns:220px minmax(0,1fr);min-height:100vh;align-items:start}
+body>.app>aside.masthead{position:sticky;top:0;height:100dvh;overflow:auto;display:flex;flex-direction:column;gap:4px;
+  padding:0 12px 16px;background:var(--side);color:var(--ink);border:0;border-right:1px solid var(--line)}
+.masthead .logo{display:flex;align-items:center;gap:10px;padding:0 6px;min-height:58px;color:var(--ink);text-decoration:none;
+  font-size:15px;font-weight:700;letter-spacing:-.02em;text-transform:none;border-bottom:1px solid var(--line)}
+.masthead .logo .mark{display:block;width:34px;height:34px;flex:none;border-radius:9px;object-fit:cover}
+.masthead .primary-nav{display:flex;flex-direction:column;gap:3px}
+.masthead .navg{font-size:11px;color:var(--mute);padding:16px 9px 5px;font-weight:650}
+.masthead .nav{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border-radius:var(--r-sm);
+  color:var(--ink2);text-decoration:none;font-size:13px;font-weight:500;letter-spacing:0;text-transform:none;border:0}
+.masthead .nav:hover{background:var(--card2);color:var(--ink)}
+.masthead .nav.on{background:var(--bs);color:var(--acc2);font-weight:650}
+.masthead .nav .t{border-left:2px solid transparent;padding-left:7px}
+.masthead .nav.on .t{border-left-color:var(--acc)}
+.masthead .nav .n{font-size:12px;color:var(--mute);background:none}
+.masthead .side-foot{margin-top:auto;padding:14px 4px 0;border-top:1px solid var(--line);
+  display:flex;flex-direction:column;gap:10px;font-size:12px;color:var(--mute)}
 .masthead .side-foot .st{display:flex;align-items:center;gap:8px}
-.masthead .side-foot .btn{background:transparent;color:#e6efe9;border:1px solid #3c5d53;width:100%}
-.masthead .side-foot .btn:hover{background:#213f37}
-.dot{width:8px;height:8px;border-radius:50%;background:#6f857a;flex:none}.dot.on{background:#7fd39a;box-shadow:0 0 0 3px rgba(127,211,154,.18)}
-
-main{padding:30px clamp(18px,3.4vw,48px) 72px;margin:0;max-width:1480px;width:100%;min-width:0;align-self:start}
+.masthead .side-foot .btn{width:100%}
+.dot{width:8px;height:8px;border-radius:50%;background:#738097;flex:none}.dot.on{background:var(--g)}
+.workspace{min-width:0}
+.workspace-head{position:sticky;top:0;z-index:20;display:flex;justify-content:space-between;align-items:center;gap:12px;
+  min-height:58px;padding:8px clamp(18px,3vw,38px);background:var(--card);border-bottom:1px solid var(--line)}
+.workspace-head .location{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink2);font-weight:600}
+.workspace-head .btn{white-space:nowrap;flex:none}
+main{padding:30px clamp(18px,3vw,38px) 72px;margin:0 auto;max-width:1520px;width:100%;min-width:0;align-self:start}
 .workspace-line{display:none}
 
 /* --- en-tête de page : compact, l'action principale à droite --- */
@@ -958,7 +1102,7 @@ h2{font-size:16px;font-weight:650;letter-spacing:-.01em;margin:0 0 2px;color:var
 .kpi b{display:block;font-size:26px;font-weight:680;letter-spacing:-.02em;color:var(--ink);margin:4px 0 2px;line-height:1.15;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kpi small{color:var(--mute);font-size:12px}
-.kpi.hl{background:var(--side);border-color:var(--side)}.kpi.hl span,.kpi.hl small{color:#b4c7bc}.kpi.hl b{color:#fff}
+.kpi.hl{background:var(--bs);border-color:#ded9f5}.kpi.hl b{color:var(--acc2)}
 .kpi.hl::after{display:none}
 .empty{border:1px dashed var(--line2);border-radius:var(--r);padding:28px;text-align:center;color:var(--mute);background:var(--card2)}
 
@@ -1010,7 +1154,7 @@ th.n,td.n{text-align:right}
 .it .ph img{width:100%;height:100%;object-fit:cover;display:block}
 .it .ph img:not(:first-child){display:none}
 .it .ph img:not([src]){visibility:hidden}
-.it .fav{position:absolute;left:5px;bottom:5px;font-size:11px;background:rgba(255,255,255,.92);color:var(--ink);border-radius:4px;padding:1px 5px}
+.it .fav{position:absolute;inset:auto auto 5px 5px;font-size:11px;background:rgba(255,255,255,.92);color:var(--ink);border-radius:4px;padding:1px 5px}
 .it .inf{display:flex;flex-direction:column;gap:2px;min-width:0}
 .it .row1{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .it .brand{font-weight:650;color:var(--ink)}
@@ -1070,7 +1214,7 @@ th.n,td.n{text-align:right}
 /* --- texte blanc sur fond vert (après conversion des couleurs) --- */
 .btn.pri,.btn.pri:hover,.new,.badge-new,.buy,.chip.d,.osrc.pepite,.switch input:checked+.slider:before{color:#fff}
 .switch input:checked+.slider{background:var(--acc)}.slider:before{background:#fff}
-.kpi.hl .dl{background:rgba(255,255,255,.12)}.kpi.hl .dl.up{color:#9fe0b2}.kpi.hl .dl.down{color:#f2a99e}
+.kpi.hl .dl.up{color:var(--g)}.kpi.hl .dl.down{color:var(--red)}
 .dl{background:none;padding:0;margin-right:4px}
 .tc .dl.up{color:var(--acc)}
 .bico{background:var(--card2);color:var(--ink2);border-color:var(--line2)}.bico.lv{background:var(--acc);color:#fff;border-color:var(--acc)}
@@ -1098,17 +1242,22 @@ th.n,td.n{text-align:right}
   max-height:280px;overflow:auto;font:12px/1.55 ui-monospace,Menlo,monospace;white-space:pre-wrap}
 .tc h3{font-size:15px;margin:0;color:var(--ink)}.tcm b{font-size:22px;color:var(--ink)}
 
+.home-panels{grid-template-columns:minmax(0,1.08fr) minmax(0,1fr)}
+.tool-card .tool-image{display:block;width:100%;height:auto;aspect-ratio:3.35;object-fit:cover;
+  border-radius:var(--r-sm);background:var(--bs);margin:8px 0 14px}
+.tool-card .btn{margin-top:3px}
+
 /* --- responsive --- */
-@media(max-width:1100px){.two{grid-template-columns:1fr}}
+@media(max-width:1100px){.two,.home-panels{grid-template-columns:1fr}}
 @media(max-width:900px){
   .app{display:block}
   body>.app>aside.masthead{position:sticky;top:0;z-index:30;height:auto;flex-direction:row;align-items:center;gap:4px;
     overflow-x:auto;padding:8px 10px}
-  .masthead .logo{padding:0 6px 0 0;font-size:0;gap:0}
+  .masthead .logo{padding:0 6px 0 0;min-height:0;border:0;font-size:0;gap:0}
   .masthead .navg,.masthead .side-foot{display:none}
   .masthead .primary-nav{flex-direction:row;gap:2px}
   .masthead .nav{white-space:nowrap;flex:none;padding:7px 10px}
-  .masthead .newbtn{margin:0 0 0 4px;flex:none;padding:7px 10px;white-space:nowrap}
+  .workspace-head{position:static;min-height:46px;padding:6px 14px}
   main{padding:20px 14px 48px}
 }
 @media(max-width:640px){
@@ -1122,6 +1271,7 @@ th.n,td.n{text-align:right}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 """
+CSS += UX.CSS
 
 
 
@@ -1139,34 +1289,38 @@ def status_text():
 def layout(con, active, title, body, msg="", kind="ok"):
     trackers = con.execute(
         """SELECT t.name, (SELECT count(*) FROM items i WHERE i.tracker=t.name AND i.status='sold') AS s
-           FROM trackers t ORDER BY t.name""").fetchall()
+           FROM trackers t WHERE COALESCE(t.kind,'filter')='filter' ORDER BY t.name""").fetchall()
     tnames = {t["name"] for t in trackers}
     running, stxt = status_text()
     banner = f'<div class="msg {kind}">{esc(msg)}</div>' if msg else ""
     return f"""<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)} · Vinted Tracker</title>
+<link rel="icon" href="/assets/logo-tracker.webp" type="image/webp">
 <style>{CSS}</style></head><body><div class="app">
 <aside class="masthead">
-  <a class="logo" href="/"><span class="mark" aria-hidden="true">VT</span>Vinted Tracker</a>
+  <a class="logo" href="/"><img class="mark" src="/assets/logo-tracker.webp" width="34" height="34" alt="">Vinted Tracker</a>
   <nav class="primary-nav" aria-label="Navigation principale">
   <div class="navg">Surveiller</div>
   <a class="nav {'on' if active == '__home' or active in tnames else ''}" href="/"><span class="t">Accueil</span></a>
   <a class="nav {'on' if active == '__feed' else ''}" href="/feed"><span class="t">Flux direct</span><span class="hdot {L.health()[0]}" id="hdot" title="{esc(L.health()[1])}"></span></a>
   <a class="nav {'on' if active in ('__filters', '__new') else ''}" href="/filters"><span class="t">Filtres</span><span class="n">{len(trackers)}</span></a>
   <div class="navg">Trouver</div>
-  <a class="nav {'on' if active == '__opportunities' else ''}" href="/opportunities"><span class="t">Opportunités</span></a>
+  {opp_nav(active)}
   <div class="navg">Acheter et revendre</div>
   <a class="nav {'on' if active == '__dashboard' else ''}" href="/dashboard"><span class="t">Carnet de revente</span></a>
   <a class="nav {'on' if active == '__purchase' else ''}" href="/purchase"><span class="t">Achat automatique</span></a>
   <a class="nav {'on' if active == '__settings' else ''}" href="/settings"><span class="t">Réglages</span></a>
   </nav>
-  <a class="newbtn" href="/filters/new">Nouveau filtre</a>
   <div class="side-foot">
     <div class="st"><span class="dot {'on' if running else ''}" id="dot"></span><span id="stxt">{esc(stxt)}</span></div>
     <form method="post" action="/run"><button class="btn full" type="submit">Analyser maintenant</button></form>
   </div>
 </aside>
-<main>{banner}{body}</main></div>
+<div class="workspace">
+  <header class="workspace-head"><span class="location">{esc(title)}</span>
+    <a class="btn pri" href="/filters/new">Nouveau filtre</a></header>
+  <main>{banner}{body}</main>
+</div></div>
 <script>
 let wasRunning={str(running).lower()};
 async function poll(){{try{{const s=await (await fetch('/api/state')).json();
@@ -1176,10 +1330,25 @@ const hd=document.getElementById('hdot');if(hd&&s.health){{hd.className='hdot '+
 const lg=document.getElementById('logs');if(lg){{const b=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-10;
 lg.textContent=s.logs.join('\\n');if(b)lg.scrollTop=lg.scrollHeight;}}
 const typing=[...document.querySelectorAll('input')].some(i=>i===document.activeElement||(i.type!=='hidden'&&i.value));
-if(wasRunning&&!s.running&&!typing)location.reload();wasRunning=s.running;}}catch(e){{}}}}
+if(wasRunning&&!s.running&&!typing&&!document.getElementById('feed'))location.reload();wasRunning=s.running;}}catch(e){{}}}}
 setInterval(poll,5000);
 const lg=document.getElementById('logs');if(lg)lg.scrollTop=lg.scrollHeight;
 </script></body></html>"""
+
+
+OPP_ACTIVE = {"__opp_scan": "scan", "__opportunities": "pepites", "__opp_traces": "traces", "__opp_sellers": "sellers",
+              "__opp_favorites": "favorites"}
+
+
+def opp_nav(active):
+    """Rubrique repliable « Opportunités » et ses sous-pages (ouverte sur ses pages ; repli mémorisé sinon)."""
+    cur = OPP_ACTIVE.get(active)
+    links = "".join(f'<a class="nav sub {"on" if k == cur else ""}" href="{h}" {"aria-current=page" if k == cur else ""}>'
+                    f'<span class="t">{esc(t)}</span></a>' for k, t, h in UX.SUBPAGES)
+    return (f'<details class="navgrp" id="navopp" {"open" if cur else ""}><summary class="nav {"on" if cur else ""}">'
+            f'<span class="t">Opportunités</span></summary>{links}</details>'
+            '<script>(()=>{const d=document.getElementById("navopp");if(!d.open&&localStorage.getItem("vt-navopp")==="1")d.open=true;'
+            'd.addEventListener("toggle",()=>localStorage.setItem("vt-navopp",d.open?"1":"0"));})();</script>')
 
 
 def sparkline(values, w=120, h=32):
@@ -1219,7 +1388,7 @@ def chart(per_day):
 # ================================================================ pages
 
 def page_home(con, cfg):
-    trackers = [r["name"] for r in con.execute("SELECT name FROM trackers ORDER BY name")]
+    trackers = [r["name"] for r in con.execute(f"SELECT name FROM trackers WHERE {T.FILTER_SQL} ORDER BY name")]
     if not trackers:
         body = f"""<div class="top"><div><h1>Bienvenue</h1>
         <p class="sub">Crée ton premier tracker pour voir ce qui se vend vraiment sur Vinted.</p></div></div>
@@ -1233,10 +1402,16 @@ def page_home(con, cfg):
     datas = {n: tracker_data(con, n, cfg, overview=True) for n in trackers}
     tot = sum(d["total"] for d in datas.values())
     sold = sum(d["sold"] for d in datas.values())
-    per_day = collections.OrderedDict()
-    for d in datas.values():
-        for k, v in d["per_day"].items():
-            per_day[k] = per_day.get(k, 0) + v
+    per_day = collections.OrderedDict.fromkeys(next(iter(datas.values()))["per_day"], 0)
+    # Une annonce peut appartenir à plusieurs filtres et à l’exploration générale.
+    for day, count in con.execute("""
+        SELECT date(first_detection, 'localtime'), COUNT(*) FROM (
+            SELECT id, MIN(sold_at) AS first_detection FROM items
+            WHERE status='sold' AND sold_at IS NOT NULL GROUP BY id
+        ) GROUP BY 1
+    """):
+        if day in per_day:
+            per_day[day] = count
     all_cards = sorted((c for d in datas.values() for c in d["cards"]), key=lambda c: c["ago"] if c["ago"] is not None else 1e9)
     prices = [price for d in datas.values() for price in d["recent_prices"]]
     sold_24 = sum(d["sold_24"] for d in datas.values())
@@ -1252,14 +1427,19 @@ def page_home(con, cfg):
                      for n, d in datas.items())
     body = f"""<div class="top"><div><h1>Accueil</h1>
       <p class="sub">Ce qui se vend sur tes {len(trackers)} filtres, mis à jour en continu.</p></div>
-      <div class="tactions"><a class="btn" href="/feed">Voir le flux direct</a><a class="btn pri" href="/filters/new">Nouveau filtre</a></div></div>
+      </div>
     <div class="kpis home-kpis">
       <div class="kpi hl"><span>Ventes 24 h</span><b>{sold_24}</b><small>{delta(sold_24, sold_prev)} vs 24 h précédentes</small></div>
       <div class="kpi"><span>Nouvelles annonces 24 h</span><b>{new_24}</b><small>sur tous les filtres</small></div>
       <div class="kpi"><span>Taux de vente</span><b>{pct(sold / tot if tot else None)}</b><small>{sold} vendues sur {tot} suivies</small></div>
       <div class="kpi"><span>Prix médian vendu</span><b>{eur(med(prices))}</b><small>tous filtres</small></div>
     </div>
-    <div class="card"><h2>Ventes détectées</h2><p class="h2s">Par jour, sur les 14 derniers jours.</p>{chart(per_day)}</div>
+    <div class="two home-panels"><section class="card"><h2>Ventes détectées</h2><p class="h2s">Filtres et exploration générale · Chaque annonce est comptée une fois, le jour de sa détection.</p>{chart(per_day)}</section>
+    <section class="card tool-card"><h2>Flux direct</h2>
+      <img class="tool-image" src="/assets/flux-direct.webp" alt="">
+      <p class="h2s">Retrouve les dernières annonces repérées par tes filtres, avec leur marge estimée.</p>
+      <a class="btn" href="/feed">Ouvrir le flux direct</a>
+    </section></div>
     <div class="card"><h2>Tes filtres</h2><p class="h2s">Ventes sur 14 jours et évolution sur 24 h. Clique pour le détail.</p><div class="tg">{tcards}</div></div>
     <div class="card"><h2>Dernières ventes</h2><p class="h2s">Tous filtres confondus.</p>
       {cards_block(all_cards[:12], with_filters=False)}</div>
@@ -1289,11 +1469,17 @@ def refresh_opportunities(cfg, include_big, key):
 
 
 def page_opportunities(con, cfg, include_big=False):
-    """Première visite : calcul immédiat (pas de page d'attente). Ensuite : page en cache, recalculée en fond
-    toutes les 60 s. Le cache dépend de la base ouverte, pour ne jamais mélanger deux bases."""
+    """Calcul en fond dans le serveur actif, avec un cache par base et variante."""
     key = (T.DB_PATH, include_big)
     with _opportunity_lock:
         cached = _opportunity_cache.get(key)
+        if cached is None and BACKGROUND[0]:
+            if key not in _opportunity_inflight:
+                _opportunity_inflight.add(key)
+                threading.Thread(target=refresh_opportunities, args=(cfg, include_big, key), daemon=True).start()
+            return layout(con, "__opportunities", "Opportunités",
+                          '<h1>Opportunités</h1><p role="status">Calcul des niches en cours…</p>'
+                          '<script>setTimeout(() => location.reload(), 2500);</script>')
         stale = cached is not None and time.monotonic() - cached[0] >= 60 and key not in _opportunity_inflight
         if stale:
             _opportunity_inflight.add(key)
@@ -1310,7 +1496,7 @@ def page_opportunities(con, cfg, include_big=False):
 
 def opportunity_body(con, cfg, include_big=False):
     rows = opportunity_rows(con, 40, cfg, include_big)
-    trends = product_trend_rows(con, cfg, 30, include_big)
+    trends, watch = product_trend_rows(con, cfg, 18, include_big, watch=None)
     categories = category_trend_rows(con, 12, cfg)
     candidates = discovery_candidates(con, 12, cfg, include_big)
     pmin_txt = f"{prix_min(cfg):.0f} €"
@@ -1329,16 +1515,30 @@ def opportunity_body(con, cfg, include_big=False):
         return '<div class="table-scroll"><table><thead><tr><th>Niche</th><th class="n">Score</th><th class="n">Ventes / annonces</th><th class="n">Taux</th><th class="n">Délai médian</th><th class="n">Prix vendu</th><th></th></tr></thead><tbody>'+''.join(trs)+'</tbody></table></div>'
     def trend_table(data):
         if not data:
-            return '<div class="empty">Pas encore assez de ventes par type de produit.</div>'
+            return '<div class="empty">Aucune niche ne remplit ces critères pour le moment.</div>'
         trs = []
         for r in data:
             query = " ".join(x for x in (r["brand"], r["type"], r.get("detail")) if x)
-            url = f"https://www.vinted.fr/catalog?search_text={quote(query)}&order=newest_first"
-            trs.append(f'<tr><td><b>{esc(r["name"])}</b><br><span class="foot">{r["active"]} actives · confiance {r["confidence"]}% · score {r["score"]}/100</span></td>'
+            params = {"discover": r["name"], "niche_query": query}
+            catalog = {"homme": "5", "femme": "1904", "enfant": "1193"}.get(r["sex"])
+            if catalog:
+                params["niche_catalog"] = catalog
+            if r["buy"] is not None:
+                params["niche_max"] = r["buy"]
+            create = "/filters/new?" + urlencode(params)
+            ceiling = (f'<b>{eur(r["buy"])}</b><br><small>Prix prudent : {eur(r["prudent"])}</small>'
+                       if r["buy"] is not None else "À confirmer")
+            action = f'<a class="btn" href="{esc(create)}">Créer ce filtre</a>' if r["buy"] is not None else "—"
+            thumb = (f'<img class="rt-thumb" src="{esc(r["photo"])}" alt="" loading="lazy">' if r.get("photo")
+                     else '<span class="rt-thumb"></span>')
+            niche = round(100 * (r["score"] or 0))
+            trs.append(f'<tr><td><div class="rt-niche">{thumb}<div><b>{esc(r["brand"])}</b><br>'
+                       f'<span class="foot">{esc(r["type"])} · {esc(r["sex"])}{" · " + esc(r["detail"]) if r.get("detail") else ""}</span></div></div></td>'
+                       f'<td class="n"><span class="rt-score">{niche}</span></td>'
                        f'<td class="n"><b>{r["sold"]}</b> / {r["closed"]}</td><td class="n">{pct(r["rate"])}</td>'
-                       f'<td class="n">{eur(r["resale"])}</td><td class="n"><b>{eur(r["buy"])}</b></td>'
-                       f'<td class="n">{duration(r["days"])}</td><td><a class="btn" href="{url}" target="_blank">Tester ↗</a></td></tr>')
-        return '<div class="table-scroll"><table><thead><tr><th>Produit précis</th><th class="n">Ventes / annonces</th><th class="n">Taux</th><th class="n">Revente médiane</th><th class="n">Achat max conseillé</th><th class="n">Délai</th><th></th></tr></thead><tbody>'+''.join(trs)+'</tbody></table></div>'
+                       f'<td class="n">{eur(r["resale"])}</td><td class="n">{ceiling}</td>'
+                       f'<td class="n">{duration(r["days"])}</td><td>{action}</td></tr>')
+        return '<div class="table-scroll"><table class="rt-table"><thead><tr><th>Marque × catégorie</th><th class="n">Score</th><th class="n">Ventes / annonces</th><th class="n">Taux</th><th class="n">Revente médiane</th><th class="n">Achat max conseillé</th><th class="n">Délai</th><th></th></tr></thead><tbody>'+''.join(trs)+'</tbody></table></div>'
     def queries_table(data):
         if not data:
             return '<div class="empty">La recherche de nouvelles marques démarre.</div>'
@@ -1349,6 +1549,13 @@ def opportunity_body(con, cfg, include_big=False):
         return ('<div class="table-scroll"><table><thead><tr><th>Recherche</th><th class="n">Passages</th>'
                 '<th class="n">Nouvelles marques</th><th class="n">En observation</th><th class="n">Pépites</th>'
                 '<th class="n">Prochaine page</th></tr></thead><tbody>' + trs + "</tbody></table></div>")
+    def sources_table(data):
+        if not data:
+            return ''
+        trs = "".join(f'<tr><td><b>{esc(q["name"])}</b></td><td class="n">{q["runs"]}</td>'
+                      f'<td class="n"><b>{q["sellers_new"]}</b></td></tr>' for q in data)
+        return ('<div class="table-scroll"><table><thead><tr><th>Marque source</th><th class="n">Recherches</th>'
+                '<th class="n">Vendeurs trouvés</th></tr></thead><tbody>' + trs + "</tbody></table></div>")
     def category_table(data):
         if not data:
             return '<div class="empty">Pas encore assez de données par catégorie. L’exploration continue.</div>'
@@ -1356,32 +1563,62 @@ def opportunity_body(con, cfg, include_big=False):
                       f'<td class="n">{pct(r["rate"])}</td><td class="n">{duration(r["days"])}</td><td class="n">{eur(r["price"])}</td></tr>' for r in data)
         return '<div class="table-scroll"><table><thead><tr><th>Catégorie / public</th><th class="n">Ventes / annonces</th><th class="n">Taux observé</th><th class="n">Délai médian</th><th class="n">Prix vendu médian</th></tr></thead><tbody>'+trs+'</tbody></table></div>'
     pep, pep_watch, pep_counts = P.ranking(con, cfg, 20)
+    pep_excl = P.excluded(con, 150)
+    pep_sources = P.top_sources(con, cfg, 8)
     offre_max_txt = f"{int(cfg.get('pepite_offre_max', 15000)):,}".replace(",", "\u202f")  # hors f-string : Python 3.11
     offre_min_txt = f"{int(cfg.get('pepite_offre_min', 300)):,}".replace(",", "\u202f")
     pep_queries = P.top_queries(con, cfg, 8)
     # Marques d'abord : une liste unique, sans tes filtres, sans grandes marques ni trop bon marché.
     big = set() if include_big else big_brands(con, cfg)
-    brands = UO.unify(con, cfg, FilterBrands(con), big, prix_min(cfg), rows, candidates, pep, pep_watch)
-    counts = (f"Recherche continue : {pep_counts.get('recherches', 0)} recherches ({pep_counts.get('passages', 0)} passages) · "
+    brands = UO.unify(con, cfg, FilterBrands(con), big, prix_min(cfg), rows, candidates, pep, pep_watch, pep_excl)
+    excl_n = sum(pep_counts.get(k, 0) for k in P.EXCLUES)
+    counts = (f"Découverte par les vendeurs : {pep_counts.get('dressings', 0)} dressings lus sur "
+              f"{pep_counts.get('vendeurs', 0)} vendeurs repérés ({pep_counts.get('vendeurs_gout', 0)} de goût) · "
+              f"vérification par marque : {pep_counts.get('verif_sans_requete', 0)} annonces confirmées en "
+              f"{pep_counts.get('verif_pages', 0)} recherches, {pep_counts.get('economisees', 0)} requêtes économisées "
+              f"({pep_counts.get('verif_individuelles', 0)} pages d'annonce ouvertes) · {excl_n} marques exclues "
+              f"(non référencées, boutiques, génériques) · "
+              f"Mots-clés : {pep_counts.get('recherches', 0)} recherches ({pep_counts.get('passages', 0)} passages) · "
               f"{pep_counts.get('observation', 0)} marques suivies · {pep_counts.get('grand_public', 0)} grand public · "
               f"{pep_counts.get('confidentielle', 0)} trop confidentielles · {pep_counts.get('trop_bon_marche', 0)} trop bon marché · "
               f"{pep_counts.get('annonces', 0)} annonces suivies, {pep_counts.get('verifiees', 0)} vérifiées · "
               f"exploration publique : {coverage['items']} annonces, {coverage['brands']} marques. "
               f"Seuils : entre {offre_min_txt} et {offre_max_txt} annonces sur Vinted, prix médian ≥ {pmin_txt}.")
     secondary = f'''
-    <details class="card op-more"><summary>Produits précis qui se vendent</summary>
-      <p class="h2s">Marque + public + type + détail, hors marques de tes filtres et grandes marques.</p>{trend_table(trends)}</details>
     <details class="card op-more"><summary>Catégories qui tournent · 7 derniers jours</summary>
       <p class="h2s">Signaux observés dans les annonces analysées récemment, pas une part officielle de Vinted.</p>{category_table(categories)}</details>
     <details class="card op-more"><summary>Mots-clés à tester</summary>
       <p class="h2s">Termes qui reviennent dans les annonces vendues.</p>{table(words)}</details>
     <details class="card op-more"><summary>Comment l’outil cherche de nouvelles marques</summary>
-      <p class="h2s">En continu, une recherche à la fois. Chaque recherche est notée selon ce qu’elle rapporte (nouvelles
-      marques, marques en observation, pépites) : les plus productives repassent plus souvent, les autres restent essayées.
-      Chaque passage lit la page suivante (jusqu’à {int(cfg.get("pepite_pages_max", 5))}), là où apparaissent les marques moins
-      fréquentes. Quand une marque devient prometteuse, sa catégorie Vinted devient une nouvelle recherche pour trouver ses
-      voisines.</p>{queries_table(pep_queries)}</details>'''
-    body = UO.render(cfg, brands, counts, prix_min(cfg), include_big, secondary)
+      <p class="h2s">Surtout par les vendeurs : l’outil repère qui vend tes marques de référence (Our Legacy, Lemaire…)
+      et les pépites confirmées, lit leur dressing et compte les autres marques qu’ils vendent. Une marque vendue par au
+      moins {int(cfg.get("pepite_cooc_min", 3))} vendeurs de goût est mesurée, les plus citées d’abord. Avant toute mesure,
+      elle doit exister dans le catalogue officiel Vinted, être vendue par au moins {int(cfg.get("pepite_vendeurs_min", 15))}
+      vendeurs différents, sans vendeur dominant ni stock de neuf avec étiquette (boutique, dropshipping), et sans signe de
+      contrefaçon : nom qui imite une grande marque (« UGG premium »), annonces clonées, même prix partout en neuf.</p>
+      {sources_table(pep_sources)}
+      <p class="h2s">En complément (10 % des tours), des recherches par mots-clés au-dessus de
+      {int(cfg.get("pepite_prix_recherche_min", 40))} €. Chaque recherche est notée selon ce qu’elle rapporte : les plus
+      productives repassent plus souvent. Chaque passage lit la page suivante (jusqu’à {int(cfg.get("pepite_pages_max", 5))}).
+      </p>{queries_table(pep_queries)}</details>'''
+    primary = f"""
+    <section class="card"><h2>Tendances marque × catégorie</h2>
+      <p class="h2s">Ventes détectées sous {NICHE_WINDOW_DAYS * 24} h sur des annonces uniques observées pour la première fois il y a {NICHE_WINDOW_DAYS} à 30 jours.
+      Le classement tient compte du taux et de la taille de l’échantillon. Minimum 20 annonces et 5 ventes avec prix.</p>
+      {trend_table(trends or watch)}
+      <p class="foot">Revente médiane estimée à partir des prix affichés des annonces détectées vendues.
+      Le plafond part du quart inférieur des prix, avec déduction de la marge cible, de la réserve d’invendus et des frais estimés.</p>
+    </section>
+    {'' if not trends else f'<details class="card op-more"><summary>À surveiller · données encore limitées</summary>{trend_table(watch)}</details>'}"""
+    head = P.headline(con, len(pep))
+    banned = {r[0] for r in con.execute(f"SELECT key FROM pep_brands WHERE status IN ({','.join('?' * len(P.EXCLUES))})",
+                                          P.EXCLUES)}
+    sales = [v for v in P.recent_sales(con, 120) if P.norm(v["brand"]) not in big | banned
+             and v["brand"] not in ("", "Sans marque")][:24]
+    photos = P.brand_photos(con, [b["key"] for b in brands if b["source"] in ("pepite", "observation", "collecte")][:80])
+    for b in brands:
+        b["photo"] = photos.get(b["key"])
+    body = UO.render(cfg, brands, counts, prix_min(cfg), include_big, secondary, primary, head, sales)
     return body
 
 
@@ -2006,7 +2243,8 @@ class Handler(BaseHTTPRequestHandler):
                     c = data["criteria"]
                     return self.send_json({"url": F.url_from_criteria(c), "errors": errors, "warnings": warnings,
                                            "pills": [t for _, t in F.pills(con, c, data["meta"])],
-                                           "niche": F.niche_preview(con, cfg, c, editing)})
+                                           "niche": F.niche_preview(con, cfg, c, editing),
+                                           "activity": RO.activity(con, c)})
                 if errors:
                     body = UF.page_form(con, cfg, data, editing, errors, warnings)
                     return self.send_html(layout(con, "__filters", "Filtre", body), 400)
@@ -2108,11 +2346,21 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if u.path in ("/assets/flux-direct.webp", "/assets/logo-tracker.webp"):
+            with open(os.path.join(T.BASE_DIR, u.path.lstrip("/")), "rb") as image_file:
+                data = image_file.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/webp")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "public, max-age=3600")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if u.path == "/api/health":
             con = T.db()
             try:
-                trackers = con.execute("SELECT COUNT(*) FROM trackers").fetchone()[0]
-                active = con.execute("SELECT COUNT(*) FROM trackers WHERE COALESCE(live,1)=1").fetchone()[0]
+                trackers = con.execute(f"SELECT COUNT(*) FROM trackers WHERE {T.FILTER_SQL}").fetchone()[0]
+                active = con.execute(f"SELECT COUNT(*) FROM trackers WHERE COALESCE(live,1)=1 AND {T.FILTER_SQL}").fetchone()[0]
                 items = con.execute("SELECT COUNT(*) FROM items").fetchone()[0]
                 sold = con.execute("SELECT COUNT(*) FROM items WHERE status='sold'").fetchone()[0]
                 bots_status = {k: {x: v[x] for x in ("state", "connected", "text")} for k, v in B.statuses(con).items()}
@@ -2209,6 +2457,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if u.path == "/api/vinted-link/code":   # l'extension de liaison récupère seule son code
                 return self.vinted_link_code()
+            if (u.path == "/opportunities" or u.path.startswith("/opportunities/") or u.path in RO.OLD_PATHS
+                    or u.path == "/api/opportunities/flux"):
+                if RO.get(self, con, cfg, u.path, q, sys.modules[__name__]):
+                    return
             if u.path == "/feed":
                 html_ = page_feed(con, cfg)
             elif u.path == "/purchase":
@@ -2232,21 +2484,28 @@ class Handler(BaseHTTPRequestHandler):
                 seed = None
                 if q.get("discover"):
                     name = q["discover"].strip()
-                    seed_url = "https://www.vinted.fr/catalog?search_text=" + quote(name) + "&order=newest_first"
+                    params = {"search_text": q.get("niche_query") or name, "order": "newest_first"}
+                    if q.get("niche_max", "").isdigit():
+                        params["price_to"] = q["niche_max"]
+                    if q.get("niche_catalog") in {"5", "1904", "1193"}:
+                        params["catalog[]"] = q["niche_catalog"]
+                    seed_url = "https://www.vinted.fr/catalog?" + urlencode(params)
                     if q.get("brand_id", "").isdigit():   # pépite : filtre strict par marque
                         seed_url = f"https://www.vinted.fr/catalog?brand_ids[]={int(q['brand_id'])}&order=newest_first"
                         F.remember_labels(con, "brand", {q["brand_id"]: name})
-                    seed = {"name": name, "folder": "Découvertes", "criteria": F.criteria_from_url(seed_url),
+                    seed = {"name": name[:60], "folder": "Découvertes", "criteria": F.criteria_from_url(seed_url),
                             "active": True, "live": True, "bot_vtools": False, "bot_kops": False, "meta": {}}
-                html_ = layout(con, "__new", "Nouveau filtre", UF.page_form(con, cfg, data=seed))
+                heading = None
+                if q.get("from_scan"):
+                    seed = RO.filter_seed(con, cfg, q) or seed
+                    heading = "Nouveau filtre · Depuis ton scan" if seed else None
+                html_ = layout(con, "__new", "Nouveau filtre", UF.page_form(con, cfg, data=seed, heading=heading))
             elif u.path == "/filters/edit":
                 if not F.get(con, q.get("name", "")):
                     return self.redirect("/filters", "Filtre introuvable.", "err")
                 html_ = layout(con, "__filters", "Modifier un filtre", UF.page_form(con, cfg, editing=q["name"]))
             elif u.path == "/filters":
                 html_ = layout(con, "__filters", "Filtres", UF.page_list(con, cfg))
-            elif u.path == "/opportunities":
-                html_ = page_opportunities(con, cfg, include_big=q.get("grandes") == "1")
             elif u.path == "/t":
                 html_ = page_tracker(con, cfg, q.get("name", ""))
                 if html_ is None:
@@ -2488,6 +2747,24 @@ class Handler(BaseHTTPRequestHandler):
             ref = urlparse(self.headers.get("Referer") or "")
             back = "/filters" if ref.path == "/filters" else f"/t?name={quote(name)}"
             return self.redirect(back)
+        if RO.post(self, urlparse(self.path).path, f, self.multi, sys.modules[__name__]):
+            return
+        if self.path in ("/pepites/reference", "/pepites/rejeter"):
+            key = f.get("key", "")
+            try:
+                con = T.db()
+                try:
+                    name = (P.add_reference if self.path == "/pepites/reference" else P.reject)(con, key)
+                finally:
+                    con.close()
+            except Exception:
+                return self.redirect("/opportunities/pepites", "Base occupée, réessaie.", "err")
+            if not name:
+                return self.redirect("/opportunities/pepites", "Marque introuvable.", "err")
+            msg = (f"« {name} » ajoutée aux marques de référence : ses vendeurs serviront à découvrir d’autres marques."
+                   if self.path == "/pepites/reference" else
+                   f"« {name} » exclue. Les vendeurs qui l’ont fait remonter comptent moins.")
+            return self.redirect("/opportunities/pepites", msg)
         if self.path == "/run":
             if not STATE["running"]:
                 WAKE.set()

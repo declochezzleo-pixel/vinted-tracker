@@ -78,11 +78,32 @@ DEFAULT_CONFIG = {
     "pepite_requete_pause_h": 3,     # découverte : délai minimal avant de relancer la même recherche
     "pepite_exploration": 1.0,       # découverte : part d'essai des recherches peu tentées (0 = que les meilleures)
     "pepite_vues_min": 3,            # annonces vues avant de mesurer une marque
-    "pepite_verifs_par_tour": 3,     # pages d'annonces vérifiées par tour
+    "pepite_verifs_par_tour": 3,     # pages d'annonces vérifiées une par une par tour (méthode de secours)
     "pepite_verif_heures": 8,        # délai avant de vérifier une annonce suivie (puis entre deux vérifications)
     "pepite_rafraichir_heures": 12,  # rafraîchissement de l'échantillon d'une marque en observation
-    "pepite_resolues_min": 10,       # annonces « résolues » (vendues, retirées ou > 7 j) avant de classer
+    "pepite_resolues_min": 25,       # annonces « résolues » (vendues, retirées ou > 7 j) avant de classer
+    "pepite_confiance_min": 40,      # en dessous de N annonces résolues : « confiance faible »
     "pepite_ventes_prix": 8,         # ventes minimum pour afficher un prix de vente
+    "pepite_cooc_min": 3,            # vendeurs « de goût » distincts minimum avant de mesurer une marque
+    "pepite_vendeurs_min": 15,       # vendeurs distincts minimum dans l'échantillon (sinon « boutique »)
+    "pepite_part_vendeur_max": 0.25, # part maximale des annonces chez le premier vendeur
+    "pepite_prix_recherche_min": 40, # prix minimum des recherches de découverte (mots-clés, vendeurs)
+    "pepite_relire_dressing_jours": 30,  # un dressing déjà lu est relu après N jours
+    "pepite_source_pause_h": 12,     # délai avant de rechercher à nouveau les vendeurs d'une même marque
+    "pepite_rotation": {"verification": 35, "dressing": 30, "mesure": 25, "mots_cles": 10},
+    # Marques de goût : leurs vendeurs servent à découvrir les pépites (liste modifiable).
+    "marques_reference": [
+        "Our Legacy", "Auralee", "Lemaire", "Kapital", "Needles", "Engineered Garments", "Visvim",
+        "Yohji Yamamoto", "Maison Margiela", "Comme des Garçons", "Acne Studios", "Undercover", "Issey Miyake",
+        "Ann Demeulemeester", "Jil Sander", "Rick Owens", "Stüssy", "Arc'teryx Veilance", "Margaret Howell", "A.P.C."],
+    # Noms qui ne désignent pas une marque : jamais mesurés (mot entier, ex. « Atelier Noir »).
+    "marques_generiques": [
+        "petite", "petit", "atelier", "basic", "basics", "vintage", "made in", "handmade", "hand made", "fait main",
+        "fait maison", "home made", "homemade", "unknown", "inconnu", "inconnue", "autre", "autres", "no name",
+        "noname", "sans marque", "sans nom", "generic", "générique", "artisanal", "artisanale", "création",
+        "creation", "créateur", "créatrice", "boutique", "fashion", "shop", "store"],
+    "marques_liste_blanche": [],     # noms courts ou génériques à garder quand même
+    "pepite_poids": {"demande": 30, "vitesse": 10, "argent": 20, "prix": 10, "prime": 5, "gout": 25},
     # Achat automatique : volontairement désactivé tant que l'utilisateur ne l'active pas.
     "purchase_enabled": False,
     "purchase_poll_seconds": 2,
@@ -151,6 +172,12 @@ def log(msg):
 
 # ---------------------------------------------------------------- base SQLite
 
+# Un « tracker » peut être un filtre d'achat (kind='filter', le cas historique), un scan de catégorie
+# (kind='scan') ou une trace vendeur (kind='seller'). Scans et traces ont leur propre file (scans.py) :
+# ils ne passent ni par la collecte des filtres, ni par le flux direct, ni par les bots.
+FILTER_SQL = "COALESCE(kind,'filter')='filter'"
+OTHER_TRACKERS_SQL = "SELECT name FROM trackers WHERE COALESCE(kind,'filter')!='filter'"
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS trackers (
     name TEXT PRIMARY KEY,
@@ -200,7 +227,7 @@ def _db():
     con.executescript(SCHEMA)
     cols = {r[1] for r in con.execute("PRAGMA table_info(items)")}
     for col, typ in (("photos", "TEXT"), ("favs", "INTEGER"), ("last_seen", "TEXT"), ("missing", "INTEGER DEFAULT 0"),
-                     ("total", "REAL"), ("live_seen", "INTEGER DEFAULT 0")):
+                     ("total", "REAL"), ("live_seen", "INTEGER DEFAULT 0"), ("seller_pro", "INTEGER")):
         if col not in cols:
             try:
                 con.execute(f"ALTER TABLE items ADD COLUMN {col} {typ}")
@@ -269,7 +296,8 @@ def migrate_filters(con, cols, tcols):
     for col, typ in (("folder", "TEXT DEFAULT ''"), ("active", "INTEGER DEFAULT 1"),
                      ("bot_vtools", "INTEGER DEFAULT 0"), ("bot_kops", "INTEGER DEFAULT 0"),
                      ("meta", "TEXT DEFAULT '{}'"), ("rev", "INTEGER DEFAULT 1"), ("updated_at", "TEXT"),
-                     ("import_batch", "TEXT"), ("live_hwm", "INTEGER"), ("live_hwm_at", "TEXT")):
+                     ("import_batch", "TEXT"), ("live_hwm", "INTEGER"), ("live_hwm_at", "TEXT"),
+                     ("kind", "TEXT DEFAULT 'filter'")):
         if col not in tcols:
             try:
                 con.execute(f"ALTER TABLE trackers ADD COLUMN {col} {typ}")
@@ -379,6 +407,16 @@ class Vinted:
 
     def page(self, path):
         return self._request(self.base + path)
+
+    def brands(self, keyword):
+        """Marques officielles Vinted dont le nom ressemble à `keyword` (10 au plus) : id, titre, nombre
+        d'annonces exact (sans le plafond de 960 de la recherche) et favoris."""
+        return self._request(self.base + "/api/v2/brands", params={"keyword": keyword}, api=True)
+
+    def wardrobe(self, user_id, page=1, per_page=96):
+        """Dressing public d'un vendeur : ses annonces en ligne, avec le nom de marque de chacune."""
+        return self._request(f"{self.base}/api/v2/wardrobe/{int(user_id)}/items",
+                             params={"page": page, "per_page": per_page, "order": "relevance"}, api=True)
 
 
 _clients = {}
@@ -542,6 +580,7 @@ def parse_item(it, base):
         "total": total,
         "seller_id": user.get("id"),
         "seller_login": user.get("login"),
+        "business": (1 if (user.get("business") or it.get("is_business_user")) else 0) if user or "is_business_user" in it else None,
         "brand_id": brand_id, "size_id": size_id, "catalog_id": catalog_id,
     }
 
@@ -553,11 +592,11 @@ def insert_item(con, tracker, domain, d, stamp, live=False):
     cur = con.execute(
         """INSERT OR IGNORE INTO items
            (id, tracker, domain, title, brand, size, condition, price, currency, url, photo, photos,
-            favs, total, seller_id, seller_login, first_seen, last_seen, live_seen)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)""",
+            favs, total, seller_id, seller_login, first_seen, last_seen, live_seen, seller_pro)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)""",
         (d["id"], tracker, domain, d["title"], d["brand"], d["size"], d["condition"], d["price"],
          d["currency"], d["url"], d["photo"], d["photos"], d["favs"], d.get("total"), d["seller_id"],
-         d["seller_login"], stamp, stamp))
+         d["seller_login"], stamp, stamp, d.get("business")))
     if cur.rowcount == 1 and (d.get("brand_id") or d.get("size_id") or d.get("catalog_id")):
         con.execute("UPDATE items SET brand_id=?, size_id=?, catalog_id=? WHERE id=? AND tracker=?",
                     (d.get("brand_id"), d.get("size_id"), d.get("catalog_id"), d["id"], tracker))
@@ -584,7 +623,7 @@ def mark_live(con, item_id, tracker):
 
 def collect(con, cfg):
     """Relit chaque recherche : nouvelles annonces + annonces encore en ligne + annonces disparues."""
-    trackers = con.execute("SELECT * FROM trackers WHERE COALESCE(active,1)=1").fetchall()
+    trackers = con.execute(f"SELECT * FROM trackers WHERE COALESCE(active,1)=1 AND {FILTER_SQL}").fetchall()
     if not trackers:
         log("Aucun filtre actif. Ajoute-en un ou réactive-en un depuis le site.")
         return
@@ -734,6 +773,7 @@ def check(con, cfg):
     rows = con.execute(
         """SELECT id, domain, MAX(missing) AS m FROM items
            WHERE status IN ('active','reserved','hidden')
+             AND tracker NOT IN (""" + OTHER_TRACKERS_SQL + """)
              AND (missing=1 OR (COALESCE(last_seen, first_seen) < ? AND COALESCE(last_checked, '') < ?))
            GROUP BY id
            ORDER BY m DESC, COALESCE(last_checked, '')
@@ -875,7 +915,7 @@ th { font-weight:600; color:var(--mute); font-size:12px; }
 
 def render_sections(con, cfg, actions=None):
     """Renvoie (nav_html, sections_html). `actions(name)` ajoute du HTML sous le titre d'un tracker."""
-    trackers = con.execute("SELECT * FROM trackers ORDER BY name").fetchall()
+    trackers = con.execute(f"SELECT * FROM trackers WHERE {FILTER_SQL} ORDER BY name").fetchall()
     sections, nav = [], []
     for idx, t in enumerate(trackers):
         rows = con.execute("SELECT * FROM items WHERE tracker=?", (t["name"],)).fetchall()
@@ -969,7 +1009,7 @@ def cmd_add(con, args):
 def cmd_list(con, args):
     rows = con.execute(
         """SELECT t.name, t.url, COUNT(i.id) AS n, SUM(i.status='sold') AS s
-           FROM trackers t LEFT JOIN items i ON i.tracker=t.name GROUP BY t.name ORDER BY t.name""").fetchall()
+           FROM trackers t LEFT JOIN items i ON i.tracker=t.name WHERE COALESCE(t.kind,'filter')='filter' GROUP BY t.name ORDER BY t.name""").fetchall()
     if not rows:
         print("Aucun tracker.")
     for r in rows:

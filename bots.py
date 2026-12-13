@@ -65,7 +65,7 @@ class BridgeAdapter:
 
     def filters(self, con):
         """Filtres que ce bot doit surveiller : actifs globalement et activés pour ce bot."""
-        rows = con.execute(f"""SELECT * FROM trackers WHERE COALESCE(active,1)=1 AND COALESCE({self.column},0)=1
+        rows = con.execute(f"""SELECT * FROM trackers WHERE COALESCE(active,1)=1 AND COALESCE(kind,'filter')='filter' AND COALESCE({self.column},0)=1
                                ORDER BY name""").fetchall()
         out = []
         for r in rows:

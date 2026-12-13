@@ -89,7 +89,19 @@ POST /api/bots/<vtools|kops>/hits    {"hits": [{"filter": "…", "id": 123, "url
 
 Chaque modification d'un filtre (critères, activation) augmente sa révision ; le bot est « à jour » quand il a confirmé la dernière. Une erreur renvoyée par `ack` s'affiche sur le filtre et dans l'en-tête. Ajouter un bot = une entrée dans `bots.ADAPTERS`.
 
-## Page Opportunités
+## Opportunités (Scan, Pépites, Traces, Top Vendeurs, Favoris)
+
+Dans le menu, « Opportunités » se déplie en cinq pages. `/opportunities` ouvre Scan ; les anciennes adresses redirigent.
+
+- **Scan** (`/opportunities/scan`) : analyse d'une catégorie Vinted (recherche, catégories, marques, prix, état, pays ; une URL Vinted collée remplit le formulaire). Un scan est un tracker à part (`kind='scan'`) collecté par une file séparée, une tranche (site × catégorie) à la fois, qui ne touche ni au flux direct ni aux bots. Statut « Collecte en cours · J+X » puis « Résultats fiables » dès `scan_fiable_jours` jours et `scan_fiable_ventes` ventes. Page du scan : onglets **Overview** (vitesse, prix moyen, taux de vente et variation, top marque/taille/genre), **Niche** (marque × catégorie, score Bonne niche / À surveiller / Faible, colonnes, filtres avancés, nouvelles marques uniquement, tiroir Flux des ventes, « Créer le filtre ») et **Modèles** (groupes de 1 à 3 mots des titres vendus au moins 3 fois, curseur Objectif x1,5 à x4 : « Achète sous → Se revend → Marge »). Export CSV, favoris, option « Inclure les republications ».
+- **Formulaire de filtre** : bloc « Ce filtre en ce moment » (annonces par jour, alerte Trop strict / Trop large) et curseur « Ton objectif » qui propose un prix d'achat maximum.
+- **Traces** (`/opportunities/traces`) : un de tes filtres (niche) ou le dressing d'un vendeur (login ou URL de profil), relu régulièrement dans la file séparée : ventes, nouvelles annonces, baisses de prix, republications.
+- **Top Vendeurs** (`/opportunities/sellers`) : classement des vendeurs **vus dans ta collecte** (filtres, scans, traces, pépites), sans requête de plus ; page vendeur avec CA estimé, ventes, panier, délai, publications, marques et catégories, et « Poser une trace ».
+- **Favoris** (`/opportunities/favorites`) : scans, niches, modèles et vendeurs rangés en dossiers.
+
+Prix et CA sont des estimations (dernier prix affiché). Une annonce retirée n'est jamais comptée comme vendue.
+
+## Pépites : page Opportunités › Pépites
 
 Les marques d'abord, en cartes : **uniquement des marques absentes de tes filtres** (nom de filtre, mots recherchés ou marque ciblée par identifiant, y compris les variantes comme « Barbour International »), hors grandes marques et hors marques à moins de 25 € de prix médian.
 Chaque carte indique sa source (Pépite = ventes vérifiées, Vendue dans ta collecte, En observation, Signal = offre et favoris sans vente mesurée), un score, la part vendue en moins de 7 jours, la rareté sur Vinted, le prix médian, le délai et les favoris, avec « Créer le filtre » et « Vinted ».
@@ -97,26 +109,67 @@ Graphique Demande × rareté cliquable, filtres par type, recherche, tri, curseu
 
 Recherche des marques : tous les types de vêtements et accessoires (manteau, pull, jean, chemise, robe, sac, baskets, bottes, lunettes…), plus des recherches de style où sortent les marques pointues (streetwear, skate, techwear, gorpcore, archive, y2k, made in Japan, scandinave, créateur, petite marque…). L'exploration reprend après un redémarrage par la recherche la moins récente ; elle ne repart plus de « doudoune ».
 
-## Pépites (page Opportunités)
+### Comment les pépites sont trouvées
 
-But : trouver des **marques peu connues mais très demandées**, celles que personne ne surveille encore (pas Nike, Carhartt, Zara…).
+But : trouver des **marques pointues, désirables et rentables**, du niveau d'Our Legacy, Auralee, Kapital, Needles, Lemaire ou Engineered Garments, mais moins connues. Pas de marques sans nom, de dropshipping, de boutiques d'un seul vendeur ni de noms génériques.
 
-Une pépite coche trois cases, toutes **mesurées** :
+### 1. Découverte par les vendeurs
 
-1. **Un peu connue, pas grand public** : entre `pepite_offre_min` (300) et `pepite_offre_max` (15 000) annonces de la marque sur Vinted. Au-dessus, ou dans `marques_grand_public` (liste modifiable) : grand public, exclue. En dessous : trop confidentielle (trop peu d'annonces pour acheter régulièrement), re-mesurée tous les 14 jours car elle peut grandir. Ces seuils sont des estimations de départ : la colonne « Offre » de la page permet de les ajuster dans `config.json`.
-2. **Forte demande** : l'outil suit un échantillon des annonces récentes de chaque marque et vérifie leur page. Il mesure la part vendue en moins de 7 jours, le délai médian et les favoris par annonce (comparés aux autres marques suivies).
-3. **Prix de vente fiable** : prix médian et fourchette affichés seulement à partir de `pepite_ventes_prix` ventes (8) ; sinon « prix non fiable ».
-4. **Rentable** : prix médian d'au moins `opportunite_prix_min` (25 €). Une marque dont les annonces s'affichent en dessous n'est pas suivie (« trop bon marché », re-mesurée plus tard). Le même seuil s'applique à tous les tableaux de la page Opportunités (marques, mots-clés, produits, catégories, marques à découvrir). Les grandes marques (liste `marques_grand_public`, dont Ralph Lauren, Barbour, Schott, + celles mesurées au-dessus de `pepite_offre_max`) sont aussi exclues de tous les tableaux par défaut ; « Afficher aussi les grandes marques » les remet.
+Les gens qui vendent du Lemaire ou de l'Our Legacy vendent aussi les marques pointues qu'on cherche.
 
-Fonctionnement :
+- `marques_reference` (liste modifiable dans `config.json`, pré-remplie avec Our Legacy, Auralee, Lemaire, Kapital, Needles, Engineered Garments, Visvim, Yohji Yamamoto, Maison Margiela, Comme des Garçons, Acne Studios, Undercover, Issey Miyake, Ann Demeulemeester, Jil Sander, Rick Owens, Stüssy, Arc'teryx Veilance, Margaret Howell et A.P.C.).
+- **Vendeurs** : une recherche des annonces récentes d'une marque de référence (ou d'une pépite confirmée), au-dessus de `pepite_prix_recherche_min` (40 €), donne ses vendeurs. Les vendeurs professionnels sont ignorés.
+- **Dressing** : une requête lit le dressing public d'un vendeur repéré et compte les marques qu'il vend (tables `sellers` et `seller_brands`).
+- **Goût d'un vendeur** : la part de marques de référence ou de pépites dans son dressing (prudente sur les petits dressings).
+- **Co-occurrence d'une marque** : le nombre de vendeurs de goût distincts qui la vendent, pondéré par leur goût. Une candidate n'est mesurée qu'à partir de `pepite_cooc_min` (3) vendeurs, et la plus citée passe en premier.
+- Les pépites confirmées deviennent à leur tour des sources de vendeurs : la boucle s'améliore toute seule.
+- La découverte par mots-clés reste, à 10 % des tours, toujours au-dessus de 40 € et triée par date.
 
-- **Recherche continue et adaptative de nouvelles marques** : l'outil lance des recherches une par une (types de produits, puis catégories des marques prometteuses, ajoutées automatiquement) et descend jusqu'à la page `pepite_pages_max` (5), là où apparaissent les marques moins fréquentes. Chaque recherche est notée selon ce qu'elle rapporte (nouvelles marques, marques en observation, pépites) : les plus productives repassent plus souvent, les autres restent essayées (`pepite_exploration`), avec au moins `pepite_requete_pause_h` (3 h) entre deux passages d'une même recherche. Détail sur la page : « Comment l'outil cherche de nouvelles marques ».
-- Les marques déjà vues dans ta collecte et l'exploration publique sont aussi reprises, sans requête supplémentaire.
-- Une requête par marque mesure son offre totale et prend son échantillon ; les annonces suivies sont ensuite vérifiées toutes les `pepite_verif_heures` (8 h).
-- Une marque est classée dès `pepite_resolues_min` annonces suivies jusqu'au bout (10) : vendues, retirées (« retirée » n'est jamais compté comme vendu) ou toujours en vente après 7 jours. Avant, elle reste « En observation », avec le nombre d'annonces encore nécessaires.
-- Score = demande (part vendue en moins de 7 j, vitesse, favoris) × rareté ; à demande égale, la marque la plus rare passe devant.
-- Rythme : une action toutes les `pepite_pause_s` (45 s), en rotation (vérifier, mesurer, découvrir), avec sa propre session Vinted (un 429 ici ne ralentit pas le flux direct) et une pause automatique sur erreur.
-- « Créer le filtre » crée un filtre strict par identifiant de marque quand il est connu.
+### 2. Filtres anti-bruit, avant toute mesure
+
+- **Générique** : un nom de `marques_generiques` (petite, atelier, basic, vintage, made in, fait main, unknown, no name…, en mot entier) ou de moins de 3 caractères, sauf `marques_liste_blanche`.
+- **Non référencée** : Vinted ne connaît pas la marque (recherche dans le catalogue officiel des marques, une requête). Une marque reconnue entre dans le catalogue local (`ref_labels`) avec son identifiant officiel et son nombre exact d'annonces. Vinted ne publie pas la liste complète de ses marques (une seule page par lettre), donc le catalogue local se complète ainsi au fil de l'eau.
+- **Boutique** : dans l'échantillon, moins de `pepite_vendeurs_min` (15) vendeurs distincts, un premier vendeur au-delà de `pepite_part_vendeur_max` (25 %) des annonces, ou plus de la moitié en « neuf avec étiquette » chez 3 vendeurs au plus (revendeur pro, dropshipping).
+- **Contrefaçon / dropshipping** :
+  - nom qui reprend une grande marque ou une marque de référence avec un mot de copie (« UGG premium », « Nike quality », replica, dupe, inspired, 1:1…) ;
+  - annonces clonées : moins de 40 % de titres différents une fois les tailles et les chiffres retirés (le même article photographié une fois, décliné en 36, 37, 38…) ;
+  - au moins 25 % de titres qui parlent de réplique, de « 1:1 » ou de « qualité premium » ;
+  - le même prix sur la moitié des annonces, avec au moins 30 % de neuf avec étiquette ;
+  - plus de 40 % d'annonces de vendeurs professionnels ;
+  - nom qui reprend une grande marque, en neuf, à moins de la moitié de son prix médian vendu dans ta collecte.
+  Les photos ne sont pas comparées pixel par pixel (il faudrait télécharger chaque image) : les titres clonés et les prix identiques en sont l'empreinte.
+- Les pistes « Signal » de l'exploration passent par les mêmes filtres, plus un vendeur au-delà de 25 % des annonces. Sacs, bijoux, montres et lunettes comptent moitié moins, et un même type de produit ne prend pas plus d'un quart des pistes ; les recherches par mots-clés sur ces types passent aussi moins souvent.
+- Toujours exclues : grand public (au-delà de `pepite_offre_max`, ou dans `marques_grand_public`), trop confidentielle (sous `pepite_offre_min`, re-vérifiée plus tard) et trop bon marché (prix médian sous `opportunite_prix_min`).
+- Chaque exclusion garde sa raison, visible dans l'onglet discret « Exclues » de la page, pour vérifier que les filtres ne jettent pas de bonnes marques. Au premier lancement, toutes les marques déjà connues repassent dans ces filtres.
+
+### 3. Vérification des ventes par marque
+
+Une recherche des pages 1 et 2 de la marque (les plus récentes d'abord). Une annonce suivie encore présente est en vente, sans autre requête. Seules les annonces disparues de la liste et plus récentes que la dernière annonce de la page 2 ouvrent leur page. Les nouvelles annonces vues rejoignent l'échantillon. Les annonces plus anciennes sont vérifiées par l'ancienne méthode, une page par annonce. Le bas de la page indique les requêtes économisées.
+
+### 4. Score sur 100, expliqué
+
+Poids dans `pepite_poids`. Le détail de chaque composante est dans le panneau de la marque.
+
+- **Demande** : borne basse de Wilson à 90 % de la part vendue en 7 jours (2 ventes sur 2 ne valent pas 30 sur 40).
+- **Vitesse** : délai médian de vente.
+- **Argent** : € vendus estimés par semaine (offre × taux de vente × prix médian vendu), sur une échelle logarithmique.
+- **Prix** : bonus progressif entre 40 € et 150 € de prix médian vendu.
+- **Prime de revente** : prix médian vendu / prix médian affiché.
+- **Goût** : co-occurrence chez les vendeurs de goût.
+- **Rareté** : au plus +10 %. Elle ne fait jamais passer une marque devant une marque plus demandée.
+
+Une marque est classée à partir de `pepite_resolues_min` (25) annonces résolues : vendues, retirées (jamais comptées comme vendues) ou toujours en vente après 7 jours. Sous `pepite_confiance_min` (40) annonces résolues, elle affiche « confiance faible ». Le prix de vente n'est affiché qu'à partir de `pepite_ventes_prix` (8) ventes.
+
+### 5. Rythme
+
+Une action toutes les `pepite_pause_s` (45 s), en rotation pondérée (`pepite_rotation`) : vérification 35 %, vendeurs et dressings 30 %, mesure 25 %, mots-clés 10 %. Rien n'est parallélisé. Le moteur a sa propre session Vinted (un 429 ici ne ralentit pas le flux direct) et se met en pause automatiquement après une erreur.
+
+### 6. Sur la page
+
+- Chaque carte affiche « Vendue par X vendeurs de goût · trouvée via vendeurs de Lemaire, Our Legacy » et les composantes du score.
+- **Ajouter aux références** fait de la marque une source de vendeurs (et l'ajoute à `marques_reference`).
+- **Ce n'est pas une bonne marque** l'exclut et baisse la note des vendeurs qui l'ont fait remonter.
+- **Créer le filtre** crée un filtre strict par identifiant de marque.
 
 ## Flux direct
 
@@ -148,10 +201,11 @@ python3 tests/browser_notifications.py                 # scénarios navigateur
 python3 tests/browser_filters.py
 python3 tests/browser_domains.py
 python3 tests/browser_opportunities.py
+python3 tests/browser_scan.py
 VT_ARTIFACTS=artifacts python3 tests/browser_filters.py  # + captures, trace Playwright, console, resultats.json
 ```
 
-La CI GitHub (`.github/workflows/tests.yml`) lance à chaque push : compilation, pyflakes, tests unitaires et API, puis les quatre scénarios navigateur dans Chromium. Les artefacts « diagnostic-navigateur » (captures des états clés, capture de chaque vérification ratée, trace Playwright, journal de console) sont conservés 14 jours, et le résumé de chaque scénario s'affiche dans l'onglet de l'exécution.
+La CI GitHub (`.github/workflows/tests.yml`) lance à chaque push : compilation, pyflakes, tests unitaires et API, puis les cinq scénarios navigateur dans Chromium. Les artefacts « diagnostic-navigateur » (captures des états clés, capture de chaque vérification ratée, trace Playwright, journal de console) sont conservés 14 jours, et le résumé de chaque scénario s'affiche dans l'onglet de l'exécution.
 
 ## Réglages (`config.json`)
 
@@ -183,6 +237,11 @@ La CI GitHub (`.github/workflows/tests.yml`) lance à chaque push : compilation,
 | `reco_ventes_min` | 5 | Ventes détectées minimum avant de recommander un prix max |
 | `reco_ecart_min_eur` | 3 | Écart minimal (ou 5 %) pour proposer de changer le prix max |
 | `frais_protection_pct` / `frais_protection_fixe` | 5 / 0,70 | Frais de protection acheteur estimés, utilisés par la recommandation |
+| `scan_pause_s` | 20 | Scans et traces : pause entre deux actions de la file séparée |
+| `scan_pages_max` / `scan_repasse_minutes` | 3 / 30 | Pages lues par tranche de scan et délai avant de relire une tranche |
+| `scan_fiable_jours` / `scan_fiable_ventes` | 5 / 30 | Seuils de « Résultats fiables » d'un scan |
+| `trace_pages_max` / `trace_repasse_minutes` | 4 / 60 | Pages du dressing relues par trace vendeur et fréquence |
+| `objectif_coef` | 2 | Objectif par défaut (revente ÷ achat) des onglets Modèles et du formulaire de filtre |
 
 **Comment l'outil limite ses requêtes** : à chaque analyse, il relit tes recherches (96 annonces par requête). Une annonce encore présente est en vente. Il n'ouvre la page d'une annonce que si elle a disparu des résultats, pour savoir si elle a été vendue ou supprimée.
 

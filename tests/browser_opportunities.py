@@ -19,7 +19,7 @@ from test_pepites import Base  # noqa: E402
 
 
 class Seed(Base):
-    """Réutilise le faux marché des tests : 2 pépites classées, 1 marque en observation, 1 grand public."""
+    """Réutilise le faux marché des tests : 2 pépites classées, 1 en observation, 1 grand public, 1 exclue."""
 
     def runTest(self):
         pass
@@ -27,27 +27,33 @@ class Seed(Base):
     def build(self):
         self.seen("Fulsap", 5, brand_id=4242)
         self.m.add("Fulsap", 800, [(i, 60 + i % 15, 22) for i in range(1000, 1030)], brand_id=4242)
-        self.seen("Atelier Noir", 5, brand_id=51, start=100)
-        self.m.add("Atelier Noir", 2400, [(i, 45, 9) for i in range(2000, 2025)], brand_id=51)
-        self.seen("Petite", 5, brand_id=77, start=200)
-        self.m.add("Petite", 600, [(i, 30, 3) for i in range(3000, 3004)], brand_id=77)
+        self.seen("Noirmont", 5, brand_id=51, start=100)
+        self.m.add("Noirmont", 2400, [(i, 45, 9) for i in range(2000, 2030)], brand_id=51)
+        self.seen("Watchme", 5, brand_id=77, start=200)
+        self.m.add("Watchme", 600, [(i, 30, 3) for i in range(3000, 3020)], brand_id=77)
+        self.seen("Atelier Noir", 5, start=400)                      # nom générique : exclue, avec sa raison
         self.seen("Gros", 5, brand_id=8, start=300)
         self.m.add("Gros", 400000, [(i, 30, 3) for i in range(4000, 4004)], brand_id=8)
         self.measure_all()
-        self.m.sold |= set(range(1000, 1022)) | set(range(2000, 2009))
+        self.m.sold |= set(range(1000, 1022)) | set(range(2000, 2012))
         self.age(1.1)
         self.verify_all()
         self.age(7)
         # quelques passages de la recherche continue (pour la section « Comment l'outil cherche »)
         T.save_config({"pepite_requete_pause_h": 0})
-        self.m.add_pool("Kiyo Studio", 3, brand_id=11, title="veste")
-        self.m.add_pool("Maison Lune", 2, brand_id=12, title="pull", start=61000)
+        self.m.add_pool("Kiyo Studio", 3, title="veste")
+        self.m.add_pool("Maison Lune", 2, title="pull", start=61000)
         for label in ("veste", "pull", "workwear"):
             P.seed_queries(self.con)
             self.con.execute("UPDATE pep_queries SET last_run=CASE WHEN label=? THEN NULL ELSE '9999' END", (label,))
             P.discover(self.con, T.load_config(), self.client())
         self.con.execute("UPDATE pep_queries SET last_run=NULL WHERE last_run='9999'")
         self.con.commit()
+
+
+def first_comp(page):
+    card = page.locator("#opcards .ocard").first
+    return card.locator(".ocomp span").count() >= 6
 
 
 def main():
@@ -64,10 +70,12 @@ def main():
         b = p.chromium.launch()
         ctx = run.new_context(b, viewport={"width": 1400, "height": 1000})
         page = run.page = ctx.new_page()
-        page.goto(base + "/opportunities")
+        page.goto(base + "/opportunities/pepites")
         names = page.locator("#opcards .ocard h3").all_inner_texts()
-        check("marques en cartes, pépites en tête", names[:2] == ["Fulsap", "Atelier Noir"], str(names))
+        check("marques en cartes, pépites en tête", names[:2] == ["Fulsap", "Noirmont"], str(names))
         check("grande marque absente", "Gros" not in names, str(names))
+        check("exclues absentes de « Toutes »", "Atelier Noir" not in names, str(names))
+        check("ligne vendeurs et composantes du score", first_comp(page))
         first = page.locator("#opcards .ocard").first
         check("badge de source et anneau de score", first.locator(".osrc").inner_text().lower() == "pépite"
               and first.locator("svg.ring").count() == 1)
@@ -75,19 +83,26 @@ def main():
         check("carte demande × rareté : points cliquables", page.locator("#opmap .pt").count() >= 2)
         page.locator("#optabs [data-f=observation]").click()
         obs = page.locator("#opcards .ocard h3").all_inner_texts()
-        check("filtre par type : observation", obs == ["Petite"], str(obs))
+        check("filtre par type : observation", obs == ["Watchme"], str(obs))
+        page.locator("#optabs [data-f=exclue]").click()
+        ex = page.locator("#opcards .ocard", has_text="Atelier Noir")
+        check("onglet Exclues : la raison est affichée", "générique" in ex.inner_text().lower(), ex.inner_text())
         page.locator("#optabs [data-f=all]").click()
-        page.fill("#opq", "atel")
-        check("recherche", page.locator("#opcards .ocard h3").all_inner_texts() == ["Atelier Noir"])
+        page.fill("#opq", "noir")
+        check("recherche", page.locator("#opcards .ocard h3").all_inner_texts() == ["Noirmont"])
         page.fill("#opq", "")
         page.locator('#opmap .pt[data-k="fulsap"]').click()
         check("clic sur un point : détail de la marque", "Fulsap" in page.inner_text("#opdetail"))
         check("clic sur un point : carte sélectionnée", page.locator(".ocard.sel h3").inner_text() == "Fulsap")
+        check("détail : composantes du score", "Goût" in page.inner_text("#opdetail") and "Wilson" in page.inner_text("#opdetail"))
+        check("boutons Ajouter aux références / Pas une bonne marque",
+              page.locator("#opdetail button", has_text="Ajouter aux références").count() == 1
+              and page.locator("#opdetail button", has_text="pas une bonne marque").count() == 1)
         page.select_option("#opsort", "rarity")
         check("tri par rareté", page.locator("#opcards .ocard").count() == len(names))
         page.locator("details.op-more", has_text="Comment l’outil cherche").locator("summary").click()
         how = page.locator("details.op-more", has_text="Comment l’outil cherche")
-        check("explication de la recherche continue", "recherche à la fois" in how.inner_text())
+        check("explication de la découverte par vendeurs", "dressing" in how.inner_text())
         check("recherches notées affichées", "veste" in how.inner_text() and "Nouvelles marques" in how.inner_text())
         run.snap("opportunites")
         page.locator("#opcards .ocard", has_text="Fulsap").locator("text=Créer le filtre").click()
@@ -97,7 +112,7 @@ def main():
         check("créer le filtre : nom pré-rempli", page.input_value("#fn") == "Fulsap")
         mctx = run.new_context(b, viewport={"width": 390, "height": 844})
         mobile = mctx.new_page()
-        mobile.goto(base + "/opportunities")
+        mobile.goto(base + "/opportunities/pepites")
         overflow = mobile.evaluate("document.documentElement.scrollWidth - window.innerWidth")
         check("mobile : pas de débordement de page", overflow <= 1, f"{overflow}px")
         check("aucune erreur JavaScript", not run.js_errors(), str(run.js_errors()))
