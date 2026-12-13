@@ -71,7 +71,7 @@ STATE = {"next_at": 0, "requests": 0, "errors": 0, "last_action": None, "last_er
 
 # Statuts : candidat | observation | grand_public | confidentielle | trop_bon_marche | introuvable | reference
 #           | non_reference | boutique | generique | rejetee   (les quatre derniers : exclues, avec leur raison)
-EXCLUES = ("non_reference", "boutique", "generique", "rejetee")
+EXCLUES = ("non_reference", "boutique", "generique", "rejetee", "contrefacon")
 RAISONS = {"non_reference": "Marque inconnue du catalogue officiel Vinted",
            "generique": "Nom générique, pas une marque",
            "rejetee": "Exclue à la main (« Ce n'est pas une bonne marque »)"}
@@ -191,6 +191,8 @@ def ensure(con):
     con.execute("CREATE INDEX IF NOT EXISTS idx_pep_brands_cooc ON pep_brands(status, cooc_n)")
     if not con.execute("SELECT 1 FROM pep_meta WHERE key='migration_v2'").fetchone():
         migrate(con, T.load_config())
+    if not con.execute("SELECT 1 FROM pep_meta WHERE key='migration_v3'").fetchone():
+        filtre_fraude(con, T.load_config())
 
 
 def mainstream(cfg):
@@ -260,13 +262,164 @@ def diversite(sample, cfg):
     return None, len(counts), top
 
 
+# Mots qui, collés au nom d'une marque connue, signalent une copie : « UGG premium », « Nike quality ».
+MOTS_IMITATION = ("premium", "qualite", "quality", "replica", "replique", "copie", "copy", "dupe", "inspired",
+                  "inspiration", "fake", "factory", "1:1", "aaa")
+TITRES_SUSPECTS = re.compile(r"(?<![a-z0-9])(replica|r[ée]plique|copie|dupe|inspired|1[:/]1|aaa\+?|fake|"
+                             r"haute qualit[ée]|top qualit[ée]|qualit[ée] (premium|sup[ée]rieure)|premium quality)"
+                             r"(?![a-z0-9])")
+_TAILLES = re.compile(r"(?<![a-z])(taille|size|tg|eu|fr|uk|us|t|xxs|xs|s|m|l|xl|xxl|xxxl|\d+[a-z]*)(?![a-z])")
+# Types de produits moins prioritaires : ils noyaient les vêtements (sacs à main, bijoux, montres).
+TYPES_SECONDAIRES = ("sac", "sac à main", "sac à dos", "sac banane", "bijoux", "montre", "lunettes")
+
+
+def _mots(s):
+    return re.sub(r"[^0-9a-zà-ÿœ&:]+", " ", norm(s)).split()
+
+
+_FAMOUS = {}
+
+
+def _famous(cfg):
+    """Grandes marques et références, des plus longues aux plus courtes (« polo ralph lauren » avant « ralph lauren »)."""
+    extra = cfg.get("marques_grand_public")
+    sig = (tuple(map(str, extra)) if isinstance(extra, list) else (), tuple(references(cfg)))
+    if sig not in _FAMOUS:
+        names = mainstream(cfg) | {norm(n) for n in references(cfg)}
+        _FAMOUS.clear()
+        _FAMOUS[sig] = [b for b in sorted(names, key=len, reverse=True) if len(_plain(b)) >= 3]
+    return _FAMOUS[sig]
+
+
+def imitation(name, cfg, official=None):
+    """Nom qui reprend une grande marque ou une marque de référence avec un mot de copie (« UGG premium »),
+    ou qui la reprend sans exister dans le catalogue officiel Vinted (`official` : clés connues). None sinon."""
+    key = norm(name)
+    famous = _famous(cfg)
+    if key in famous:
+        return None
+    words = " " + " ".join(_mots(key)) + " "
+    hit = next((b for b in famous if f" {b} " in words), None)
+    if not hit:
+        return None
+    rest = [w for w in words.replace(f" {hit} ", " ").split()]
+    bad = next((w for w in rest if w in MOTS_IMITATION or (w.isalpha() and _plain(w) in MOTS_IMITATION)), None)
+    if bad:
+        return f"Nom qui imite {hit.title()} (« {bad} ») : contrefaçon probable"
+    if official is not None and len(_plain(hit)) >= 4 and key not in official and not _collab(key):
+        return f"Reprend le nom de {hit.title()} sans être une marque du catalogue Vinted : contrefaçon probable"
+    return None
+
+
+def _collab(key):
+    """« MM6 Maison Margiela », « Nike x Off-White », « C9 by Champion » : lignes et collaborations, pas des copies."""
+    return bool(re.search(r"(^| )(x|by|pour|for|&)( |$)", key))
+
+
+def _titre_type(title):
+    """Titre sans tailles ni chiffres : deux annonces clonées (même article, autre taille) donnent le même."""
+    t = " ".join(_mots(title))
+    return re.sub(r"\s+", " ", _TAILLES.sub(" ", t)).strip()
+
+
+def suspect(sample, cfg=None, name=None, cote=None):
+    """Signes de dropshipping ou de contrefaçon dans un échantillon d'annonces d'une même marque.
+    sample : dicts {title, price, nwt, business?}. Renvoie la raison, ou None.
+    - annonces clonées : moins de 40 % de titres différents (une fois tailles et chiffres retirés) ;
+    - titres « réplique », « 1:1 », « qualité premium »… sur au moins 25 % des annonces ;
+    - même prix sur au moins la moitié des annonces, avec au moins 30 % de neuf avec étiquette ;
+    - plus de 40 % d'annonces de vendeurs professionnels ;
+    - nom qui reprend une grande marque, vendu à moins de la moitié de sa cote (`cote` : clé → prix médian)."""
+    sample = [d for d in sample if d]
+    n = len(sample)
+    prices = [float(d["price"]) for d in sample if d.get("price")]
+    nwt_share = sum(1 for d in sample if d.get("nwt")) / n if n else 0
+    if name and cote and len(prices) >= 5 and nwt_share >= 0.3 and not _collab(norm(name)):
+        words = " " + " ".join(_mots(name)) + " "
+        for b, ref in cote.items():
+            if ref and norm(name) != b and f" {b} " in words and statistics.median(prices) < 0.5 * ref:
+                return (f"Reprend le nom de {b.title()} à {statistics.median(prices):g} € en médiane, moins de la "
+                        f"moitié de sa cote ({ref:g} €) : contrefaçon probable")
+    if n < 10:
+        return None
+    titles = {_titre_type(d.get("title")) for d in sample}
+    if len(titles) < 0.4 * n:
+        return (f"{n} annonces pour {len(titles)} titres différents : annonces clonées "
+                "(dropshipping ou contrefaçon)")
+    sus = sum(1 for d in sample if TITRES_SUSPECTS.search(norm(d.get("title"))))
+    if sus >= 0.25 * n:
+        return f"{round(100 * sus / n)} % des titres parlent de réplique, de « 1:1 » ou de « qualité premium » : contrefaçon"
+    if len(prices) >= 10:
+        p, k = Counter(prices).most_common(1)[0]
+        nwt = sum(1 for d in sample if d.get("nwt"))
+        if k >= 0.5 * len(prices) and nwt >= 0.3 * n:
+            return (f"{round(100 * k / len(prices))} % des annonces au même prix ({p:g} €), en grande partie neuves "
+                    "avec étiquette : dropshipping")
+    biz = [d for d in sample if d.get("business") is not None]
+    if len(biz) >= 10:
+        pro = sum(1 for d in biz if d["business"])
+        if pro > 0.4 * len(biz):
+            return f"{round(100 * pro / len(biz))} % d'annonces de vendeurs professionnels : boutique"
+    return None
+
+
 def _new_brand_status(key, name, cfg, big):
     if key in big:
         return "grand_public", None
     if key in {norm(n) for n in references(cfg)}:
         return "reference", None       # marque de référence : source de vendeurs, jamais candidate
     why = filtre_nom(name, cfg)
-    return ("generique", why) if why else ("candidat", None)
+    if why:
+        return "generique", why
+    fake = imitation(name, cfg)
+    return ("contrefacon", fake) if fake else ("candidat", None)
+
+
+_COTE = {"at": 0, "val": {}}
+
+
+def cote_marques(con, cfg, ttl=3600):
+    """Prix médian vendu des grandes marques dans la collecte (au moins 5 ventes). Mis en cache une heure."""
+    if time.time() - _COTE["at"] < ttl:
+        return _COTE["val"]
+    big, prices = mainstream(cfg), {}
+    try:
+        for b, p in con.execute("""SELECT LOWER(TRIM(brand)), MAX(price) FROM items WHERE status='sold' AND price > 0
+                                   GROUP BY id"""):
+            k = norm(b)
+            if k in big:
+                prices.setdefault(k, []).append(p)
+    except Exception:
+        pass
+    _COTE["val"] = {k: statistics.median(v) for k, v in prices.items() if len(v) >= 5}
+    _COTE["at"] = time.time()
+    return _COTE["val"]
+
+
+def filtre_fraude(con, cfg):
+    """Repasse les marques dans les filtres contrefaçon / dropshipping (sans requête Vinted), avec les annonces
+    déjà connues : collecte, exploration et échantillons suivis. Ne touche ni aux grandes marques, ni aux
+    références, ni aux marques marquées à la main."""
+    cote = cote_marques(con, cfg, ttl=0)
+    samples = {}
+    try:
+        for b, t, p, c in con.execute("""SELECT brand, MAX(title), MAX(price), MAX(condition) FROM items
+                                         WHERE brand IS NOT NULL GROUP BY id"""):
+            samples.setdefault(norm(b), []).append({"title": t, "price": p, "nwt": is_nwt(c)})
+    except Exception:
+        pass
+    for k, t, p, nwt in con.execute("SELECT brand_key, title, price, nwt FROM pep_items"):
+        samples.setdefault(k, []).append({"title": t, "price": p, "nwt": bool(nwt)})
+    n = 0
+    for r in con.execute("""SELECT key, name FROM pep_brands WHERE status NOT IN ('grand_public','reference','rejetee',
+                            'contrefacon') AND user_flag IS NULL""").fetchall():
+        why = imitation(r["name"], cfg) or suspect(samples.get(r["key"], []), cfg, r["name"], cote)
+        if why:
+            con.execute("UPDATE pep_brands SET status='contrefacon', reason=? WHERE key=?", (why, r["key"]))
+            n += 1
+    con.execute("INSERT OR REPLACE INTO pep_meta (key, value) VALUES ('migration_v3', ?)", (T.iso(T.now()),))
+    con.commit()
+    return n
 
 
 # ---------------------------------------------------------------- migration (une fois)
@@ -454,11 +607,14 @@ def measure(con, cfg, v, row):
     parsed = _parse(js.get("items") or [], v)
     stamp = T.iso(T.now())
     why, n_sellers, top = diversite([(d["seller_id"], d["nwt"]) for d in parsed], cfg)
+    fake = suspect(parsed, cfg, row["name"], cote_marques(con, cfg)) if parsed else None
     status, reason = row["status"], None
     if not parsed:
         status = "introuvable"
     elif why:
         status, reason = "boutique", why
+    elif fake:
+        status, reason = "contrefacon", fake
     elif cheap(cfg, [d["price"] for d in parsed]):
         status = "trop_bon_marche"   # même vendue vite, pas de bénéfice possible
     elif status in ("candidat", "observation", "trop_bon_marche"):
@@ -787,7 +943,9 @@ def query_value(con, q, total_runs, cfg):
     runs = q["runs"] or 0
     mean = reward / runs if runs else 0
     explore = float(cfg.get("pepite_exploration", 1.0)) * math.sqrt(math.log(total_runs + 2) / (runs + 1))
-    return mean + explore
+    # sacs, bijoux, montres : recherchés moins souvent, pour laisser la place aux vêtements
+    weight = 0.35 if norm(q["label"]) in TYPES_SECONDAIRES else 1.0
+    return weight * (mean + explore)
 
 
 _RANKED_SOURCES = {}   # recherche -> marques classées pépites (mis à jour par ranking())
@@ -1220,18 +1378,18 @@ def recent_sales(con, limit=24, days=7):
     """Ventes détectées récemment : annonces suivies des pépites d'abord, puis ventes de la collecte."""
     since = T.iso(T.now() - timedelta(days=days))
     out, seen = [], set()
-    rows = con.execute("""SELECT i.id, b.name AS brand, i.title, i.price, i.photo, i.url, i.first_seen, i.sold_at,
+    rows = con.execute(f"""SELECT i.id, b.name AS brand, i.title, i.price, i.photo, i.url, i.first_seen, i.sold_at,
                                  'pepite' AS source, b.status AS bstatus, b.confirmed
                           FROM pep_items i JOIN pep_brands b ON b.key=i.brand_key
-                          WHERE i.status='sold' AND i.sold_at >= ? AND b.status NOT IN ('non_reference','boutique',
-                          'generique','rejetee') ORDER BY i.sold_at DESC LIMIT ?""",
-                       (since, limit)).fetchall()
+                          WHERE i.status='sold' AND i.sold_at >= ? AND b.status NOT IN ({','.join('?' * len(EXCLUES))})
+                          ORDER BY i.sold_at DESC LIMIT ?""",
+                       (since, *EXCLUES, limit)).fetchall()
     rows += con.execute("""SELECT id, brand, title, price, photo, url, MIN(first_seen) AS first_seen, MIN(sold_at) AS sold_at,
                                   'collecte' AS source, NULL AS bstatus, 0 AS confirmed
                            FROM items WHERE status='sold' AND sold_at >= ? GROUP BY id
                            ORDER BY sold_at DESC LIMIT ?""", (since, limit)).fetchall()
     for r in sorted(rows, key=lambda r: r["sold_at"] or "", reverse=True):
-        if r["id"] in seen:
+        if r["id"] in seen or TITRES_SUSPECTS.search(norm(r["title"])):
             continue
         seen.add(r["id"])
         try:

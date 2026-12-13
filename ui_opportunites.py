@@ -65,7 +65,7 @@ def unify(con, cfg, mine, big, pmin, rows, candidates, pep, pep_watch, excluded=
     def keep(name):
         key = P.norm(name)
         return (key and key != "sans marque" and key not in big and name not in mine and key not in out
-                and key not in banned)
+                and key not in banned and not P.imitation(name, cfg))
 
     for m in pep:
         if not keep(m["name"]):
@@ -110,7 +110,7 @@ def unify(con, cfg, mine, big, pmin, rows, candidates, pep, pep_watch, excluded=
         count = sum(c["count"] for c in cs)
         favs = sum(c["avg_favs"] * c["count"] for c in cs) / count if count else 0
         prices = sorted(c["price"] for c in cs if c["price"] is not None)
-        out[key] = {"name": name, "source": "signal", "score": max(c["score"] for c in cs), "demand": None,
+        out[key] = {"name": name, "source": "signal", "score": max(c.get("rank", c["score"]) for c in cs), "demand": None,
                     "rate": None, "sold": 0, "observed": count, "days": None,
                     "price": prices[len(prices) // 2] if prices else None, "price_low": None, "price_high": None,
                     "price_kind": "affiché", "supply": s["supply"] if s else None,
@@ -255,7 +255,7 @@ function comps(b,full){const L=(b.components||[]);if(!L.length)return '';
 function feedback(b){if(!b.pep)return '';
   return `<div class="ofb">${post('/pepites/reference',b.key,'Ajouter aux références','')}${post('/pepites/rejeter',b.key,'Ce n’est pas une bonne marque','dan','Exclure '+b.name+' et baisser la note des vendeurs qui l’ont fait remonter ?')}</div>`;}
 function excl(b){return `<article class="ocard exclue" data-k="${e(b.key)}" tabindex="0">
-   <header><div><h3>${e(b.name)}</h3><span class="osrc exclue">${e(({non_reference:'Non référencée',boutique:'Boutique',generique:'Générique',rejetee:'Rejetée'})[b.status]||'Exclue')}</span></div></header>
+   <header><div><h3>${e(b.name)}</h3><span class="osrc exclue">${e(({non_reference:'Non référencée',boutique:'Boutique',generique:'Générique',rejetee:'Rejetée',contrefacon:'Contrefaçon / dropshipping'})[b.status]||'Exclue')}</span></div></header>
    <div class="onote">${e(b.reason||'')}</div>
    ${b.cooc_n?`<div class="ovia">Vendue par ${b.cooc_n} vendeur(s) de goût</div>`:''}
    <footer><a class="btn" href="${e(b.vinted)}" target="_blank" rel="noopener">Vinted ↗</a></footer></article>`;}

@@ -14,6 +14,16 @@ import pepites as P
 import server as S
 
 
+PIECES = ("veste", "pull", "chemise", "pantalon", "manteau", "cardigan", "jean", "parka", "gilet", "blouson", "polo",
+          "sweat")
+COULEURS = ("noir", "bleu", "vert", "gris", "brun", "ecru", "kaki", "rouge")
+
+
+def titre(name, i):
+    """Titres variés, comme de vraies annonces d'occasion (les titres clonés signalent un dropshipper)."""
+    return f"{name} {PIECES[i % len(PIECES)]} {COULEURS[(i // len(PIECES)) % len(COULEURS)]}"
+
+
 class Market:
     """Vinted simulé : marques officielles (id, offre, annonces), dressings des vendeurs, annonces vendues."""
 
@@ -29,10 +39,11 @@ class Market:
         for i in range(n):
             self.pool.append((start + i, brand, catalog_id, f"{title} {brand}"))
 
-    def add(self, name, supply, items, brand_id=None, catalog=None, seller=None, nwt=False):
-        """seller : fonction id d'annonce → id vendeur (par défaut un vendeur différent par annonce)."""
+    def add(self, name, supply, items, brand_id=None, catalog=None, seller=None, nwt=False, title=None):
+        """seller : fonction id d'annonce → id vendeur (par défaut un vendeur différent par annonce).
+        title : fonction id d'annonce → titre (par défaut des titres variés)."""
         self.brands[name] = {"id": brand_id, "supply": supply, "items": items, "catalog": catalog,
-                             "seller": seller or (lambda i: 7_000_000 + i), "nwt": nwt}
+                             "seller": seller or (lambda i: 7_000_000 + i), "nwt": nwt, "title": title}
 
     def wardrobe_of(self, seller_id, brands, business=False):
         self.wardrobes[seller_id] = (brands, business)
@@ -98,7 +109,7 @@ class Market:
                 b = market.brands[name]
                 live = sorted((x for x in b["items"] if x[0] not in market.sold | market.gone), key=lambda x: -x[0])
                 page = live[(p - 1) * per: p * per]
-                items = [{"id": i, "title": f"{name} veste", "price": str(pr), "favourite_count": f, "brand_title": name,
+                items = [{"id": i, "title": (b["title"] or (lambda k: titre(name, k)))(i), "price": str(pr), "favourite_count": f, "brand_title": name,
                           "photo": {"url": f"https://images.test/{i}.jpg"},
                           "catalog_id": b.get("catalog"), "user": {"id": b["seller"](i), "login": f"v{b['seller'](i)}",
                                                                    "business": False},
@@ -543,6 +554,109 @@ class Pacing(Base):
         self.tick(1)
         self.assertEqual(len(self.m.calls), 1)
         self.assertFalse(P._clients["www.vinted.fr"].inline_retry, "pas d'attente cachée dans le moteur")
+
+
+# ---------------------------------------------------------------- contrefaçons et dropshipping
+
+def annonces(n, title=lambda i: titre("Marque", i), price=lambda i: 40 + i % 9 * 5, nwt=lambda i: False, business=None):
+    return [{"title": title(i), "price": price(i), "nwt": nwt(i),
+             **({"business": business(i)} if business else {})} for i in range(n)]
+
+
+class Fraud(Base):
+    def test_names_that_imitate_a_known_brand(self):
+        cfg = T.load_config()
+        for name in ("UGG premium", "Nike Quality", "inspiration zara", "Our Legacy replica", "H&M Premium"):
+            self.assertIn("contrefaçon", P.imitation(name, cfg) or "", name)
+        for name in ("UGG", "Our Legacy", "MM6 Maison Margiela", "Double RL by Ralph Lauren", "Premiata",
+                     "Chanel Timeless Classic 11.12", "Stone Island Shadow Project"):
+            self.assertIsNone(P.imitation(name, cfg), name)
+        # sans mot de copie : contrefaçon seulement si le nom n'existe pas dans le catalogue officiel
+        self.assertIsNone(P.imitation("Barbour Gold Label", cfg, official={"barbour gold label"}))
+        self.assertIn("catalogue", P.imitation("Barbour Outlet Store", cfg, official=set()))
+        self.assertIsNone(P.imitation("Nike x Off-White", cfg, official=set()), "collaboration")
+
+    def test_cloned_listings(self):
+        cfg = T.load_config()
+        clones = annonces(30, title=lambda i: f"Bottes de neige UGG Mini taille {36 + i % 6}")
+        self.assertIn("annonces clonées", P.suspect(clones, cfg))
+        self.assertIsNone(P.suspect(annonces(30), cfg), "titres variés, prix variés : une vraie marque")
+        self.assertIsNone(P.suspect(clones[:9], cfg), "trop peu d'annonces pour conclure")
+
+    def test_same_price_new_with_tags_is_dropshipping(self):
+        cfg = T.load_config()
+        drop = annonces(20, price=lambda i: 50 if i % 4 else 45 + i, nwt=lambda i: i % 2 == 0)
+        self.assertIn("même prix (50 €)", P.suspect(drop, cfg))
+        used = annonces(20, price=lambda i: 50 if i % 4 else 45 + i)
+        self.assertIsNone(P.suspect(used, cfg), "même prix rond en occasion : pas un signe suffisant")
+
+    def test_replica_words_in_titles(self):
+        cfg = T.load_config()
+        rep = annonces(20, title=lambda i: titre("Marque", i) + (" qualité premium" if i % 3 == 0 else ""))
+        self.assertIn("réplique", P.suspect(rep, cfg))
+        ok = annonces(20, title=lambda i: titre("Marque", i) + (" coton premium" if i % 3 == 0 else ""))
+        self.assertIsNone(P.suspect(ok, cfg), "« premium » seul dans un titre n'est pas suspect")
+
+    def test_professional_sellers(self):
+        cfg = T.load_config()
+        pro = annonces(20, business=lambda i: i % 2 == 0 or i % 3 == 0)
+        self.assertIn("professionnels", P.suspect(pro, cfg))
+        self.assertIsNone(P.suspect(annonces(20, business=lambda i: i % 5 == 0), cfg))
+
+    def test_far_below_the_known_brand_price(self):
+        cfg = T.load_config()
+        cheap = annonces(8, title=lambda i: titre("Ugg Classic", i), price=lambda i: 40 + i, nwt=lambda i: True)
+        self.assertIn("cote", P.suspect(cheap, cfg, "Ugg Classic", {"ugg": 120}))
+        self.assertIsNone(P.suspect(cheap, cfg, "Ugg Classic", {"ugg": 60}))
+        used = annonces(8, title=lambda i: titre("Ugg Classic", i), price=lambda i: 40 + i)
+        self.assertIsNone(P.suspect(used, cfg, "Ugg Classic", {"ugg": 120}), "occasion bon marché : normal")
+
+    def test_measure_excludes_cloned_listings_before_tracking(self):
+        self.seen("Snowmini", 5)
+        self.m.add("Snowmini", 900, [(i, 50, 3) for i in range(1000, 1060)], brand_id=58,
+                   title=lambda i: f"Bottes Snowmini taille {36 + i % 5}")
+        self.measure_all()
+        row = self.brand("snowmini")
+        self.assertEqual(row["status"], "contrefacon")
+        self.assertIn("annonces clonées", row["reason"])
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM pep_items").fetchone()[0], 0, "pas suivie")
+
+    def test_imitation_is_never_measured(self):
+        self.seen("UGG premium", 5)
+        P.sync_brands(self.con, T.load_config())
+        self.assertEqual(self.brand("ugg premium")["status"], "contrefacon")
+        self.measure_all()
+        self.assertEqual(self.requests("brands") + self.requests("search"), [])
+
+    def test_existing_brands_are_rechecked_once(self):
+        stamp = T.iso(T.now())
+        for key, name in (("ugg premium", "UGG premium"), ("clonex", "Clonex"), ("honnete", "Honnete")):
+            self.con.execute("INSERT INTO pep_brands (key, name, status, first_seen) VALUES (?,?,'candidat',?)",
+                             (key, name, stamp))
+        for i in range(20):
+            for brand, title in (("Clonex", f"Clonex sac cabas {i % 3}"), ("Honnete", titre("Honnete", i))):
+                self.con.execute("""INSERT INTO items (id, tracker, domain, title, brand, first_seen, status, price)
+                                    VALUES (?, '__exploration__', 'www.vinted.fr', ?, ?, ?, 'active', ?)""",
+                                 (hash((brand, i)) % 10**9, title, brand, stamp, 30 + i))
+        self.assertEqual(P.filtre_fraude(self.con, T.load_config()), 2)
+        self.assertEqual(self.brand("ugg premium")["status"], "contrefacon")
+        self.assertEqual(self.brand("clonex")["status"], "contrefacon")
+        self.assertEqual(self.brand("honnete")["status"], "candidat")
+        self.assertIn("contrefacon", P.EXCLUES)
+        self.assertTrue(self.con.execute("SELECT 1 FROM pep_meta WHERE key='migration_v3'").fetchone())
+
+    def test_secondary_product_types_are_searched_less(self):
+        cfg = T.load_config()
+        q = {"key": "k", "label": "sac à main", "runs": 2, "brands_new": 10}
+        q2 = dict(q, label="veste")
+        self.assertAlmostEqual(P.query_value(self.con, q, 10, cfg), 0.35 * P.query_value(self.con, q2, 10, cfg))
+
+    def test_recent_sales_skip_replica_titles(self):
+        stamp = T.iso(T.now())
+        for i, title in ((1, "Veste Arpenteur laine"), (2, "Sac replica qualité premium")):
+            self.con.execute("""INSERT INTO items (id, tracker, domain, title, brand, first_seen, status, sold_at, price)
+                                VALUES (?, 'x', 'www.vinted.fr', ?, 'Arpenteur', ?, 'sold', ?, 80)""", (i, title, stamp, stamp))
+        self.assertEqual([s["title"] for s in P.recent_sales(self.con)], ["Veste Arpenteur laine"])
 
 
 # ---------------------------------------------------------------- migration

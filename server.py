@@ -158,7 +158,7 @@ def pepite_worker(stop, factory=None):
                 verdict = {"grand_public": "grand public, exclue", "observation": "mise en observation",
                            "trop_bon_marche": "trop bon marché, exclue", "confidentielle": "trop confidentielle",
                            "introuvable": "introuvable", "non_reference": "inconnue du catalogue Vinted, exclue",
-                           "boutique": "boutique, exclue", "candidat": "marque officielle, à mesurer"
+                           "boutique": "boutique, exclue", "contrefacon": "contrefaçon ou dropshipping, exclue", "candidat": "marque officielle, à mesurer"
                            }.get(res["status"], res["status"])
                 offre = f" {res['supply']} annonces sur Vinted" if res.get("supply") is not None else ""
                 why = f" ({res['reason']})" if res.get("reason") else ""
@@ -595,10 +595,37 @@ def discovery_candidates(con, limit=12, cfg=None, include_big=False):
     le taux de vente tant qu'une disparition n'a pas été vérifiée.
     """
     mine = FilterBrands(con)   # marques déjà ciblées par tes filtres : pas des découvertes
-    rows = con.execute("""SELECT brand, title, price, favs FROM items
+    rows = con.execute("""SELECT brand, title, price, favs, seller_id, condition FROM items
                          WHERE tracker='__exploration__' AND status='active'""").fetchall()
     big = set() if include_big else big_brands(con, cfg)
     rows = [r for r in rows if P.norm(r["brand"]) not in big]
+    # Filtres anti-bruit avant d'afficher une piste : marques exclues par le moteur des pépites (contrefaçon,
+    # boutique, générique…), noms qui imitent une grande marque, annonces clonées, prix identiques,
+    # un vendeur qui porte la marque à lui seul.
+    cfg_ = cfg or T.load_config()
+    try:
+        P.ensure(con)
+        banned = {r[0] for r in con.execute(f"SELECT key FROM pep_brands WHERE status IN ({','.join('?' * len(P.EXCLUES))})",
+                                              P.EXCLUES)}
+    except Exception:
+        banned = set()
+    by_brand = collections.defaultdict(list)
+    for r in rows:
+        by_brand[(r["brand"] or "").strip()].append(r)
+    cote = P.cote_marques(con, cfg_)
+    verdict = {}
+
+    def bad(brand):
+        """Exclue, imitation, annonces clonées, prix identiques ou un vendeur dominant (calculé une fois)."""
+        if brand not in verdict:
+            rs, key = by_brand.get(brand, []), P.norm(brand)
+            sample = [{"title": r["title"], "price": r["price"], "nwt": P.is_nwt(r["condition"])} for r in rs]
+            sellers = collections.Counter(r["seller_id"] for r in rs if r["seller_id"])
+            verdict[brand] = bool(key in banned or P.filtre_nom(brand, cfg_) or P.imitation(brand, cfg_)
+                                  or P.suspect(sample, cfg_, brand, cote)
+                                  or (len(rs) >= 8 and sellers and sellers.most_common(1)[0][1] > 0.25 * len(rs)))
+        return verdict[brand]
+
     groups = collections.defaultdict(list)
     for r in rows:
         brand = (r["brand"] or "Sans marque").strip()
@@ -613,6 +640,8 @@ def discovery_candidates(con, limit=12, cfg=None, include_big=False):
         groups[(brand, typ)].append(r)
     out = []
     for (brand, typ), rs in groups.items():
+        if len(rs) < 10 or bad(brand):
+            continue
         prices = [float(r["price"]) for r in rs if r["price"] is not None]
         if med(prices) is None or med(prices) < prix_min(cfg):
             continue  # prix affichés trop bas : pas de bénéfice possible
@@ -629,7 +658,18 @@ def discovery_candidates(con, limit=12, cfg=None, include_big=False):
                           60 * min(1, avg_favs / 40)))
         out.append({"brand": brand, "type": typ, "count": len(rs), "avg_favs": avg_favs,
                     "price": med(prices), "score": score})
-    return sorted(out, key=lambda x: (x["score"], x["avg_favs"], x["count"]), reverse=True)[:limit]
+    # Équilibre des catégories : sacs et accessoires comptent moins, et un même type de produit ne prend pas
+    # plus d'un quart des pistes (les sacs à main noyaient les vêtements).
+    for o in out:
+        o["rank"] = o["score"] * (0.5 if o["type"] in P.TYPES_SECONDAIRES else 1.0)
+    out.sort(key=lambda x: (x["rank"], x["avg_favs"], x["count"]), reverse=True)
+    cap, per_type, kept = max(2, limit // 4), collections.Counter(), []
+    for o in out:
+        if per_type[o["type"]] >= cap:
+            continue
+        per_type[o["type"]] += 1
+        kept.append(o)
+    return kept[:limit]
 
 
 def days_between(a, b):
@@ -1509,7 +1549,8 @@ def opportunity_body(con, cfg, include_big=False):
       et les pépites confirmées, lit leur dressing et compte les autres marques qu’ils vendent. Une marque vendue par au
       moins {int(cfg.get("pepite_cooc_min", 3))} vendeurs de goût est mesurée, les plus citées d’abord. Avant toute mesure,
       elle doit exister dans le catalogue officiel Vinted, être vendue par au moins {int(cfg.get("pepite_vendeurs_min", 15))}
-      vendeurs différents, sans vendeur dominant ni stock de neuf avec étiquette (boutique, dropshipping).</p>
+      vendeurs différents, sans vendeur dominant ni stock de neuf avec étiquette (boutique, dropshipping), et sans signe de
+      contrefaçon : nom qui imite une grande marque (« UGG premium »), annonces clonées, même prix partout en neuf.</p>
       {sources_table(pep_sources)}
       <p class="h2s">En complément (10 % des tours), des recherches par mots-clés au-dessus de
       {int(cfg.get("pepite_prix_recherche_min", 40))} €. Chaque recherche est notée selon ce qu’elle rapporte : les plus

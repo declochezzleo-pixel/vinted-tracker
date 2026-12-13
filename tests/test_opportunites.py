@@ -11,14 +11,19 @@ import server as S
 from test_pepites import Base as PepBase
 
 
-def fill(con, brand, price, n=40, sold=20, title="veste homme", tracker="Mon filtre", start=1):
-    """n annonces de la marque, dont `sold` vendues en 1 jour au prix `price`."""
+COULEURS = ("noir", "bleu", "vert", "gris", "brun", "ecru", "kaki", "rouge", "beige", "marine", "camel", "bordeaux")
+
+
+def fill(con, brand, price, n=40, sold=20, title="veste homme", tracker="Mon filtre", start=1, vary=False):
+    """n annonces de la marque, dont `sold` vendues en 1 jour au prix `price`.
+    vary : titres différents (couleurs), comme de vraies annonces d'occasion ; sinon titres identiques au numéro près."""
     now = T.now()
     for i in range(start, start + n):
         is_sold = i - start < sold
+        label = f"{title} {COULEURS[i % len(COULEURS)]}" if vary else title
         con.execute("""INSERT INTO items (id, tracker, domain, title, brand, price, currency, url, first_seen, status, sold_at, favs)
                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (i, tracker, "www.vinted.fr", f"{brand} {title} {i}", brand, price, "EUR", "u",
+                    (i, tracker, "www.vinted.fr", f"{brand} {label} {i}", brand, price, "EUR", "u",
                      T.iso(now - timedelta(days=3)), "sold" if is_sold else "active",
                      T.iso(now - timedelta(days=2)) if is_sold else None, 12))
     con.commit()
@@ -77,11 +82,36 @@ class Tables(unittest.TestCase):
         fill(self.con, "Lowcost", 4, n=30, sold=10, title="t-shirt femme", start=6000)
         cats = {r["name"] for r in S.category_trend_rows(self.con, 12, T.load_config())}
         self.assertNotIn("t-shirt · femme", cats)
-        fill(self.con, "Explo Cheap", 6, n=15, sold=0, title="veste", tracker="__exploration__", start=7000)
-        fill(self.con, "Explo Good", 45, n=15, sold=0, title="veste", tracker="__exploration__", start=8000)
-        fill(self.con, "Nike", 45, n=15, sold=0, title="veste", tracker="__exploration__", start=9000)
+        fill(self.con, "Explo Cheap", 6, n=15, sold=0, title="veste", tracker="__exploration__", start=7000, vary=True)
+        fill(self.con, "Explo Good", 45, n=15, sold=0, title="veste", tracker="__exploration__", start=8000, vary=True)
+        fill(self.con, "Nike", 45, n=15, sold=0, title="veste", tracker="__exploration__", start=9000, vary=True)
         cand = {r["brand"] for r in S.discovery_candidates(self.con, 12, T.load_config())}
         self.assertEqual(cand, {"Explo Good"})
+
+    def test_discovery_skips_fakes_dropshipping_and_balances_categories(self):
+        stamp = T.iso(T.now())
+
+        def add(brand, title, n, start, price=lambda i: 45 + i % 7, seller=lambda i: i, cond="Très bon état"):
+            for i in range(start, start + n):
+                self.con.execute("""INSERT INTO items (id, tracker, domain, title, brand, price, currency, url, first_seen,
+                                    status, favs, seller_id, condition) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                 (i, "__exploration__", "www.vinted.fr", title(i), brand, price(i), "EUR", "u", stamp,
+                                  "active", 12, seller(i), cond))
+        colour = lambda i: COULEURS[i % len(COULEURS)] + " " + COULEURS[(i // 12) % len(COULEURS)]
+        add("UGG premium", lambda i: f"bottes ugg {colour(i)}", 20, 20000)                      # imitation
+        add("Clonex", lambda i: f"Clonex veste mini taille {i % 4}", 20, 21000)                   # annonces clonées
+        add("Dropco", lambda i: f"Dropco pull {colour(i)}", 20, 22000, price=lambda i: 50,
+            cond="Neuf avec étiquette")                                                           # même prix, neuf
+        add("Solo", lambda i: f"Solo veste {colour(i)}", 20, 23000, seller=lambda i: 1 if i % 2 else i)  # un vendeur
+        add("Bonne Veste", lambda i: f"Bonne Veste veste {colour(i)}", 20, 24000)
+        for k in range(6):                                                                         # six marques de sacs
+            add(f"Sacoche {k}", lambda i, k=k: f"Sacoche {k} sac {colour(i)}", 20, 25000 + 100 * k)
+        cand = S.discovery_candidates(self.con, 12, T.load_config())
+        brands = {r["brand"] for r in cand}
+        self.assertFalse(brands & {"UGG premium", "Clonex", "Dropco", "Solo"}, brands)
+        self.assertIn("Bonne Veste", brands)
+        self.assertEqual(sum(1 for r in cand if r["type"] == "sac"), 3, "un type ne prend pas plus d'un quart des pistes")
+        self.assertEqual(cand[0]["brand"], "Bonne Veste", "les sacs passent après les vêtements")
 
     def test_threshold_is_configurable(self):
         T.save_config({"opportunite_prix_min": 3})

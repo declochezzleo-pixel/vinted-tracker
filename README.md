@@ -118,6 +118,15 @@ Les gens qui vendent du Lemaire ou de l'Our Legacy vendent aussi les marques poi
 - **Générique** : un nom de `marques_generiques` (petite, atelier, basic, vintage, made in, fait main, unknown, no name…, en mot entier) ou de moins de 3 caractères, sauf `marques_liste_blanche`.
 - **Non référencée** : Vinted ne connaît pas la marque (recherche dans le catalogue officiel des marques, une requête). Une marque reconnue entre dans le catalogue local (`ref_labels`) avec son identifiant officiel et son nombre exact d'annonces. Vinted ne publie pas la liste complète de ses marques (une seule page par lettre), donc le catalogue local se complète ainsi au fil de l'eau.
 - **Boutique** : dans l'échantillon, moins de `pepite_vendeurs_min` (15) vendeurs distincts, un premier vendeur au-delà de `pepite_part_vendeur_max` (25 %) des annonces, ou plus de la moitié en « neuf avec étiquette » chez 3 vendeurs au plus (revendeur pro, dropshipping).
+- **Contrefaçon / dropshipping** :
+  - nom qui reprend une grande marque ou une marque de référence avec un mot de copie (« UGG premium », « Nike quality », replica, dupe, inspired, 1:1…) ;
+  - annonces clonées : moins de 40 % de titres différents une fois les tailles et les chiffres retirés (le même article photographié une fois, décliné en 36, 37, 38…) ;
+  - au moins 25 % de titres qui parlent de réplique, de « 1:1 » ou de « qualité premium » ;
+  - le même prix sur la moitié des annonces, avec au moins 30 % de neuf avec étiquette ;
+  - plus de 40 % d'annonces de vendeurs professionnels ;
+  - nom qui reprend une grande marque, en neuf, à moins de la moitié de son prix médian vendu dans ta collecte.
+  Les photos ne sont pas comparées pixel par pixel (il faudrait télécharger chaque image) : les titres clonés et les prix identiques en sont l'empreinte.
+- Les pistes « Signal » de l'exploration passent par les mêmes filtres, plus un vendeur au-delà de 25 % des annonces. Sacs, bijoux, montres et lunettes comptent moitié moins, et un même type de produit ne prend pas plus d'un quart des pistes ; les recherches par mots-clés sur ces types passent aussi moins souvent.
 - Toujours exclues : grand public (au-delà de `pepite_offre_max`, ou dans `marques_grand_public`), trop confidentielle (sous `pepite_offre_min`, re-vérifiée plus tard) et trop bon marché (prix médian sous `opportunite_prix_min`).
 - Chaque exclusion garde sa raison, visible dans l'onglet discret « Exclues » de la page, pour vérifier que les filtres ne jettent pas de bonnes marques. Au premier lancement, toutes les marques déjà connues repassent dans ces filtres.
 
