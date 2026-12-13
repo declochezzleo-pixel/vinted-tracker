@@ -5,6 +5,7 @@ Une marque peut venir de quatre sources, de la plus solide à la plus fragile :
   collecte     ventes observées dans les annonces de tes filtres et de l'exploration
   observation  suivie par le moteur des pépites, pas encore assez d'annonces résolues
   signal       vue dans l'exploration publique : offre et favoris seulement, aucune vente mesurée
+  exclue       écartée par les filtres anti-bruit (onglet « Exclues », avec la raison)
 Une marque n'apparaît qu'une fois, sous sa source la plus solide.
 """
 import html
@@ -17,7 +18,8 @@ import pepites as P
 SOURCES = {"pepite": ("Pépite", "Ventes vérifiées sur un échantillon suivi, offre mesurée sur Vinted"),
            "collecte": ("Vendue dans ta collecte", "Ventes observées dans les annonces collectées"),
            "observation": ("En observation", "Suivie : pas encore assez d'annonces vendues ou résolues pour conclure"),
-           "signal": ("Signal", "Repérée dans l'exploration : offre et favoris, aucune vente mesurée")}
+           "signal": ("Signal", "Repérée dans l'exploration : offre et favoris, aucune vente mesurée"),
+           "exclue": ("Exclue", "Écartée par les filtres anti-bruit avant toute mesure")}
 
 
 def esc(x):
@@ -41,7 +43,14 @@ def rarity(supply, cfg):
     return max(0.0, min(1.0, (hi - math.log1p(supply)) / (hi - lo))) if hi > lo else None
 
 
-def unify(con, cfg, mine, big, pmin, rows, candidates, pep, pep_watch):
+def _pep_extra(m):
+    """Champs communs aux pépites et aux marques en observation : vendeurs, sources, composantes du score."""
+    return {"cooc_n": m.get("cooc_n") or 0, "via": m.get("via") or [], "sellers": m.get("sellers"),
+            "components": m.get("components") or [], "low_conf": bool(m.get("low_confidence")),
+            "resolved": m.get("resolved"), "pep": True}
+
+
+def unify(con, cfg, mine, big, pmin, rows, candidates, pep, pep_watch, excluded=()):
     """Liste unique de marques, sans celles de tes filtres, des grandes marques ni des trop bon marché."""
     supply = {r["key"]: r for r in con.execute("SELECT key, supply, supply_exact, brand_id FROM pep_brands")}
     out = {}
@@ -58,7 +67,7 @@ def unify(con, cfg, mine, big, pmin, rows, candidates, pep, pep_watch):
                          "price": m["price"], "price_low": m["price_low"], "price_high": m["price_high"],
                          "price_kind": "vendu" if m["price_reliable"] else None, "listed": m.get("listed"),
                          "supply": m["supply"], "supply_exact": m["supply_exact"], "favs": m["favs"],
-                         "confidence": m["confidence"], "brand_id": m["brand_id"]}
+                         "confidence": m["confidence"], "brand_id": m["brand_id"], **_pep_extra(m)}
     for r in rows:
         if r["kind"] != "marque" or not keep(r["name"]):
             continue
@@ -81,7 +90,7 @@ def unify(con, cfg, mine, big, pmin, rows, candidates, pep, pep_watch):
                          "price_kind": "affiché" if m.get("listed") is not None else None,
                          "supply": m["supply"], "supply_exact": m["supply_exact"], "favs": m["favs"],
                          "confidence": m["confidence"], "brand_id": m["brand_id"], "needed": m["needed"],
-                         "tracked": m["tracked"]}
+                         "tracked": m["tracked"], **_pep_extra(m)}
     by_brand = {}
     for c in candidates:
         by_brand.setdefault(c["brand"], []).append(c)
@@ -100,7 +109,15 @@ def unify(con, cfg, mine, big, pmin, rows, candidates, pep, pep_watch):
                     "supply_exact": bool(s["supply_exact"]) if s else True, "favs": favs,
                     "confidence": min(100, round(100 * min(1, count / 40))), "brand_id": s["brand_id"] if s else None,
                     "types": sorted({c["type"] for c in cs})}
-    rank = {"pepite": 0, "collecte": 1, "observation": 2, "signal": 3}
+    for x in excluded:
+        if x["key"] in out:
+            continue
+        out[x["key"]] = {"name": x["name"], "source": "exclue", "score": None, "demand": None, "rate": None, "sold": 0,
+                         "observed": None, "days": None, "price": None, "price_low": None, "price_high": None,
+                         "price_kind": None, "supply": x["supply"], "supply_exact": x["supply_exact"], "favs": None,
+                         "confidence": None, "brand_id": x["brand_id"], "reason": x["reason"], "status": x["status"],
+                         "cooc_n": x["cooc_n"]}
+    rank = {"pepite": 0, "collecte": 1, "observation": 2, "signal": 3, "exclue": 4}
     res = []
     for key, b in out.items():
         b["key"] = key
@@ -115,6 +132,7 @@ def unify(con, cfg, mine, big, pmin, rows, candidates, pep, pep_watch):
 def render(cfg, brands, counts, pmin, include_big, secondary_html, primary_html=""):
     data = json.dumps(brands, ensure_ascii=False, default=str).replace("</", "<\\/")
     n = {k: sum(1 for b in brands if b["source"] == k) for k in SOURCES}
+    n_all = len(brands) - n["exclue"]
     best = next((b for b in brands if b["source"] == "pepite"), None)
     toggle = ('<a class="lk" href="/opportunities">Masquer les grandes marques</a>' if include_big else
               '<a class="lk" href="/opportunities?grandes=1">Afficher aussi les grandes marques</a>')
@@ -142,11 +160,12 @@ def render(cfg, brands, counts, pmin, include_big, secondary_html, primary_html=
     </div>
     <div class="op-tools">
       <div class="tabs" role="tablist" id="optabs">
-        <button data-f="all" aria-selected="true">Toutes <span>{len(brands)}</span></button>
+        <button data-f="all" aria-selected="true">Toutes <span>{n_all}</span></button>
         <button data-f="pepite" aria-selected="false">Pépites <span>{n['pepite']}</span></button>
         <button data-f="collecte" aria-selected="false">Collecte <span>{n['collecte']}</span></button>
         <button data-f="observation" aria-selected="false">Observation <span>{n['observation']}</span></button>
-        <button data-f="signal" aria-selected="false">Signaux <span>{n['signal']}</span></button></div>
+        <button data-f="signal" aria-selected="false">Signaux <span>{n['signal']}</span></button>
+        <button data-f="exclue" aria-selected="false" class="op-excl" title="Marques écartées par les filtres, avec la raison">Exclues <span>{n['exclue']}</span></button></div>
       <input id="opq" type="search" placeholder="Rechercher une marque…" aria-label="Rechercher une marque">
       <select id="opsort" aria-label="Trier"><option value="score">Meilleur score</option><option value="demand">Plus demandées</option>
         <option value="rarity">Plus rares</option><option value="price">Prix le plus haut</option><option value="speed">Vente la plus rapide</option></select>
@@ -169,7 +188,7 @@ const pct=x=>x==null?'—':Math.round(x*100)+' %';
 const days=x=>x==null?'—':(x<1?Math.max(1,Math.round(x*24))+' h':(Math.round(x*10)/10).toString().replace('.',',')+' j');
 const num=x=>x==null?'—':Math.round(x).toLocaleString('fr-FR');
 let F='all',Q='',S='score',PMIN=+($('#opp')?.value||0),SEL=null;
-function visible(){return D.filter(b=>(F==='all'||b.source===F)&&(!Q||b.name.toLowerCase().includes(Q))
+function visible(){return D.filter(b=>(F==='all'?b.source!=='exclue':b.source===F)&&(!Q||b.name.toLowerCase().includes(Q))
   &&(b.price==null||b.price>=PMIN)).sort((a,c)=>{
   const k={score:x=>x.score??-1,demand:x=>x.demand??x.rate??-1,rarity:x=>x.rarity??-1,price:x=>x.price??-1,speed:x=>x.days==null?-1e9:-x.days}[S];
   return k(c)-k(a);});}
@@ -179,7 +198,25 @@ function ring(v,cls){const r=22,C=2*Math.PI*r,f=v==null?0:Math.max(0,Math.min(1,
   <text x="28" y="32" text-anchor="middle">${v==null?'…':v}</text></svg>`;}
 function bar(v,label,val){const w=v==null?0:Math.max(3,Math.min(100,v*100));
   return `<div class="ob"><span>${label}</span><i><b style="width:${w}%"></b></i><em>${val}</em></div>`;}
-function card(b){
+function post(action,key,label,cls,confirmTxt){return `<form method="post" action="${action}"${confirmTxt?` onsubmit="return confirm('${e(confirmTxt)}')"`:''}>
+  <input type="hidden" name="key" value="${e(key)}"><button class="btn ${cls}" type="submit">${label}</button></form>`;}
+function viaLine(b){if(!b.pep)return '';
+  const who=b.cooc_n?`Vendue par ${b.cooc_n} vendeur${b.cooc_n>1?'s':''} de goût`:(b.sellers?`Vendue par ${b.sellers} vendeurs`:'');
+  const src=(b.via||[]).length?` · trouvée via vendeurs de ${e(b.via.join(', '))}`:'';
+  return who||src?`<div class="ovia">${who}${src}</div>`:'';}
+function comps(b,full){const L=(b.components||[]);if(!L.length)return '';
+  if(!full)return `<div class="ocomp">${L.map(c=>`<span title="${e(c.detail)}">${e(c.label)} <b>${c.key==='rarete'?'+'+String(c.points).replace('.',','):Math.round(c.value*100)}</b></span>`).join('')}</div>`;
+  return `<table class="ocomp-t"><tbody>${L.map(c=>`<tr><td>${e(c.label)}</td><td class="n">${c.weight==null?'':c.weight}</td>
+   <td class="n"><b>${c.key==='rarete'?'+':''}${String(c.points).replace('.',',')}</b></td><td>${e(c.detail)}</td></tr>`).join('')}</tbody></table>
+   <p class="h2s">Poids réglables dans config.json (pepite_poids). Colonne 2 : poids, colonne 3 : points apportés au score.</p>`;}
+function feedback(b){if(!b.pep)return '';
+  return `<div class="ofb">${post('/pepites/reference',b.key,'Ajouter aux références','')}${post('/pepites/rejeter',b.key,'Ce n’est pas une bonne marque','dan','Exclure '+b.name+' et baisser la note des vendeurs qui l’ont fait remonter ?')}</div>`;}
+function excl(b){return `<article class="ocard exclue" data-k="${e(b.key)}" tabindex="0">
+   <header><div><h3>${e(b.name)}</h3><span class="osrc exclue">${e(({non_reference:'Non référencée',boutique:'Boutique',generique:'Générique',rejetee:'Rejetée'})[b.status]||'Exclue')}</span></div></header>
+   <div class="onote">${e(b.reason||'')}</div>
+   ${b.cooc_n?`<div class="ovia">Vendue par ${b.cooc_n} vendeur(s) de goût</div>`:''}
+   <footer><a class="btn" href="${e(b.vinted)}" target="_blank" rel="noopener">Vinted ↗</a></footer></article>`;}
+function card(b){if(b.source==='exclue')return excl(b);
   const price=b.price==null?'prix non fiable':`${eur(b.price)}<small>${b.price_kind==='affiché'?' affiché':' vendu'}</small>`;
   const extra=b.source==='observation'?`<div class="onote">${b.needed ? `Encore ${b.needed} annonce(s) à suivre pour atteindre le seuil de volume` : 'Les ventes rapides ou le niveau de prix restent insuffisants'}</div>`:
     b.source==='signal'?`<div class="onote">${e((b.types||[]).join(', '))} · aucune vente mesurée</div>`:'';
@@ -190,7 +227,8 @@ function card(b){
    ${bar(b.rarity,'Rareté',b.supply==null?'offre ?':num(b.supply)+(b.supply_exact?'':' ≈')+' ann.')}
    <div class="ostats"><div><b>${price}</b><span>prix médian</span></div><div><b>${days(b.days)}</b><span>délai de vente</span></div>
    <div><b>${b.favs==null?'—':String(Math.round(b.favs*10)/10).replace('.',',')}</b><span>favoris / annonce</span></div></div>
-   ${extra}
+   ${viaLine(b)}${comps(b,false)}${b.low_conf&&b.source==='pepite'?`<div class="onote lowc">Confiance faible : ${b.resolved} annonces résolues (moins de 40)</div>`:''}
+   ${extra}${feedback(b)}
    <footer><a class="btn pri" href="${e(b.create)}">Créer le filtre</a><a class="btn" href="${e(b.vinted)}" target="_blank" rel="noopener">Vinted ↗</a></footer>
   </article>`;}
 function map(list){
@@ -216,12 +254,13 @@ function detail(b){const el=$('#opdetail');if(!b){el.innerHTML='<p class="h2s">C
    <div><b>${days(b.days)}</b><span>délai médian</span></div><div><b>${b.price==null?'—':eur(b.price)}</b><span>prix médian ${b.price_kind||''}</span></div>
    <div><b>${num(b.supply)}${b.supply_exact===false?' ≈':''}</b><span>annonces sur Vinted</span></div><div><b>${b.confidence??'—'} %</b><span>confiance</span></div></div>
    ${range}
-   <p class="h2s">${b.sold??0} vendue(s) sur ${b.observed??0} annonce(s) observée(s).</p>
+   <p class="h2s">${b.sold??0} vendue(s) sur ${b.observed??0} annonce(s) observée(s).${b.low_conf?' <b>Confiance faible</b> (moins de 40 annonces résolues).':''}</p>
+   ${viaLine(b)}${b.source==='exclue'?`<p class="h2s"><b>Exclue :</b> ${e(b.reason||'')}</p>`:''}${comps(b,true)}${feedback(b)}
    <div class="formact"><a class="btn pri" href="${e(b.create)}">Créer le filtre</a><a class="btn" href="${e(b.vinted)}" target="_blank" rel="noopener">Voir sur Vinted ↗</a></div>`;}
 function select(k){SEL=SEL===k?null:k;draw();detail(D.find(b=>b.key===SEL));
   const c=document.querySelector(`.ocard[data-k="${CSS.escape(k)}"]`);if(c&&SEL)c.scrollIntoView({block:'nearest',behavior:'smooth'});}
 function draw(){const L=visible();$('#opcards').innerHTML=L.map(card).join('');$('#opempty').hidden=!!L.length;$('#opmap').innerHTML=map(L);
-  $$('[data-k]').forEach(n=>{n.onclick=ev=>{if(ev.target.closest('a'))return;select(n.dataset.k);};
+  $$('[data-k]').forEach(n=>{n.onclick=ev=>{if(ev.target.closest('a,button,form'))return;select(n.dataset.k);};
    n.onkeydown=ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();select(n.dataset.k);}};});}
 $$('#optabs [data-f]').forEach(t=>t.onclick=()=>{F=t.dataset.f;$$('#optabs [data-f]').forEach(x=>x.setAttribute('aria-selected',x===t));draw();});
 $$('.op-k').forEach(k=>k.onclick=()=>{const t=document.querySelector(`#optabs [data-f="${k.dataset.src}"]`);if(t)t.click();});
@@ -281,6 +320,14 @@ cursor:pointer;transition:transform .15s,border-color .15s,box-shadow .15s;anima
 .ostats b{display:block;font-size:13.5px;color:#fff;white-space:nowrap}.ostats b small{font-size:10px;color:var(--mute);font-weight:500}
 .ostats span{font-size:10.5px;color:var(--mute)}
 .onote{font-size:11.5px;color:var(--mute);border-top:1px dashed var(--line2);padding-top:8px}
+.onote.lowc{color:var(--warn)}
+.ovia{font-size:11.5px;color:var(--ink)}
+.ocomp{display:flex;flex-wrap:wrap;gap:4px}.ocomp span{font-size:10.5px;color:var(--mute);background:#13161d;border-radius:6px;padding:2px 6px}
+.ocomp b{color:var(--ink);font-weight:650}
+.ocomp-t{width:100%;font-size:12px;margin:8px 0}.ocomp-t td{padding:3px 6px;vertical-align:top}
+.ofb{display:flex;gap:6px;flex-wrap:wrap}.ofb form{margin:0}.ofb .btn{font-size:11.5px;padding:5px 8px}
+.ocard.exclue{opacity:.85}.osrc.exclue{background:#2b1d1d;color:var(--mute)}
+#optabs .op-excl{opacity:.7}
 .ocard footer{display:flex;gap:8px;margin-top:auto}.ocard footer .btn{flex:1;justify-content:center;font-size:12.5px;padding:8px}
 .op-more{margin-top:8px}.op-more>summary{cursor:pointer;font-weight:650;color:#fff;padding:10px 0;list-style:none}
 .op-more>summary::-webkit-details-marker{display:none}.op-more>summary:before{content:"▸ ";color:var(--mute)}

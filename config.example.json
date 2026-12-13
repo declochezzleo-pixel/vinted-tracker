@@ -34,12 +34,31 @@
   "pepite_verifs_par_tour": 3,
   "pepite_verif_heures": 8,
   "pepite_rafraichir_heures": 12,
-  "pepite_resolues_min": 10,
+  "pepite_resolues_min": 25,
   "pepite_ventes_prix": 8,
   "pepite_offre_min": 300,
   "pepite_remesure_jours": 14,
   "pepite_pages_max": 5,
   "pepite_requete_pause_h": 3,
   "pepite_exploration": 1.0,
-  "opportunite_prix_min": 25
+  "opportunite_prix_min": 25,
+  "pepite_confiance_min": 40,
+  "pepite_cooc_min": 3,
+  "pepite_vendeurs_min": 15,
+  "pepite_part_vendeur_max": 0.25,
+  "pepite_prix_recherche_min": 40,
+  "pepite_rotation": {
+    "verification": 35,
+    "dressing": 30,
+    "mesure": 25,
+    "mots_cles": 10
+  },
+  "pepite_poids": {
+    "demande": 30,
+    "vitesse": 10,
+    "argent": 20,
+    "prix": 10,
+    "prime": 5,
+    "gout": 25
+  }
 }

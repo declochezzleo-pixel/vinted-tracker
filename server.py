@@ -154,11 +154,23 @@ def pepite_worker(stop, factory=None):
             res = P.run_once(con, cfg, factory=factory)
             if res.get("error"):
                 log(f"Pépites : {res['error']} (pause)")
-            elif res.get("action") == "mesure":
+            elif res.get("action") in ("mesure", "identite"):
                 verdict = {"grand_public": "grand public, exclue", "observation": "mise en observation",
                            "trop_bon_marche": "trop bon marché, exclue", "confidentielle": "trop confidentielle",
-                           "introuvable": "introuvable"}.get(res["status"], res["status"])
-                log(f"Pépites : « {res['brand']} » {res['supply']} annonces sur Vinted → {verdict}")
+                           "introuvable": "introuvable", "non_reference": "inconnue du catalogue Vinted, exclue",
+                           "boutique": "boutique, exclue", "candidat": "marque officielle, à mesurer"
+                           }.get(res["status"], res["status"])
+                offre = f" {res['supply']} annonces sur Vinted" if res.get("supply") is not None else ""
+                why = f" ({res['reason']})" if res.get("reason") else ""
+                log(f"Pépites : « {res['brand']} »{offre} → {verdict}{why}")
+            elif res.get("action") == "vendeurs":
+                log(f"Pépites : vendeurs de « {res['brand']} » p.{res['page']} → {res['new']} nouveau(x) vendeur(s)")
+            elif res.get("action") == "dressing":
+                log(f"Pépites : dressing de {res['seller'] or 'un vendeur'} → {res['brands']} marque(s), "
+                    f"{res['new']} nouvelle(s)")
+            elif res.get("action") == "verification_marque":
+                log(f"Pépites : « {res['brand']} » vérifiée en {res['pages']} page(s) : {res['present']} en vente "
+                    f"sans requête, {res['checked']} page(s) d'annonce ouverte(s)")
             elif res.get("action") == "decouverte" and res.get("new"):
                 log(f"Pépites : recherche « {res['query']} » p.{res['page']} → {res['new']} nouvelle(s) marque(s) "
                     f"({', '.join(res['brands'])}{'…' if res['new'] > len(res['brands']) else ''})")
@@ -1445,6 +1457,13 @@ def opportunity_body(con, cfg, include_big=False):
         return ('<div class="table-scroll"><table><thead><tr><th>Recherche</th><th class="n">Passages</th>'
                 '<th class="n">Nouvelles marques</th><th class="n">En observation</th><th class="n">Pépites</th>'
                 '<th class="n">Prochaine page</th></tr></thead><tbody>' + trs + "</tbody></table></div>")
+    def sources_table(data):
+        if not data:
+            return ''
+        trs = "".join(f'<tr><td><b>{esc(q["name"])}</b></td><td class="n">{q["runs"]}</td>'
+                      f'<td class="n"><b>{q["sellers_new"]}</b></td></tr>' for q in data)
+        return ('<div class="table-scroll"><table><thead><tr><th>Marque source</th><th class="n">Recherches</th>'
+                '<th class="n">Vendeurs trouvés</th></tr></thead><tbody>' + trs + "</tbody></table></div>")
     def category_table(data):
         if not data:
             return '<div class="empty">Pas encore assez de données par catégorie. L’exploration continue.</div>'
@@ -1452,13 +1471,22 @@ def opportunity_body(con, cfg, include_big=False):
                       f'<td class="n">{pct(r["rate"])}</td><td class="n">{duration(r["days"])}</td><td class="n">{eur(r["price"])}</td></tr>' for r in data)
         return '<div class="table-scroll"><table><thead><tr><th>Catégorie / public</th><th class="n">Ventes / annonces</th><th class="n">Taux observé</th><th class="n">Délai médian</th><th class="n">Prix vendu médian</th></tr></thead><tbody>'+trs+'</tbody></table></div>'
     pep, pep_watch, pep_counts = P.ranking(con, cfg, 20)
+    pep_excl = P.excluded(con, 150)
+    pep_sources = P.top_sources(con, cfg, 8)
     offre_max_txt = f"{int(cfg.get('pepite_offre_max', 15000)):,}".replace(",", "\u202f")  # hors f-string : Python 3.11
     offre_min_txt = f"{int(cfg.get('pepite_offre_min', 300)):,}".replace(",", "\u202f")
     pep_queries = P.top_queries(con, cfg, 8)
     # Marques d'abord : une liste unique, sans tes filtres, sans grandes marques ni trop bon marché.
     big = set() if include_big else big_brands(con, cfg)
-    brands = UO.unify(con, cfg, FilterBrands(con), big, prix_min(cfg), rows, candidates, pep, pep_watch)
-    counts = (f"Recherche continue : {pep_counts.get('recherches', 0)} recherches ({pep_counts.get('passages', 0)} passages) · "
+    brands = UO.unify(con, cfg, FilterBrands(con), big, prix_min(cfg), rows, candidates, pep, pep_watch, pep_excl)
+    excl_n = sum(pep_counts.get(k, 0) for k in P.EXCLUES)
+    counts = (f"Découverte par les vendeurs : {pep_counts.get('dressings', 0)} dressings lus sur "
+              f"{pep_counts.get('vendeurs', 0)} vendeurs repérés ({pep_counts.get('vendeurs_gout', 0)} de goût) · "
+              f"vérification par marque : {pep_counts.get('verif_sans_requete', 0)} annonces confirmées en "
+              f"{pep_counts.get('verif_pages', 0)} recherches, {pep_counts.get('economisees', 0)} requêtes économisées "
+              f"({pep_counts.get('verif_individuelles', 0)} pages d'annonce ouvertes) · {excl_n} marques exclues "
+              f"(non référencées, boutiques, génériques) · "
+              f"Mots-clés : {pep_counts.get('recherches', 0)} recherches ({pep_counts.get('passages', 0)} passages) · "
               f"{pep_counts.get('observation', 0)} marques suivies · {pep_counts.get('grand_public', 0)} grand public · "
               f"{pep_counts.get('confidentielle', 0)} trop confidentielles · {pep_counts.get('trop_bon_marche', 0)} trop bon marché · "
               f"{pep_counts.get('annonces', 0)} annonces suivies, {pep_counts.get('verifiees', 0)} vérifiées · "
@@ -1470,11 +1498,16 @@ def opportunity_body(con, cfg, include_big=False):
     <details class="card op-more"><summary>Mots-clés à tester</summary>
       <p class="h2s">Termes qui reviennent dans les annonces vendues.</p>{table(words)}</details>
     <details class="card op-more"><summary>Comment l’outil cherche de nouvelles marques</summary>
-      <p class="h2s">En continu, une recherche à la fois. Chaque recherche est notée selon ce qu’elle rapporte (nouvelles
-      marques, marques en observation, pépites) : les plus productives repassent plus souvent, les autres restent essayées.
-      Chaque passage lit la page suivante (jusqu’à {int(cfg.get("pepite_pages_max", 5))}), là où apparaissent les marques moins
-      fréquentes. Quand une marque devient prometteuse, sa catégorie Vinted devient une nouvelle recherche pour trouver ses
-      voisines.</p>{queries_table(pep_queries)}</details>'''
+      <p class="h2s">Surtout par les vendeurs : l’outil repère qui vend tes marques de référence (Our Legacy, Lemaire…)
+      et les pépites confirmées, lit leur dressing et compte les autres marques qu’ils vendent. Une marque vendue par au
+      moins {int(cfg.get("pepite_cooc_min", 3))} vendeurs de goût est mesurée, les plus citées d’abord. Avant toute mesure,
+      elle doit exister dans le catalogue officiel Vinted, être vendue par au moins {int(cfg.get("pepite_vendeurs_min", 15))}
+      vendeurs différents, sans vendeur dominant ni stock de neuf avec étiquette (boutique, dropshipping).</p>
+      {sources_table(pep_sources)}
+      <p class="h2s">En complément (10 % des tours), des recherches par mots-clés au-dessus de
+      {int(cfg.get("pepite_prix_recherche_min", 40))} €. Chaque recherche est notée selon ce qu’elle rapporte : les plus
+      productives repassent plus souvent. Chaque passage lit la page suivante (jusqu’à {int(cfg.get("pepite_pages_max", 5))}).
+      </p>{queries_table(pep_queries)}</details>'''
     primary = f"""
     <section class="card"><h2>Produits précis qui se vendent</h2>
       <p class="h2s">Ventes détectées sous {NICHE_WINDOW_DAYS * 24} h sur des annonces uniques observées pour la première fois il y a {NICHE_WINDOW_DAYS} à 30 jours.
@@ -2606,6 +2639,22 @@ class Handler(BaseHTTPRequestHandler):
             ref = urlparse(self.headers.get("Referer") or "")
             back = "/filters" if ref.path == "/filters" else f"/t?name={quote(name)}"
             return self.redirect(back)
+        if self.path in ("/pepites/reference", "/pepites/rejeter"):
+            key = f.get("key", "")
+            try:
+                con = T.db()
+                try:
+                    name = (P.add_reference if self.path == "/pepites/reference" else P.reject)(con, key)
+                finally:
+                    con.close()
+            except Exception:
+                return self.redirect("/opportunities", "Base occupée, réessaie.", "err")
+            if not name:
+                return self.redirect("/opportunities", "Marque introuvable.", "err")
+            msg = (f"« {name} » ajoutée aux marques de référence : ses vendeurs serviront à découvrir d’autres marques."
+                   if self.path == "/pepites/reference" else
+                   f"« {name} » exclue. Les vendeurs qui l’ont fait remonter comptent moins.")
+            return self.redirect("/opportunities", msg)
         if self.path == "/run":
             if not STATE["running"]:
                 WAKE.set()

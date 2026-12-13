@@ -78,11 +78,32 @@ DEFAULT_CONFIG = {
     "pepite_requete_pause_h": 3,     # découverte : délai minimal avant de relancer la même recherche
     "pepite_exploration": 1.0,       # découverte : part d'essai des recherches peu tentées (0 = que les meilleures)
     "pepite_vues_min": 3,            # annonces vues avant de mesurer une marque
-    "pepite_verifs_par_tour": 3,     # pages d'annonces vérifiées par tour
+    "pepite_verifs_par_tour": 3,     # pages d'annonces vérifiées une par une par tour (méthode de secours)
     "pepite_verif_heures": 8,        # délai avant de vérifier une annonce suivie (puis entre deux vérifications)
     "pepite_rafraichir_heures": 12,  # rafraîchissement de l'échantillon d'une marque en observation
-    "pepite_resolues_min": 10,       # annonces « résolues » (vendues, retirées ou > 7 j) avant de classer
+    "pepite_resolues_min": 25,       # annonces « résolues » (vendues, retirées ou > 7 j) avant de classer
+    "pepite_confiance_min": 40,      # en dessous de N annonces résolues : « confiance faible »
     "pepite_ventes_prix": 8,         # ventes minimum pour afficher un prix de vente
+    "pepite_cooc_min": 3,            # vendeurs « de goût » distincts minimum avant de mesurer une marque
+    "pepite_vendeurs_min": 15,       # vendeurs distincts minimum dans l'échantillon (sinon « boutique »)
+    "pepite_part_vendeur_max": 0.25, # part maximale des annonces chez le premier vendeur
+    "pepite_prix_recherche_min": 40, # prix minimum des recherches de découverte (mots-clés, vendeurs)
+    "pepite_relire_dressing_jours": 30,  # un dressing déjà lu est relu après N jours
+    "pepite_source_pause_h": 12,     # délai avant de rechercher à nouveau les vendeurs d'une même marque
+    "pepite_rotation": {"verification": 35, "dressing": 30, "mesure": 25, "mots_cles": 10},
+    # Marques de goût : leurs vendeurs servent à découvrir les pépites (liste modifiable).
+    "marques_reference": [
+        "Our Legacy", "Auralee", "Lemaire", "Kapital", "Needles", "Engineered Garments", "Visvim",
+        "Yohji Yamamoto", "Maison Margiela", "Comme des Garçons", "Acne Studios", "Undercover", "Issey Miyake",
+        "Ann Demeulemeester", "Jil Sander", "Rick Owens", "Stüssy", "Arc'teryx Veilance", "Margaret Howell", "A.P.C."],
+    # Noms qui ne désignent pas une marque : jamais mesurés (mot entier, ex. « Atelier Noir »).
+    "marques_generiques": [
+        "petite", "petit", "atelier", "basic", "basics", "vintage", "made in", "handmade", "hand made", "fait main",
+        "fait maison", "home made", "homemade", "unknown", "inconnu", "inconnue", "autre", "autres", "no name",
+        "noname", "sans marque", "sans nom", "generic", "générique", "artisanal", "artisanale", "création",
+        "creation", "créateur", "créatrice", "boutique", "fashion", "shop", "store"],
+    "marques_liste_blanche": [],     # noms courts ou génériques à garder quand même
+    "pepite_poids": {"demande": 30, "vitesse": 10, "argent": 20, "prix": 10, "prime": 5, "gout": 25},
     # Achat automatique : volontairement désactivé tant que l'utilisateur ne l'active pas.
     "purchase_enabled": False,
     "purchase_poll_seconds": 2,
@@ -379,6 +400,16 @@ class Vinted:
 
     def page(self, path):
         return self._request(self.base + path)
+
+    def brands(self, keyword):
+        """Marques officielles Vinted dont le nom ressemble à `keyword` (10 au plus) : id, titre, nombre
+        d'annonces exact (sans le plafond de 960 de la recherche) et favoris."""
+        return self._request(self.base + "/api/v2/brands", params={"keyword": keyword}, api=True)
+
+    def wardrobe(self, user_id, page=1, per_page=96):
+        """Dressing public d'un vendeur : ses annonces en ligne, avec le nom de marque de chacune."""
+        return self._request(f"{self.base}/api/v2/wardrobe/{int(user_id)}/items",
+                             params={"page": page, "per_page": per_page, "order": "relevance"}, api=True)
 
 
 _clients = {}
