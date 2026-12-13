@@ -103,7 +103,9 @@ class Tables(unittest.TestCase):
         self.assertEqual(names, {"Fulsap"})
         self.assertIn("d’au moins 25 €", html)
         self.assertIn("Afficher aussi les grandes marques", html)
-        self.assertLess(html.index("Produits précis qui se vendent"), html.index('id="opcards"'))
+        self.assertLess(html.index('class="rt-kpis"'), html.index('id="opcards"'), "chiffres clés en haut")
+        self.assertLess(html.index('id="opcards"'), html.index("Ventes récentes"), "pépites en premier")
+        self.assertLess(html.index("Ventes récentes"), html.index("Tendances marque × catégorie"))
         big = {b["name"] for b in op_data(self.get("/opportunities?grandes=1"))}
         self.assertEqual(big, {"Fulsap", "Ralph Lauren", "Barbour", "Schott"})
         self.assertNotIn("Cheapo", big)

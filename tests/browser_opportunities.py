@@ -71,7 +71,6 @@ def main():
         ctx = run.new_context(b, viewport={"width": 1400, "height": 1000})
         page = run.page = ctx.new_page()
         page.goto(base + "/opportunities")
-        page.locator("details.op-more", has_text="Explorer les marques").locator("summary").first.click()
         names = page.locator("#opcards .ocard h3").all_inner_texts()
         check("marques en cartes, pépites en tête", names[:2] == ["Fulsap", "Noirmont"], str(names))
         check("grande marque absente", "Gros" not in names, str(names))

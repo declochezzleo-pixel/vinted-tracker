@@ -55,9 +55,17 @@ def unify(con, cfg, mine, big, pmin, rows, candidates, pep, pep_watch, excluded=
     supply = {r["key"]: r for r in con.execute("SELECT key, supply, supply_exact, brand_id FROM pep_brands")}
     out = {}
 
+    banned = {x["key"] for x in excluded}
+    try:
+        banned |= {r[0] for r in con.execute(f"""SELECT key FROM pep_brands WHERE status IN
+                                                ({','.join('?' * len(P.EXCLUES))})""", P.EXCLUES)}
+    except Exception:
+        pass
+
     def keep(name):
         key = P.norm(name)
-        return key and key != "sans marque" and key not in big and name not in mine and key not in out
+        return (key and key != "sans marque" and key not in big and name not in mine and key not in out
+                and key not in banned)
 
     for m in pep:
         if not keep(m["name"]):
@@ -129,35 +137,58 @@ def unify(con, cfg, mine, big, pmin, rows, candidates, pep, pep_watch, excluded=
     return res
 
 
-def render(cfg, brands, counts, pmin, include_big, secondary_html, primary_html=""):
+def _eur(x):
+    return "—" if x is None else f"{x:,.0f} €".replace(",", "\u202f")
+
+
+def _num(x):
+    return f"{int(x or 0):,}".replace(",", "\u202f")
+
+
+def _days(x):
+    if x is None:
+        return "—"
+    return f"{max(1, round(x * 24))} h" if x < 1 else f"{x:.1f} j".replace(".", ",")
+
+
+def sales_feed(sales):
+    """Ventes récentes : une carte par vente détectée (photo, marque, prix, délai)."""
+    if not sales:
+        return '<div class="empty">Aucune vente détectée ces 7 derniers jours.</div>'
+    labels = {"pepite": "Pépite", "observation": "Observation", "collecte": "Collecte"}
+    cards = []
+    for v in sales:
+        img = (f'<img src="{esc(v["photo"])}" alt="" loading="lazy">' if v.get("photo") else "")
+        cards.append(f'''<a class="rt-sale" href="{esc(v["url"] or "#")}" target="_blank" rel="noopener">
+          <div class="rt-ph">{img}<span class="rt-tag {v["source"]}">{labels[v["source"]]}</span></div>
+          <div class="rt-sb"><b>{esc(v["brand"])}</b><span>{esc(v["title"] or "")}</span>
+          <div class="rt-sf"><em>{_eur(v["price"])}</em><small>vendue en {_days(v["days"])}</small></div></div></a>''')
+    return '<div class="rt-feed">' + "".join(cards) + "</div>"
+
+
+def render(cfg, brands, counts, pmin, include_big, secondary_html, primary_html="", head=None, sales=()):
     data = json.dumps(brands, ensure_ascii=False, default=str).replace("</", "<\\/")
     n = {k: sum(1 for b in brands if b["source"] == k) for k in SOURCES}
     n_all = len(brands) - n["exclue"]
-    best = next((b for b in brands if b["source"] == "pepite"), None)
+    head = head or {}
     toggle = ('<a class="lk" href="/opportunities">Masquer les grandes marques</a>' if include_big else
               '<a class="lk" href="/opportunities?grandes=1">Afficher aussi les grandes marques</a>')
-    return f"""<div class="top"><div><h1>Opportunités</h1>
-      <p class="sub">Marques <b>absentes de tes filtres</b>, un peu connues mais pas grand public, avec un prix médian
+    return f"""<div class="opx">
+    <div class="top"><div><h1>Opportunités</h1>
+      <p class="sub">Les marques pointues qui se vendent, <b>absentes de tes filtres</b>, avec un prix médian
       d’au moins {pmin:.0f} €. {'Grandes marques incluses.' if include_big else 'Grandes marques exclues.'} {toggle}</p></div>
       <a class="btn" href="/filters/new">+ Créer un filtre</a></div>
-    {primary_html}
-    <details class="card op-more"><summary>Explorer les marques et les signaux</summary>
-    <div class="kpis opk">
-      <button class="kpi op-k" data-src="pepite"><span>Pépites confirmées</span><b>{n['pepite']}</b><small>Demande et niveau de prix vérifiés</small></button>
-      <button class="kpi op-k" data-src="collecte"><span>Vendues dans ta collecte</span><b>{n['collecte']}</b><small>ventes observées</small></button>
-      <button class="kpi op-k" data-src="observation"><span>En observation</span><b>{n['observation']}</b><small>mesure en cours</small></button>
-      <button class="kpi op-k" data-src="signal"><span>Signaux</span><b>{n['signal']}</b><small>offre et favoris</small></button>
-      <div class="kpi hl"><span>Meilleure marque</span><b>{esc(best['name']) if best else '—'}</b>
-        <small>{(str(best['score']) + '/100 · ' + esc(best['source_label'])) if best else 'pas encore de mesure'}</small></div>
+    <div class="rt-kpis">
+      <div class="rt-kpi"><span>Pépites confirmées</span><b>{head.get("pepites", n["pepite"])}</b>
+        <small>{head.get("observation", n["observation"])} marques en observation</small></div>
+      <div class="rt-kpi"><span>Ventes détectées · 7 j</span><b>{_num(head.get("ventes", 0))}</b>
+        <small>pépites et collecte</small></div>
+      <div class="rt-kpi"><span>Prix médian vendu · 7 j</span><b>{_eur(head.get("prix"))}</b><small>sur ces ventes</small></div>
+      <div class="rt-kpi"><span>Requêtes économisées</span><b>{_num(head.get("economisees", 0))}</b>
+        <small>{head.get("dressings", 0)} dressings lus · {head.get("vendeurs_gout", 0)} vendeurs de goût</small></div>
     </div>
-    <div class="op-grid">
-      <div class="card op-map"><h2>Demande × rareté</h2>
-        <p class="h2s">À droite : plus rare sur Vinted. En haut : se vend mieux. Clique un point pour voir la marque.</p>
-        <div id="opmap"></div>
-        <div class="op-legend"><span class="lg pepite">Pépite</span><span class="lg collecte">Collecte</span>
-          <span class="lg observation">Observation</span><span class="lg signal">Signal</span></div></div>
-      <div class="card op-detail" id="opdetail"><p class="h2s">Choisis une marque (carte ou point) pour voir le détail.</p></div>
-    </div>
+    <section class="card rt-sec"><div class="rt-h"><h2>Pépites</h2>
+      <p class="h2s">Marques pointues trouvées chez les vendeurs de tes marques de référence. Score sur 100, expliqué dans le détail.</p></div>
     <div class="op-tools">
       <div class="tabs" role="tablist" id="optabs">
         <button data-f="all" aria-selected="true">Toutes <span>{n_all}</span></button>
@@ -175,9 +206,21 @@ def render(cfg, brands, counts, pmin, include_big, secondary_html, primary_html=
     <div class="op-cards" id="opcards"></div>
     <div class="empty" id="opempty" hidden>Aucune marque ne correspond. L’outil en cherche de nouvelles en continu :
       reviens plus tard ou élargis les critères.</div>
-    <p class="foot">{esc(counts)}</p></details>
+    <div class="op-grid">
+      <div class="card op-map"><h2>Demande × rareté</h2>
+        <p class="h2s">À droite : plus rare sur Vinted. En haut : se vend mieux. Clique un point pour voir la marque.</p>
+        <div id="opmap"></div>
+        <div class="op-legend"><span class="lg pepite">Pépite</span><span class="lg collecte">Collecte</span>
+          <span class="lg observation">Observation</span><span class="lg signal">Signal</span></div></div>
+      <div class="card op-detail" id="opdetail"><p class="h2s">Choisis une marque (carte ou point) pour voir le détail.</p></div>
+    </div>
+    <p class="foot">{esc(counts)}</p></section>
+    <section class="card rt-sec"><div class="rt-h"><h2>Ventes récentes</h2>
+      <p class="h2s">Chaque vente détectée ces 7 derniers jours, la plus récente d’abord.</p></div>
+      {sales_feed(sales)}</section>
+    {primary_html}
     {secondary_html}
-<script>window.OP_DATA={data};</script><script>{JS}</script>"""
+<script>window.OP_DATA={data};</script><script>{JS}</script></div>"""
 
 
 JS = r"""(()=>{
@@ -221,6 +264,7 @@ function card(b){if(b.source==='exclue')return excl(b);
   const extra=b.source==='observation'?`<div class="onote">${b.needed ? `Encore ${b.needed} annonce(s) à suivre pour atteindre le seuil de volume` : 'Les ventes rapides ou le niveau de prix restent insuffisants'}</div>`:
     b.source==='signal'?`<div class="onote">${e((b.types||[]).join(', '))} · aucune vente mesurée</div>`:'';
   return `<article class="ocard ${b.source}${SEL===b.key?' sel':''}" data-k="${e(b.key)}" tabindex="0">
+   ${b.photo?`<div class="oph"><img src="${e(b.photo)}" alt="" loading="lazy"></div>`:''}
    <header><div><h3>${e(b.name)}</h3><span class="osrc ${b.source}" title="${e(b.source_help)}">${e(b.source_label)}</span></div>
    ${ring(b.score,b.source)}</header>
    ${bar(b.rate,'Vendues &lt; 7 j',b.rate==null?'—':pct(b.rate))}
@@ -274,6 +318,39 @@ draw();})();"""
 
 
 CSS = """
+/* --- Opportunités : style clair, cartes arrondies, accent vert citron --- */
+.opx{--lime:#c6f432;--lime2:#b2e01f;--limei:#10140a}
+.opx .card{border-radius:22px;border-color:#e6e8ee;box-shadow:0 1px 2px rgba(16,20,30,.04)}
+.opx .btn.pri,.opx .ocard footer .btn.pri{background:var(--lime);border-color:var(--lime);color:var(--limei)!important}
+.opx .btn.pri:hover{background:var(--lime2)}
+.opx .ring .rf{stroke:var(--lime2)}.opx .ring.observation .rf{stroke:#f2c14e}
+.opx .osrc.pepite{background:var(--lime);color:var(--limei)}
+.rt-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin:0 0 22px}
+.rt-kpi{background:var(--card);border:1px solid #e6e8ee;border-radius:22px;padding:20px 22px}
+.rt-kpi span{font-size:12.5px;color:var(--mute)}.rt-kpi small{display:block;font-size:12px;color:var(--mute);margin-top:4px}
+.rt-kpi b{display:block;font-size:30px;letter-spacing:-.03em;margin-top:6px;color:var(--ink);font-variant-numeric:tabular-nums}
+.rt-kpi:first-child{background:var(--lime);border-color:var(--lime)}.rt-kpi:first-child *{color:var(--limei)!important}
+.rt-sec{padding:26px 28px;margin-bottom:22px}.rt-h{margin-bottom:14px}.rt-h h2{font-size:21px;margin:0 0 4px}
+.opx .op-cards{grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:18px}
+.opx .ocard{border-radius:20px;padding:0 0 14px;overflow:hidden;gap:10px}
+.opx .ocard>*:not(.oph){margin-left:16px;margin-right:16px}.opx .ocard>header{margin-top:14px}
+.oph{height:190px;background:#eef0f4;overflow:hidden}.oph img{width:100%;height:100%;object-fit:cover;display:block}
+.opx .ocard.pepite{background:var(--card);border:2px solid var(--lime)}
+.rt-feed{display:grid;grid-auto-flow:column;grid-auto-columns:180px;gap:14px;overflow-x:auto;padding-bottom:6px}
+.rt-sale{display:flex;flex-direction:column;border:1px solid #e6e8ee;border-radius:18px;overflow:hidden;text-decoration:none;
+background:var(--card);transition:transform .15s}.rt-sale:hover{transform:translateY(-2px)}
+.rt-ph{position:relative;height:200px;background:#eef0f4}.rt-ph img{width:100%;height:100%;object-fit:cover;display:block}
+.rt-tag{position:absolute;left:8px;top:8px;font-size:10.5px;font-weight:700;border-radius:8px;padding:2px 7px;background:#fff;color:#333}
+.rt-tag.pepite{background:var(--lime);color:var(--limei)}
+.rt-sb{padding:10px 12px 12px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.rt-sb b{font-size:13.5px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rt-sb>span{font-size:11.5px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rt-sf{display:flex;justify-content:space-between;align-items:baseline;margin-top:6px}
+.rt-sf em{font-style:normal;font-weight:750;font-size:15px;color:var(--ink)}.rt-sf small{font-size:11px;color:var(--mute)}
+.rt-niche{display:flex;gap:12px;align-items:center}
+.rt-thumb{width:46px;height:46px;border-radius:12px;object-fit:cover;background:#eef0f4;display:inline-block;flex:none}
+.rt-score{display:inline-block;min-width:38px;padding:4px 9px;border-radius:999px;background:var(--lime);color:var(--limei);font-weight:750}
+@media(max-width:900px){.rt-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 /* --- Opportunités : marques en cartes, carte demande × rareté --- */
 .opk{grid-template-columns:repeat(5,minmax(0,1fr))}
 .op-k{font:inherit;text-align:left;color:inherit;cursor:pointer}.op-k:hover{border-color:var(--line2)}

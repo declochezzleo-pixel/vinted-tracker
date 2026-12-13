@@ -154,7 +154,8 @@ COLONNES = (("pep_brands", "source_query", "TEXT"), ("pep_items", "catalog_id", 
             ("pep_brands", "confirmed", "INTEGER DEFAULT 0"),  # pépite classée (devient source de vendeurs)
             ("pep_brands", "user_flag", "TEXT"),           # reference | rejet (boutons de la page)
             ("pep_items", "seller_id", "INTEGER"),
-            ("pep_items", "nwt", "INTEGER DEFAULT 0"))     # neuf avec étiquette
+            ("pep_items", "nwt", "INTEGER DEFAULT 0"),     # neuf avec étiquette
+            ("pep_items", "photo", "TEXT"))
 
 
 def norm(name):
@@ -433,9 +434,9 @@ def _parse(items, v):
 
 def _track(con, key, d, stamp):
     cur = con.execute("""INSERT OR IGNORE INTO pep_items (id, brand_key, title, price, favs, url, first_seen, catalog_id,
-                         seller_id, nwt) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                         seller_id, nwt, photo) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                       (d["id"], key, d["title"], d["price"], d["favs"], d["url"], stamp, d.get("catalog_id"),
-                       d.get("seller_id"), 1 if d.get("nwt") else 0))
+                       d.get("seller_id"), 1 if d.get("nwt") else 0, d.get("photo")))
     if not cur.rowcount and d.get("favs") is not None:
         con.execute("UPDATE pep_items SET favs=? WHERE id=?", (d["favs"], d["id"]))
     return cur.rowcount
@@ -1190,3 +1191,69 @@ def reject(con, key, malus=0.25):
     refresh_taste(con, T.load_config())
     con.commit()
     return row["name"]
+
+
+# ---------------------------------------------------------------- 10. page Opportunités : photos, ventes, chiffres
+
+def brand_photos(con, keys):
+    """Une photo par marque : une annonce vendue suivie, sinon une annonce suivie, sinon une vente de la collecte."""
+    keys = [k for k in dict.fromkeys(keys) if k]
+    if not keys:
+        return {}
+    marks = ",".join("?" * len(keys))
+    out = {}
+    for key, photo in con.execute(f"""SELECT brand_key, photo FROM pep_items WHERE photo IS NOT NULL AND brand_key IN ({marks})
+                                      ORDER BY status='sold' DESC, COALESCE(sold_at, first_seen) DESC""", keys):
+        out.setdefault(key, photo)
+    missing = [k for k in keys if k not in out]
+    if missing:
+        want = set(missing)
+        for brand, photo in con.execute("""SELECT brand, photo FROM items WHERE status='sold' AND photo IS NOT NULL
+                                           ORDER BY sold_at DESC"""):
+            k = norm(brand)
+            if k in want:
+                out.setdefault(k, photo)
+    return out
+
+
+def recent_sales(con, limit=24, days=7):
+    """Ventes détectées récemment : annonces suivies des pépites d'abord, puis ventes de la collecte."""
+    since = T.iso(T.now() - timedelta(days=days))
+    out, seen = [], set()
+    rows = con.execute("""SELECT i.id, b.name AS brand, i.title, i.price, i.photo, i.url, i.first_seen, i.sold_at,
+                                 'pepite' AS source, b.status AS bstatus, b.confirmed
+                          FROM pep_items i JOIN pep_brands b ON b.key=i.brand_key
+                          WHERE i.status='sold' AND i.sold_at >= ? AND b.status NOT IN ('non_reference','boutique',
+                          'generique','rejetee') ORDER BY i.sold_at DESC LIMIT ?""",
+                       (since, limit)).fetchall()
+    rows += con.execute("""SELECT id, brand, title, price, photo, url, MIN(first_seen) AS first_seen, MIN(sold_at) AS sold_at,
+                                  'collecte' AS source, NULL AS bstatus, 0 AS confirmed
+                           FROM items WHERE status='sold' AND sold_at >= ? GROUP BY id
+                           ORDER BY sold_at DESC LIMIT ?""", (since, limit)).fetchall()
+    for r in sorted(rows, key=lambda r: r["sold_at"] or "", reverse=True):
+        if r["id"] in seen:
+            continue
+        seen.add(r["id"])
+        try:
+            delay = (T.parse_iso(r["sold_at"]) - T.parse_iso(r["first_seen"])).total_seconds() / 86400
+        except (TypeError, ValueError):
+            delay = None
+        out.append({"id": r["id"], "brand": r["brand"], "title": r["title"], "price": r["price"], "photo": r["photo"],
+                    "url": r["url"], "sold_at": r["sold_at"], "days": delay if delay is None or delay >= 0 else None,
+                    "source": "pepite" if r["confirmed"] else ("observation" if r["bstatus"] == "observation" else "collecte")})
+    return out[:limit]
+
+
+def headline(con, ranked_count, days=7):
+    """Chiffres du bandeau : pépites confirmées, ventes détectées, prix médian vendu, requêtes économisées."""
+    since = T.iso(T.now() - timedelta(days=days))
+    prices = {}
+    for i, p in con.execute("SELECT id, price FROM pep_items WHERE status='sold' AND sold_at >= ?", (since,)):
+        prices[i] = p
+    for i, p in con.execute("SELECT id, MAX(price) FROM items WHERE status='sold' AND sold_at >= ? GROUP BY id", (since,)):
+        prices.setdefault(i, p)
+    vals = [p for p in prices.values() if p]
+    c = counters(con)
+    return {"pepites": ranked_count, "observation": c.get("observation", 0), "ventes": len(prices),
+            "prix": statistics.median(vals) if vals else None, "economisees": c["economisees"],
+            "dressings": c["dressings"], "vendeurs_gout": c["vendeurs_gout"]}

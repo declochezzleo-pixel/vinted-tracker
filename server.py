@@ -439,19 +439,20 @@ def product_trend_rows(con, cfg=None, limit=30, include_big=False, *, watch=Fals
     # Agréger avant le regroupement évite qu'un article présent dans plusieurs filtres pèse plusieurs fois.
     pep_sample = ""
     if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pep_items'").fetchone():
+        P.ensure(con)                      # colonne photo des annonces suivies
         pep_sample = """
             UNION ALL
             SELECT i.id, '__pepites__', i.title, b.name, b.brand_id, NULL, i.price, 'EUR',
-                   i.first_seen, i.status, i.sold_at
+                   i.first_seen, i.status, i.sold_at, i.photo
             FROM pep_items i JOIN pep_brands b ON b.key=i.brand_key
         """
     rows = con.execute(f"""
         WITH observations AS (
-            SELECT id,tracker,title,brand,brand_id,catalog_id,price,currency,first_seen,status,sold_at
+            SELECT id,tracker,title,brand,brand_id,catalog_id,price,currency,first_seen,status,sold_at,photo
             FROM items
             {pep_sample}
         ), ranked AS (
-            SELECT title, brand, brand_id, catalog_id, price, currency,
+            SELECT title, brand, brand_id, catalog_id, price, currency, photo,
                    MIN(first_seen) OVER (PARTITION BY id) AS observed_at,
                    MIN(CASE WHEN status='sold' THEN sold_at END) OVER (PARTITION BY id) AS sold_at,
                    ROW_NUMBER() OVER (PARTITION BY id ORDER BY
@@ -529,7 +530,8 @@ def product_trend_rows(con, cfg=None, limit=30, include_big=False, *, watch=Fals
         if confirmed and buy <= 0:
             continue
         label = f"{brand} · {sex} · {typ}" + (f" · {detail}" if detail else "")
-        out.append({"name": label, "brand": brand, "brand_key": key, "sex": sex, "type": typ, "detail": detail,
+        photo = next((r["photo"] for r in sold if r["photo"]), None) or next((r["photo"] for r in rs if r["photo"]), None)
+        out.append({"name": label, "brand": brand, "brand_key": key, "sex": sex, "type": typ, "detail": detail, "photo": photo,
                     "sold": len(sold), "closed": n, "rate": rate, "days": med(days), "resale": resale,
                     "buy": buy if confirmed else None, "prudent": prudent, "score": score})
     out.sort(key=lambda x: (x["score"], x["sold"], x["resale"]), reverse=True)
@@ -1442,11 +1444,16 @@ def opportunity_body(con, cfg, include_big=False):
             ceiling = (f'<b>{eur(r["buy"])}</b><br><small>Prix prudent : {eur(r["prudent"])}</small>'
                        if r["buy"] is not None else "À confirmer")
             action = f'<a class="btn" href="{esc(create)}">Créer ce filtre</a>' if r["buy"] is not None else "—"
-            trs.append(f'<tr><td><b>{esc(r["name"])}</b></td>'
+            thumb = (f'<img class="rt-thumb" src="{esc(r["photo"])}" alt="" loading="lazy">' if r.get("photo")
+                     else '<span class="rt-thumb"></span>')
+            niche = round(100 * (r["score"] or 0))
+            trs.append(f'<tr><td><div class="rt-niche">{thumb}<div><b>{esc(r["brand"])}</b><br>'
+                       f'<span class="foot">{esc(r["type"])} · {esc(r["sex"])}{" · " + esc(r["detail"]) if r.get("detail") else ""}</span></div></div></td>'
+                       f'<td class="n"><span class="rt-score">{niche}</span></td>'
                        f'<td class="n"><b>{r["sold"]}</b> / {r["closed"]}</td><td class="n">{pct(r["rate"])}</td>'
                        f'<td class="n">{eur(r["resale"])}</td><td class="n">{ceiling}</td>'
                        f'<td class="n">{duration(r["days"])}</td><td>{action}</td></tr>')
-        return '<div class="table-scroll"><table><thead><tr><th>Produit précis</th><th class="n">Ventes / annonces</th><th class="n">Taux</th><th class="n">Revente médiane</th><th class="n">Achat max conseillé</th><th class="n">Délai</th><th></th></tr></thead><tbody>'+''.join(trs)+'</tbody></table></div>'
+        return '<div class="table-scroll"><table class="rt-table"><thead><tr><th>Marque × catégorie</th><th class="n">Score</th><th class="n">Ventes / annonces</th><th class="n">Taux</th><th class="n">Revente médiane</th><th class="n">Achat max conseillé</th><th class="n">Délai</th><th></th></tr></thead><tbody>'+''.join(trs)+'</tbody></table></div>'
     def queries_table(data):
         if not data:
             return '<div class="empty">La recherche de nouvelles marques démarre.</div>'
@@ -1509,15 +1516,23 @@ def opportunity_body(con, cfg, include_big=False):
       productives repassent plus souvent. Chaque passage lit la page suivante (jusqu’à {int(cfg.get("pepite_pages_max", 5))}).
       </p>{queries_table(pep_queries)}</details>'''
     primary = f"""
-    <section class="card"><h2>Produits précis qui se vendent</h2>
+    <section class="card"><h2>Tendances marque × catégorie</h2>
       <p class="h2s">Ventes détectées sous {NICHE_WINDOW_DAYS * 24} h sur des annonces uniques observées pour la première fois il y a {NICHE_WINDOW_DAYS} à 30 jours.
       Le classement tient compte du taux et de la taille de l’échantillon. Minimum 20 annonces et 5 ventes avec prix.</p>
-      {trend_table(trends)}
+      {trend_table(trends or watch)}
       <p class="foot">Revente médiane estimée à partir des prix affichés des annonces détectées vendues.
       Le plafond part du quart inférieur des prix, avec déduction de la marge cible, de la réserve d’invendus et des frais estimés.</p>
     </section>
-    <details class="card op-more"><summary>À surveiller · données encore limitées</summary>{trend_table(watch)}</details>"""
-    body = UO.render(cfg, brands, counts, prix_min(cfg), include_big, secondary, primary)
+    {'' if not trends else f'<details class="card op-more"><summary>À surveiller · données encore limitées</summary>{trend_table(watch)}</details>'}"""
+    head = P.headline(con, len(pep))
+    banned = {r[0] for r in con.execute(f"SELECT key FROM pep_brands WHERE status IN ({','.join('?' * len(P.EXCLUES))})",
+                                          P.EXCLUES)}
+    sales = [v for v in P.recent_sales(con, 120) if P.norm(v["brand"]) not in big | banned
+             and v["brand"] not in ("", "Sans marque")][:24]
+    photos = P.brand_photos(con, [b["key"] for b in brands if b["source"] in ("pepite", "observation", "collecte")][:80])
+    for b in brands:
+        b["photo"] = photos.get(b["key"])
+    body = UO.render(cfg, brands, counts, prix_min(cfg), include_big, secondary, primary, head, sales)
     return body
 
 

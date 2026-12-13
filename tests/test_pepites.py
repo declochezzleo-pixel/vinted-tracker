@@ -99,6 +99,7 @@ class Market:
                 live = sorted((x for x in b["items"] if x[0] not in market.sold | market.gone), key=lambda x: -x[0])
                 page = live[(p - 1) * per: p * per]
                 items = [{"id": i, "title": f"{name} veste", "price": str(pr), "favourite_count": f, "brand_title": name,
+                          "photo": {"url": f"https://images.test/{i}.jpg"},
                           "catalog_id": b.get("catalog"), "user": {"id": b["seller"](i), "login": f"v{b['seller'](i)}",
                                                                    "business": False},
                           "item_box": {"second_line": "M · " + ("Neuf avec étiquette" if b["nwt"] else "Très bon état")}}
@@ -600,6 +601,15 @@ class Page(Base):
         self.assertIn('data-f="exclue"', html)
         self.assertIn("Comment l’outil cherche de nouvelles marques", html)
         self.assertIn("requêtes économisées", html)
+        # page façon tableau de bord : chiffres clés, photos, ventes récentes
+        self.assertIn('class="rt-kpis"', html)
+        self.assertTrue(cards["Fulsap"]["photo"].startswith("https://images.test/"))
+        self.assertEqual(html.count('class="rt-sale"'), 12, "les 12 ventes détectées")
+        head = P.headline(self.con, 1)
+        self.assertEqual((head["ventes"], head["prix"]), (12, 60))
+        sales = P.recent_sales(self.con)
+        self.assertEqual({v["source"] for v in sales}, {"pepite"})
+        self.assertTrue(all(v["photo"] and v["days"] is not None for v in sales))
         data = urllib.parse.urlencode({"key": "watchme"}).encode()
         req = urllib.request.Request(base + "/pepites/rejeter", data=data, method="POST")
         urllib.request.urlopen(req, timeout=10).read()
