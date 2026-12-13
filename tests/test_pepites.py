@@ -220,10 +220,10 @@ class Demand(Base):
         self.assertEqual(sold, 23)
         self.age(7)                                            # les invendues dépassent 7 jours : résolues
         ranked, watching, counts = P.ranking(self.con, T.load_config())
-        self.assertEqual([m["name"] for m in ranked], ["Alpha", "Beta"])
-        a, b = ranked
+        self.assertEqual([m["name"] for m in ranked], ["Alpha"])
+        self.assertEqual([m["name"] for m in watching], ["Beta"])
+        a, b = ranked[0], watching[0]
         self.assertEqual((a["sold7"], a["resolved"]), (20, 30))
-        self.assertGreater(a["score"], b["score"])
         self.assertTrue(a["price_reliable"])
         self.assertFalse(b["price_reliable"], "3 ventes : prix non fiable")
         self.assertIsNone(b["price"])
@@ -252,7 +252,7 @@ class Demand(Base):
         self.verify_all()
         ranked, watching, _ = P.ranking(self.con, T.load_config())
         self.assertEqual(ranked, [], "4 ventes sur 4 : pas assez pour classer")
-        self.assertEqual(watching[0]["needed"], 6)
+        self.assertEqual(watching[0]["needed"], 16)
 
     def test_withdrawn_listing_is_not_a_sale(self):
         self.seen("Alpha", 5, brand_id=1)
@@ -261,7 +261,9 @@ class Demand(Base):
         self.m.gone |= set(range(1000, 1012))
         self.age(1.1)
         self.verify_all()
-        m = P.ranking(self.con, T.load_config())[0][0]
+        ranked, watching, _ = P.ranking(self.con, T.load_config())
+        self.assertEqual(ranked, [])
+        m = watching[0]
         self.assertEqual((m["sold"], m["resolved"]), (0, 12))
         self.assertLess(m["rate"], 0.1)
 
@@ -422,7 +424,7 @@ class Page(Base):
         self.assertEqual(cards["Fulsap"]["create"], "/filters/new?discover=Fulsap&brand_id=4242")
         self.assertIn("brand_ids[]=4242", cards["Fulsap"]["vinted"])
         self.assertEqual(cards["Watchme"]["source"], "observation")
-        self.assertEqual(cards["Watchme"]["needed"], 7)
+        self.assertEqual(cards["Watchme"]["needed"], 17)
         self.assertNotIn("buy", cards["Fulsap"], "pas de prix d'achat max")
         self.assertIn("entre 300 et 15\u202f000 annonces", html)       # seuils affichés, format français
         self.assertIn("Fulsap #4242", form)            # filtre strict par identifiant de marque
@@ -438,7 +440,9 @@ class Page(Base):
         self.age(1.1)
         self.verify_all()
         self.age(7)
-        m = P.ranking(self.con, T.load_config())[0][0]
+        ranked, watching, _ = P.ranking(self.con, T.load_config())
+        self.assertEqual(ranked, [])
+        m = watching[0]
         self.assertFalse(m["price_reliable"])
         srv = ThreadingHTTPServer(("127.0.0.1", 0), S.Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -447,8 +451,9 @@ class Page(Base):
         finally:
             srv.shutdown()
             srv.server_close()
-        self.assertIn("prix non fiable", html)          # texte de la carte quand le prix n'est pas fiable
-        self.assertIsNone({c["name"]: c for c in op_data(html)}["Peu"]["price"])
+        card = {c["name"]: c for c in op_data(html)}["Peu"]
+        self.assertEqual(card["source"], "observation")
+        self.assertEqual(card["price_kind"], "affiché")
 
 
 class Supervisor(unittest.TestCase):

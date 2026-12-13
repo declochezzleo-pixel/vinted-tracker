@@ -97,16 +97,21 @@ class Tables(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
-    def test_page_brands_first_default_and_toggle(self):
+    def test_page_products_first_default_and_toggle(self):
         html = self.get("/opportunities")
         names = {b["name"] for b in op_data(html)}
         self.assertEqual(names, {"Fulsap"})
         self.assertIn("d’au moins 25 €", html)
         self.assertIn("Afficher aussi les grandes marques", html)
-        self.assertLess(html.index('id="opcards"'), html.index("Produits précis qui se vendent"), "marques en premier")
+        self.assertLess(html.index("Produits précis qui se vendent"), html.index('id="opcards"'))
         big = {b["name"] for b in op_data(self.get("/opportunities?grandes=1"))}
         self.assertEqual(big, {"Fulsap", "Ralph Lauren", "Barbour", "Schott"})
         self.assertNotIn("Cheapo", big)
+
+    def test_niche_counts_a_listing_once_across_trackers(self):
+        fill(self.con, "Fulsap", 60, tracker="Autre filtre", start=4000)
+        niche = next(r for r in S.product_trend_rows(self.con, T.load_config()) if r["brand"] == "Fulsap")
+        self.assertEqual((niche["sold"], niche["closed"]), (20, 40))
 
     def test_brands_already_in_my_filters_are_not_proposed(self):
         add_tracker(self.con, "Mes Fulsap", "https://www.vinted.fr/catalog?search_text=fulsap%20veste")

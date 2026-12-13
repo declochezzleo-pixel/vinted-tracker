@@ -413,64 +413,125 @@ def opportunity_rows(con, limit=30, cfg=None, include_big=False):
     return out[:limit]
 
 
-def product_trend_rows(con, cfg=None, limit=30, include_big=False):
+NICHE_WINDOW_DAYS = 2
+
+
+def product_trend_rows(con, cfg=None, limit=30, include_big=False, *, watch=False):
     """Niches produit fines : marque + public + catégorie + détail discriminant.
 
     Les couleurs, tailles et états ne participent jamais à la signature : ils
     fragmenteraient artificiellement les tendances sans aider à créer un filtre.
     """
-    rows = con.execute("SELECT title, brand, price, status, first_seen, sold_at, tracker FROM items").fetchall()
+    now = T.now()
+    # Une cohorte récente dont chaque annonce a eu la même durée pour se vendre.
+    # Agréger avant le regroupement évite qu'un article présent dans plusieurs filtres pèse plusieurs fois.
+    pep_sample = ""
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pep_items'").fetchone():
+        pep_sample = """
+            UNION ALL
+            SELECT i.id, '__pepites__', i.title, b.name, b.brand_id, NULL, i.price, 'EUR',
+                   i.first_seen, i.status, i.sold_at
+            FROM pep_items i JOIN pep_brands b ON b.key=i.brand_key
+        """
+    rows = con.execute(f"""
+        WITH observations AS (
+            SELECT id,tracker,title,brand,brand_id,catalog_id,price,currency,first_seen,status,sold_at
+            FROM items
+            {pep_sample}
+        ), ranked AS (
+            SELECT title, brand, brand_id, catalog_id, price, currency,
+                   MIN(first_seen) OVER (PARTITION BY id) AS observed_at,
+                   MIN(CASE WHEN status='sold' THEN sold_at END) OVER (PARTITION BY id) AS sold_at,
+                   ROW_NUMBER() OVER (PARTITION BY id ORDER BY
+                       CASE WHEN status='sold' AND sold_at IS NOT NULL THEN 0 ELSE 1 END,
+                       CASE WHEN status='sold' THEN sold_at END,
+                       brand_id IS NULL, catalog_id IS NULL, first_seen, tracker) AS rank
+            FROM observations
+        )
+        SELECT *, observed_at AS first_seen FROM ranked
+        WHERE rank=1 AND observed_at BETWEEN ? AND ?
+    """, (T.iso(now - timedelta(days=30)), T.iso(now - timedelta(days=NICHE_WINDOW_DAYS)))).fetchall()
     groups = collections.defaultdict(list)
     cfg = cfg or {}
     big = set() if include_big else big_brands(con, cfg or None)
     mine = FilterBrands(con)
+    catalog_paths = dict(getattr(F, "CATALOGUE", ()))
+    families = {"polo ralph lauren": "ralph lauren"}
     for r in rows:
         title = (r["title"] or "").lower()
         types = title_terms(title, PRODUCT_PATTERN, PRODUCT_TYPES)
         brand = (r["brand"] or "Sans marque").strip()
-        if P.norm(brand) in big or brand in mine:
+        key = families.get(P.norm(brand), P.norm(brand))
+        if not types or key in ("", "sans marque") or key in big or brand in mine or r["currency"] != "EUR":
             continue
         brand_words = set(re.findall(r"[a-zà-ÿ]+", brand.lower()))
-        sex = next(iter(title_terms(title, SEX_PATTERN, SEX_TERMS)), "mixte")
+        path = catalog_paths.get(str(r["catalog_id"])) or []
+        sex = {"Femmes": "femme", "Hommes": "homme", "Enfants": "enfant"}.get(path[0]) if path else None
+        if not sex:
+            public = set(title_terms(title, SEX_PATTERN, SEX_TERMS))
+            if public & {"enfant", "bébé", "garçon", "fille"}:
+                sex = "enfant"
+            elif len(public & {"homme", "femme"}) == 1:
+                sex = next(iter(public & {"homme", "femme"}))
+            else:
+                sex = "public non précisé"
         details = [w for w in re.findall(r"[A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9'-]{2,}", title)
                    if w in PRODUCT_DETAILS and w not in brand_words]
-        detail = " ".join(dict.fromkeys(details[:2]))
-        for typ in dict.fromkeys(types):
-            groups[(brand, sex, typ, detail)].append(r)
+        # Un modèle reconnu est utile à l'achat ; les adjectifs et matières trop génériques fragmentent le signal.
+        detail = next((w for w in details if w in {"maya", "bady", "badia", "everest", "grenoble", "armstrong"}), "")
+        specific = [t for t in types if t not in {"veste", "manteau", "blouson"}]
+        groups[(key, sex, (specific or types)[0], detail)].append(r)
     out = []
-    for (brand, sex, typ, detail), rs in groups.items():
-        sold = [r for r in rs if r["status"] == "sold" and r["price"] is not None]
-        if len(sold) < 3 or len(rs) < 20:
-            continue
-        resale = med([r["price"] for r in sold])
-        if resale is None or resale < prix_min(cfg):
-            continue
+    for (key, sex, typ, detail), rs in groups.items():
+        brand = collections.Counter(r["brand"] for r in rs).most_common(1)[0][0]
+        sold = []
         days = []
-        for r in sold:
+        for r in rs:
             try:
-                if r["sold_at"] and r["first_seen"]:
-                    days.append((T.parse_iso(r["sold_at"]) - T.parse_iso(r["first_seen"])).total_seconds() / 86400)
+                if r["sold_at"]:
+                    delay = (T.parse_iso(r["sold_at"]) - T.parse_iso(r["first_seen"])).total_seconds() / 86400
+                    if 0 <= delay <= NICHE_WINDOW_DAYS:
+                        sold.append(r)
+                        days.append(delay)
             except (TypeError, ValueError, OverflowError):
                 continue
-        # Taux lissé (prior neutre) pour empêcher les petits échantillons de
-        # monopoliser le classement avec un artificiel 100 %.
-        rate = (len(sold) + 1) / (len(rs) + 2)
-        # Modèle explicite : marge cible + risque d'invendu + frais opérationnels.
+        prices = sorted(r["price"] for r in sold if r["price"] is not None and r["price"] > 0)
+        resale = med(prices)
+        if resale is None or resale < prix_min(cfg):
+            continue
+        confirmed = len(prices) >= 5 and len(rs) >= 20
+        if (watch is True and confirmed) or (watch is False and not confirmed) or len(prices) < 2:
+            continue
+        rate = len(sold) / len(rs)
+        # Borne basse de Wilson : pénalise les taux élevés sur peu d'annonces.
+        z = 1.96
+        n = len(rs)
+        score = (rate + z*z/(2*n) - z*math.sqrt(rate*(1-rate)/n + z*z/(4*n*n))) / (1 + z*z/n)
         target = float(cfg.get("niche_marge_cible_pct", 0.25))
         risk = float(cfg.get("niche_risque_invendu_pct", 0.10))
         costs = float(cfg.get("niche_couts_pct", 0.05))
-        buy = round(resale * max(0.05, 1 - target - risk - costs), 2)
-        margin = round(resale - buy, 2)
-        score = round(100 * rate * min(1, math.log1p(len(sold)) / math.log1p(20)) /
-                      (1 + (med(days) or 30) / 30))
+        prudent = prices[(len(prices) - 1) // 4]
+        fee_pct = float(cfg.get("frais_protection_pct", 5)) / 100
+        fee_fixed = float(cfg.get("frais_protection_fixe", 0.7))
+        buy = max(0, math.floor((prudent * (1 - target - risk - costs) - fee_fixed) / (1 + fee_pct)))
+        if confirmed and buy <= 0:
+            continue
         label = f"{brand} · {sex} · {typ}" + (f" · {detail}" if detail else "")
-        confidence = min(100, round(100 * min(1, len(sold) / 10) * min(1, len(rs) / 100)))
-        out.append({"name": label, "brand": brand, "sex": sex, "type": typ, "detail": detail, "sold": len(sold),
-                    "closed": len(rs), "active": sum(r["status"] == "active" for r in rs),
-                    "rate": rate, "days": med(days), "resale": resale, "buy": buy,
-                    "margin": margin, "roi": margin / buy if buy else 0, "score": score, "confidence": confidence})
-    out.sort(key=lambda x: (x["score"], x["sold"], x["roi"]), reverse=True)
-    return out[:limit]
+        out.append({"name": label, "brand": brand, "brand_key": key, "sex": sex, "type": typ, "detail": detail,
+                    "sold": len(sold), "closed": n, "rate": rate, "days": med(days), "resale": resale,
+                    "buy": buy if confirmed else None, "prudent": prudent, "score": score})
+    out.sort(key=lambda x: (x["score"], x["sold"], x["resale"]), reverse=True)
+    per_brand = collections.Counter()
+    diversified = []
+    for row in out:
+        bucket = (row["brand_key"], row["buy"] is None)
+        if per_brand[bucket] < 2:
+            diversified.append(row)
+            per_brand[bucket] += 1
+    if watch is None:
+        return ([r for r in diversified if r["buy"] is not None][:limit],
+                [r for r in diversified if r["buy"] is None][:limit])
+    return diversified[:limit]
 
 
 def category_trend_rows(con, limit=12, cfg=None):
@@ -1309,11 +1370,17 @@ def refresh_opportunities(cfg, include_big, key):
 
 
 def page_opportunities(con, cfg, include_big=False):
-    """Première visite : calcul immédiat (pas de page d'attente). Ensuite : page en cache, recalculée en fond
-    toutes les 60 s. Le cache dépend de la base ouverte, pour ne jamais mélanger deux bases."""
+    """Calcul en fond dans le serveur actif, avec un cache par base et variante."""
     key = (T.DB_PATH, include_big)
     with _opportunity_lock:
         cached = _opportunity_cache.get(key)
+        if cached is None and BACKGROUND[0]:
+            if key not in _opportunity_inflight:
+                _opportunity_inflight.add(key)
+                threading.Thread(target=refresh_opportunities, args=(cfg, include_big, key), daemon=True).start()
+            return layout(con, "__opportunities", "Opportunités",
+                          '<h1>Opportunités</h1><p role="status">Calcul des niches en cours…</p>'
+                          '<script>setTimeout(() => location.reload(), 2500);</script>')
         stale = cached is not None and time.monotonic() - cached[0] >= 60 and key not in _opportunity_inflight
         if stale:
             _opportunity_inflight.add(key)
@@ -1330,7 +1397,7 @@ def page_opportunities(con, cfg, include_big=False):
 
 def opportunity_body(con, cfg, include_big=False):
     rows = opportunity_rows(con, 40, cfg, include_big)
-    trends = product_trend_rows(con, cfg, 30, include_big)
+    trends, watch = product_trend_rows(con, cfg, 18, include_big, watch=None)
     categories = category_trend_rows(con, 12, cfg)
     candidates = discovery_candidates(con, 12, cfg, include_big)
     pmin_txt = f"{prix_min(cfg):.0f} €"
@@ -1349,15 +1416,24 @@ def opportunity_body(con, cfg, include_big=False):
         return '<div class="table-scroll"><table><thead><tr><th>Niche</th><th class="n">Score</th><th class="n">Ventes / annonces</th><th class="n">Taux</th><th class="n">Délai médian</th><th class="n">Prix vendu</th><th></th></tr></thead><tbody>'+''.join(trs)+'</tbody></table></div>'
     def trend_table(data):
         if not data:
-            return '<div class="empty">Pas encore assez de ventes par type de produit.</div>'
+            return '<div class="empty">Aucune niche ne remplit ces critères pour le moment.</div>'
         trs = []
         for r in data:
             query = " ".join(x for x in (r["brand"], r["type"], r.get("detail")) if x)
-            url = f"https://www.vinted.fr/catalog?search_text={quote(query)}&order=newest_first"
-            trs.append(f'<tr><td><b>{esc(r["name"])}</b><br><span class="foot">{r["active"]} actives · confiance {r["confidence"]}% · score {r["score"]}/100</span></td>'
+            params = {"discover": r["name"], "niche_query": query}
+            catalog = {"homme": "5", "femme": "1904", "enfant": "1193"}.get(r["sex"])
+            if catalog:
+                params["niche_catalog"] = catalog
+            if r["buy"] is not None:
+                params["niche_max"] = r["buy"]
+            create = "/filters/new?" + urlencode(params)
+            ceiling = (f'<b>{eur(r["buy"])}</b><br><small>Prix prudent : {eur(r["prudent"])}</small>'
+                       if r["buy"] is not None else "À confirmer")
+            action = f'<a class="btn" href="{esc(create)}">Créer ce filtre</a>' if r["buy"] is not None else "—"
+            trs.append(f'<tr><td><b>{esc(r["name"])}</b></td>'
                        f'<td class="n"><b>{r["sold"]}</b> / {r["closed"]}</td><td class="n">{pct(r["rate"])}</td>'
-                       f'<td class="n">{eur(r["resale"])}</td><td class="n"><b>{eur(r["buy"])}</b></td>'
-                       f'<td class="n">{duration(r["days"])}</td><td><a class="btn" href="{url}" target="_blank">Tester ↗</a></td></tr>')
+                       f'<td class="n">{eur(r["resale"])}</td><td class="n">{ceiling}</td>'
+                       f'<td class="n">{duration(r["days"])}</td><td>{action}</td></tr>')
         return '<div class="table-scroll"><table><thead><tr><th>Produit précis</th><th class="n">Ventes / annonces</th><th class="n">Taux</th><th class="n">Revente médiane</th><th class="n">Achat max conseillé</th><th class="n">Délai</th><th></th></tr></thead><tbody>'+''.join(trs)+'</tbody></table></div>'
     def queries_table(data):
         if not data:
@@ -1389,8 +1465,6 @@ def opportunity_body(con, cfg, include_big=False):
               f"exploration publique : {coverage['items']} annonces, {coverage['brands']} marques. "
               f"Seuils : entre {offre_min_txt} et {offre_max_txt} annonces sur Vinted, prix médian ≥ {pmin_txt}.")
     secondary = f'''
-    <details class="card op-more"><summary>Produits précis qui se vendent</summary>
-      <p class="h2s">Marque + public + type + détail, hors marques de tes filtres et grandes marques.</p>{trend_table(trends)}</details>
     <details class="card op-more"><summary>Catégories qui tournent · 7 derniers jours</summary>
       <p class="h2s">Signaux observés dans les annonces analysées récemment, pas une part officielle de Vinted.</p>{category_table(categories)}</details>
     <details class="card op-more"><summary>Mots-clés à tester</summary>
@@ -1401,7 +1475,16 @@ def opportunity_body(con, cfg, include_big=False):
       Chaque passage lit la page suivante (jusqu’à {int(cfg.get("pepite_pages_max", 5))}), là où apparaissent les marques moins
       fréquentes. Quand une marque devient prometteuse, sa catégorie Vinted devient une nouvelle recherche pour trouver ses
       voisines.</p>{queries_table(pep_queries)}</details>'''
-    body = UO.render(cfg, brands, counts, prix_min(cfg), include_big, secondary)
+    primary = f"""
+    <section class="card"><h2>Produits précis qui se vendent</h2>
+      <p class="h2s">Ventes détectées sous {NICHE_WINDOW_DAYS * 24} h sur des annonces uniques observées pour la première fois il y a {NICHE_WINDOW_DAYS} à 30 jours.
+      Le classement tient compte du taux et de la taille de l’échantillon. Minimum 20 annonces et 5 ventes avec prix.</p>
+      {trend_table(trends)}
+      <p class="foot">Revente médiane estimée à partir des prix affichés des annonces détectées vendues.
+      Le plafond part du quart inférieur des prix, avec déduction de la marge cible, de la réserve d’invendus et des frais estimés.</p>
+    </section>
+    <details class="card op-more"><summary>À surveiller · données encore limitées</summary>{trend_table(watch)}</details>"""
+    body = UO.render(cfg, brands, counts, prix_min(cfg), include_big, secondary, primary)
     return body
 
 
@@ -2262,11 +2345,16 @@ class Handler(BaseHTTPRequestHandler):
                 seed = None
                 if q.get("discover"):
                     name = q["discover"].strip()
-                    seed_url = "https://www.vinted.fr/catalog?search_text=" + quote(name) + "&order=newest_first"
+                    params = {"search_text": q.get("niche_query") or name, "order": "newest_first"}
+                    if q.get("niche_max", "").isdigit():
+                        params["price_to"] = q["niche_max"]
+                    if q.get("niche_catalog") in {"5", "1904", "1193"}:
+                        params["catalog[]"] = q["niche_catalog"]
+                    seed_url = "https://www.vinted.fr/catalog?" + urlencode(params)
                     if q.get("brand_id", "").isdigit():   # pépite : filtre strict par marque
                         seed_url = f"https://www.vinted.fr/catalog?brand_ids[]={int(q['brand_id'])}&order=newest_first"
                         F.remember_labels(con, "brand", {q["brand_id"]: name})
-                    seed = {"name": name, "folder": "Découvertes", "criteria": F.criteria_from_url(seed_url),
+                    seed = {"name": name[:60], "folder": "Découvertes", "criteria": F.criteria_from_url(seed_url),
                             "active": True, "live": True, "bot_vtools": False, "bot_kops": False, "meta": {}}
                 html_ = layout(con, "__new", "Nouveau filtre", UF.page_form(con, cfg, data=seed))
             elif u.path == "/filters/edit":

@@ -300,6 +300,9 @@ def next_brand(con, cfg):
 # ---------------------------------------------------------------- 4. chercher de nouvelles marques, en continu
 
 BASE_QUERIES = (
+    "veste cuir horsehide", "manteau laine vierge", "trench gabardine",
+    "pull cachemire made in scotland", "cardigan mohair", "veste selvedge",
+    "manteau peau lainée", "veste laine made in england", "chaussures cousu goodyear",
     # tous les types de vêtements et accessoires
     "manteau", "doudoune", "veste", "blouson", "parka", "trench", "gilet", "pull", "cardigan", "sweat", "hoodie",
     "chemise", "surchemise", "polo", "t-shirt", "jean", "pantalon", "cargo", "short", "jogging", "robe", "jupe",
@@ -476,10 +479,10 @@ def brand_metrics(con, cfg, row, now=None):
         if it["status"] == "sold" and it["sold_at"]:
             d = (T.parse_iso(it["sold_at"]) - first).total_seconds() / 86400
             days.append(d)
-            if it["price"] is not None:
+            if 0 <= d <= 7 and it["price"] is not None and it["price"] > 0:
                 sold_prices.append(it["price"])
             resolved += 1
-            if d <= 7:
+            if 0 <= d <= 7:
                 sold7 += 1
         elif it["status"] == "gone" or now - first >= horizon:
             resolved += 1                # retirée, ou toujours en vente après 7 jours : pas une vente rapide
@@ -499,14 +502,15 @@ def brand_metrics(con, cfg, row, now=None):
             "since": row["first_seen"], "sample_at": row["sample_at"]}
 
 
-def score(m, cfg, fav_ref):
-    """Demande (vente rapide, vitesse, favoris) × rareté. 0–100, explicable."""
+def score(m, cfg):
+    """Ventes rapides, niveau de prix prudent et rareté. Échelle 0–100."""
     offre_max = float(cfg.get("pepite_offre_max", 15000))
     speed = 1 / (1 + (m["days"] if m["days"] is not None else 7) / 3)
-    favs = min(1.0, m["favs"] / (2 * fav_ref)) if fav_ref else 0
-    demand = 0.6 * (m["rate"] or 0) + 0.25 * speed + 0.15 * favs
+    rate = m["sold7"] / max(1, m["resolved"])
+    demand = max(0, rate - 1.64 * math.sqrt(rate * (1 - rate) / max(1, m["resolved"])))
+    price = min(1, (m["price_low"] or 0) / 120)
     rarity = 1 - math.log1p(m["supply"] or 0) / math.log1p(offre_max)
-    return round(100 * demand * (0.75 + 0.25 * max(0.0, rarity)))
+    return round(100 * (0.65 * demand + 0.20 * price + 0.15 * speed) * (0.85 + 0.15 * max(0.0, rarity)))
 
 
 def top_queries(con, cfg, limit=6):
@@ -530,15 +534,17 @@ def ranking(con, cfg, limit=20):
     ms = [brand_metrics(con, cfg, r) for r in rows]
     favs_all = [m["favs"] for m in ms if m["tracked"]]
     fav_ref = statistics.median(favs_all) if favs_all else 0
-    min_res = int(cfg.get("pepite_resolues_min", 10))
+    min_res = max(20, int(cfg.get("pepite_resolues_min", 10)))
     ranked, watching = [], []
     pmin = prix_min(cfg)
     for m in ms:
         if (m["price_reliable"] and m["price"] < pmin) or (not m["price_reliable"] and m["listed"] is not None
                                                            and m["listed"] < pmin):
             continue  # trop bon marché : pas de bénéfice possible, quelle que soit la demande
-        if m["resolved"] >= min_res and m["rate"] is not None:
-            m["score"] = score(m, cfg, fav_ref)
+        if (m["resolved"] >= min_res and m["price_reliable"]
+                and m["price"] >= max(pmin, 45) and m["price_low"] >= max(pmin, 35)
+                and m["sold7"] >= 8 and m["sold7"] / m["resolved"] >= 0.30):
+            m["score"] = score(m, cfg)
             m["fav_ratio"] = (m["favs"] / fav_ref) if fav_ref else None
             ranked.append(m)
         else:

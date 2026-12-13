@@ -112,18 +112,20 @@ def unify(con, cfg, mine, big, pmin, rows, candidates, pep, pep_watch):
     return res
 
 
-def render(cfg, brands, counts, pmin, include_big, secondary_html):
+def render(cfg, brands, counts, pmin, include_big, secondary_html, primary_html=""):
     data = json.dumps(brands, ensure_ascii=False, default=str).replace("</", "<\\/")
     n = {k: sum(1 for b in brands if b["source"] == k) for k in SOURCES}
-    best = next((b for b in brands if b["source"] in ("pepite", "collecte")), None)
+    best = next((b for b in brands if b["source"] == "pepite"), None)
     toggle = ('<a class="lk" href="/opportunities">Masquer les grandes marques</a>' if include_big else
               '<a class="lk" href="/opportunities?grandes=1">Afficher aussi les grandes marques</a>')
     return f"""<div class="top"><div><h1>Opportunités</h1>
       <p class="sub">Marques <b>absentes de tes filtres</b>, un peu connues mais pas grand public, avec un prix médian
       d’au moins {pmin:.0f} €. {'Grandes marques incluses.' if include_big else 'Grandes marques exclues.'} {toggle}</p></div>
       <a class="btn" href="/filters/new">+ Créer un filtre</a></div>
+    {primary_html}
+    <details class="card op-more"><summary>Explorer les marques et les signaux</summary>
     <div class="kpis opk">
-      <button class="kpi op-k" data-src="pepite"><span>Pépites confirmées</span><b>{n['pepite']}</b><small>ventes vérifiées</small></button>
+      <button class="kpi op-k" data-src="pepite"><span>Pépites confirmées</span><b>{n['pepite']}</b><small>Demande et niveau de prix vérifiés</small></button>
       <button class="kpi op-k" data-src="collecte"><span>Vendues dans ta collecte</span><b>{n['collecte']}</b><small>ventes observées</small></button>
       <button class="kpi op-k" data-src="observation"><span>En observation</span><b>{n['observation']}</b><small>mesure en cours</small></button>
       <button class="kpi op-k" data-src="signal"><span>Signaux</span><b>{n['signal']}</b><small>offre et favoris</small></button>
@@ -154,7 +156,7 @@ def render(cfg, brands, counts, pmin, include_big, secondary_html):
     <div class="op-cards" id="opcards"></div>
     <div class="empty" id="opempty" hidden>Aucune marque ne correspond. L’outil en cherche de nouvelles en continu :
       reviens plus tard ou élargis les critères.</div>
-    <p class="foot">{esc(counts)}</p>
+    <p class="foot">{esc(counts)}</p></details>
     {secondary_html}
 <script>window.OP_DATA={data};</script><script>{JS}</script>"""
 
@@ -179,7 +181,7 @@ function bar(v,label,val){const w=v==null?0:Math.max(3,Math.min(100,v*100));
   return `<div class="ob"><span>${label}</span><i><b style="width:${w}%"></b></i><em>${val}</em></div>`;}
 function card(b){
   const price=b.price==null?'prix non fiable':`${eur(b.price)}<small>${b.price_kind==='affiché'?' affiché':' vendu'}</small>`;
-  const extra=b.source==='observation'?`<div class="onote">Encore ${b.needed} annonce(s) à suivre jusqu’au bout avant de conclure</div>`:
+  const extra=b.source==='observation'?`<div class="onote">${b.needed ? `Encore ${b.needed} annonce(s) à suivre pour atteindre le seuil de volume` : 'Les ventes rapides ou le niveau de prix restent insuffisants'}</div>`:
     b.source==='signal'?`<div class="onote">${e((b.types||[]).join(', '))} · aucune vente mesurée</div>`:'';
   return `<article class="ocard ${b.source}${SEL===b.key?' sel':''}" data-k="${e(b.key)}" tabindex="0">
    <header><div><h3>${e(b.name)}</h3><span class="osrc ${b.source}" title="${e(b.source_help)}">${e(b.source_label)}</span></div>
