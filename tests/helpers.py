@@ -104,5 +104,7 @@ def op_data(html):
     """Marques affichées par la page Opportunités (données des cartes)."""
     import json as _json
     import re as _re
-    m = _re.search(r"window.OP_DATA=(.*?);</script>", html, _re.S)
-    return _json.loads(m.group(1).replace("<\\/", "</")) if m else []
+    m = _re.search(r"let \{rows,sources,[^}]+\}=(.*?);\n", html)
+    if not m:
+        raise AssertionError("Données de découverte absentes")
+    return _json.loads(m.group(1))["rows"]

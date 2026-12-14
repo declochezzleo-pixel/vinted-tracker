@@ -36,6 +36,7 @@ def publish(con, tracker, i):
     if not con.execute("SELECT 1 FROM items WHERE id=? AND live_seen=1", (i,)).fetchone():
         T.mark_live(con, i, tracker)
     con.commit()
+    L.signal_feed()
 
 
 def main():
@@ -138,6 +139,22 @@ def main():
         both = page.evaluate("window.__notes.filter(n=>n.opts.tag==='vinted-507').length") + \
             page2.evaluate("window.__notes.filter(n=>n.opts.tag==='vinted-507').length")
         check("deux onglets : une seule notification", both == 1, str(both))
+        page2.close()
+        page.click("#freeze")
+        before = page.locator("#feed article").count()
+        for i in range(510, 522):
+            publish(con, "A", i)
+        page.wait_for_function("document.querySelector('#latest').textContent.includes('12 nouvelles')")
+        check("grille figée durant une rafale", page.locator("#feed article").count() == before)
+        check("alertes pendant la pause", page.evaluate("window.__notes.filter(n=>+n.opts.tag.slice(7)>=510).length") == 12)
+        page.click("#latest")
+        check("reprise dans l’ordre", page.locator("#feed article").first.get_attribute("data-id") == "521")
+        page.fill("#feed-search", "article 519")
+        check("recherche instantanée", page.locator("#feed article").count() == 1)
+        page.fill("#feed-max", "10")
+        check("plafond de prix", page.locator("#feed article").count() == 0)
+        page.fill("#feed-max", "")
+        page.fill("#feed-search", "")
         run.snap("flux-direct", full_page=False)
         check("aucune erreur JavaScript", not run.js_errors(), str(run.js_errors()))
         srv.shutdown()

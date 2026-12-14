@@ -1,414 +1,338 @@
-"""Page Opportunités : les marques d'abord, absentes de tes filtres, en cartes interactives.
-
-Une marque peut venir de quatre sources, de la plus solide à la plus fragile :
-  pepite       ventes vérifiées sur un échantillon suivi (pepites.py), offre mesurée
-  collecte     ventes observées dans les annonces de tes filtres et de l'exploration
-  observation  suivie par le moteur des pépites, pas encore assez d'annonces résolues
-  signal       vue dans l'exploration publique : offre et favoris seulement, aucune vente mesurée
-  exclue       écartée par les filtres anti-bruit (onglet « Exclues », avec la raison)
-Une marque n'apparaît qu'une fois, sous sa source la plus solide.
-"""
-import html
+"""Découverte de marques avec filtres locaux et exemples réels de la collecte."""
 import json
-import math
-from urllib.parse import quote
-
-import pepites as P
-
-SOURCES = {"pepite": ("Pépite", "Ventes vérifiées sur un échantillon suivi, offre mesurée sur Vinted"),
-           "collecte": ("Vendue dans ta collecte", "Ventes observées dans les annonces collectées"),
-           "observation": ("En observation", "Suivie : pas encore assez d'annonces vendues ou résolues pour conclure"),
-           "signal": ("Signal", "Repérée dans l'exploration : offre et favoris, aucune vente mesurée"),
-           "exclue": ("Exclue", "Écartée par les filtres anti-bruit avant toute mesure")}
 
 
-def esc(x):
-    return html.escape(str(x)) if x is not None else ""
+def render(data):
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    return PAGE.replace("/*DATA*/", payload)
 
 
-def _links(name, brand_id):
-    if brand_id:
-        return (f"/filters/new?discover={quote(name)}&brand_id={int(brand_id)}",
-                f"https://www.vinted.fr/catalog?brand_ids[]={int(brand_id)}&order=newest_first")
-    return (f"/filters/new?discover={quote(name)}",
-            f"https://www.vinted.fr/catalog?search_text={quote(name)}&order=newest_first")
+PAGE = r"""
+<style>
+#nf-auto{font-size:12px;color:var(--acc2);font-weight:550}
+#nf-public-search{max-width:400px}
+#nf-requests{margin:12px 0}
+#nf-requests summary{cursor:pointer;color:var(--acc);font-weight:600}
+#nf-requests p{margin:4px 0}
+#finder .nf-tabs{gap:clamp(10px,2.4vw,25px)}
+#finder .nf-tabs button{font-size:clamp(12px,2.8vw,14px)}
+#finder .nf-intro{max-width:78ch;margin:0 0 14px;color:var(--mute)}
+@media(max-width:740px){
+ #finder .top{gap:5px;margin-bottom:8px}
+ #finder .top .btn{display:none}
+ #finder .nf-tools{grid-template-columns:1fr 1fr 40px}
+ #finder .nf-tools #nf-text{grid-column:1/-1}
+ #finder #nf-pins{grid-column:auto;font-size:0;padding:0}
+ #finder #nf-pins:before{content:"☆";font-size:20px}
+ #finder .nf-tools select{font-size:12px;padding:4px}
+ #finder .nf-tabs{justify-content:space-between}
+ #finder .nf-section{margin-top:12px}
+}
 
-
-def rarity(supply, cfg):
-    """0 = au plafond grand public, 1 = juste au-dessus du plancher. None si l'offre n'est pas mesurée."""
-    if supply is None:
-        return None
-    lo = math.log1p(float(cfg.get("pepite_offre_min", 300)))
-    hi = math.log1p(float(cfg.get("pepite_offre_max", 15000)))
-    return max(0.0, min(1.0, (hi - math.log1p(supply)) / (hi - lo))) if hi > lo else None
-
-
-def _pep_extra(m):
-    """Champs communs aux pépites et aux marques en observation : vendeurs, sources, composantes du score."""
-    return {"cooc_n": m.get("cooc_n") or 0, "via": m.get("via") or [], "sellers": m.get("sellers"),
-            "components": m.get("components") or [], "low_conf": bool(m.get("low_confidence")),
-            "resolved": m.get("resolved"), "pep": True}
-
-
-def unify(con, cfg, mine, big, pmin, rows, candidates, pep, pep_watch, excluded=()):
-    """Liste unique de marques, sans celles de tes filtres, des grandes marques ni des trop bon marché."""
-    supply = {r["key"]: r for r in con.execute("SELECT key, supply, supply_exact, brand_id FROM pep_brands")}
-    out = {}
-
-    banned = {x["key"] for x in excluded}
-    try:
-        banned |= {r[0] for r in con.execute(f"""SELECT key FROM pep_brands WHERE status IN
-                                                ({','.join('?' * len(P.EXCLUES))})""", P.EXCLUES)}
-    except Exception:
-        pass
-
-    def keep(name):
-        key = P.norm(name)
-        return (key and key != "sans marque" and key not in big and name not in mine and key not in out
-                and key not in banned and not P.imitation(name, cfg))
-
-    for m in pep:
-        if not keep(m["name"]):
-            continue
-        out[m["key"]] = {"name": m["name"], "source": "pepite", "score": m["score"], "demand": m["rate"],
-                         "rate": m["rate"], "sold": m["sold7"], "observed": m["resolved"], "days": m["days"],
-                         "price": m["price"], "price_low": m["price_low"], "price_high": m["price_high"],
-                         "price_kind": "vendu" if m["price_reliable"] else None, "listed": m.get("listed"),
-                         "supply": m["supply"], "supply_exact": m["supply_exact"], "favs": m["favs"],
-                         "confidence": m["confidence"], "brand_id": m["brand_id"], **_pep_extra(m)}
-    for r in rows:
-        if r["kind"] != "marque" or not keep(r["name"]):
-            continue
-        key = P.norm(r["name"])
-        s = supply.get(key)
-        out[key] = {"name": r["name"], "source": "collecte", "score": r["score"], "demand": r["rate"],
-                    "rate": r["rate"], "sold": r["sold"], "observed": r["total"], "days": r["days"],
-                    "price": r["price"], "price_low": None, "price_high": None, "price_kind": "vendu",
-                    "supply": s["supply"] if s else None, "supply_exact": bool(s["supply_exact"]) if s else True,
-                    "favs": None, "confidence": min(100, round(100 * min(1, r["sold"] / 10))),
-                    "brand_id": s["brand_id"] if s else None}
-    for m in pep_watch:
-        if not keep(m["name"]):
-            continue
-        if m.get("listed") is not None and m["listed"] < pmin:
-            continue
-        out[m["key"]] = {"name": m["name"], "source": "observation", "score": None, "demand": None,
-                         "rate": m["rate"], "sold": m["sold"], "observed": m["resolved"], "days": m["days"],
-                         "price": m.get("listed"), "price_low": None, "price_high": None,
-                         "price_kind": "affiché" if m.get("listed") is not None else None,
-                         "supply": m["supply"], "supply_exact": m["supply_exact"], "favs": m["favs"],
-                         "confidence": m["confidence"], "brand_id": m["brand_id"], "needed": m["needed"],
-                         "tracked": m["tracked"], **_pep_extra(m)}
-    by_brand = {}
-    for c in candidates:
-        by_brand.setdefault(c["brand"], []).append(c)
-    for name, cs in by_brand.items():
-        if not keep(name):
-            continue
-        key = P.norm(name)
-        s = supply.get(key)
-        count = sum(c["count"] for c in cs)
-        favs = sum(c["avg_favs"] * c["count"] for c in cs) / count if count else 0
-        prices = sorted(c["price"] for c in cs if c["price"] is not None)
-        out[key] = {"name": name, "source": "signal", "score": max(c.get("rank", c["score"]) for c in cs), "demand": None,
-                    "rate": None, "sold": 0, "observed": count, "days": None,
-                    "price": prices[len(prices) // 2] if prices else None, "price_low": None, "price_high": None,
-                    "price_kind": "affiché", "supply": s["supply"] if s else None,
-                    "supply_exact": bool(s["supply_exact"]) if s else True, "favs": favs,
-                    "confidence": min(100, round(100 * min(1, count / 40))), "brand_id": s["brand_id"] if s else None,
-                    "types": sorted({c["type"] for c in cs})}
-    for x in excluded:
-        if x["key"] in out:
-            continue
-        out[x["key"]] = {"name": x["name"], "source": "exclue", "score": None, "demand": None, "rate": None, "sold": 0,
-                         "observed": None, "days": None, "price": None, "price_low": None, "price_high": None,
-                         "price_kind": None, "supply": x["supply"], "supply_exact": x["supply_exact"], "favs": None,
-                         "confidence": None, "brand_id": x["brand_id"], "reason": x["reason"], "status": x["status"],
-                         "cooc_n": x["cooc_n"]}
-    rank = {"pepite": 0, "collecte": 1, "observation": 2, "signal": 3, "exclue": 4}
-    res = []
-    for key, b in out.items():
-        b["key"] = key
-        b["rarity"] = rarity(b["supply"], cfg)
-        b["create"], b["vinted"] = _links(b["name"], b["brand_id"])
-        b["source_label"], b["source_help"] = SOURCES[b["source"]]
-        res.append(b)
-    res.sort(key=lambda b: (rank[b["source"]], -(b["score"] or 0), -(b["observed"] or 0)))
-    return res
-
-
-def _eur(x):
-    return "—" if x is None else f"{x:,.0f} €".replace(",", "\u202f")
-
-
-def _num(x):
-    return f"{int(x or 0):,}".replace(",", "\u202f")
-
-
-def _days(x):
-    if x is None:
-        return "—"
-    return f"{max(1, round(x * 24))} h" if x < 1 else f"{x:.1f} j".replace(".", ",")
-
-
-def sales_feed(sales):
-    """Ventes récentes : une carte par vente détectée (photo, marque, prix, délai)."""
-    if not sales:
-        return '<div class="empty">Aucune vente détectée ces 7 derniers jours.</div>'
-    labels = {"pepite": "Pépite", "observation": "Observation", "collecte": "Collecte"}
-    cards = []
-    for v in sales:
-        img = (f'<img src="{esc(v["photo"])}" alt="" loading="lazy">' if v.get("photo") else "")
-        cards.append(f'''<a class="rt-sale" href="{esc(v["url"] or "#")}" target="_blank" rel="noopener">
-          <div class="rt-ph">{img}<span class="rt-tag {v["source"]}">{labels[v["source"]]}</span></div>
-          <div class="rt-sb"><b>{esc(v["brand"])}</b><span>{esc(v["title"] or "")}</span>
-          <div class="rt-sf"><em>{_eur(v["price"])}</em><small>vendue en {_days(v["days"])}</small></div></div></a>''')
-    return '<div class="rt-feed">' + "".join(cards) + "</div>"
-
-
-def render(cfg, brands, counts, pmin, include_big, secondary_html, primary_html="", head=None, sales=()):
-    data = json.dumps(brands, ensure_ascii=False, default=str).replace("</", "<\\/")
-    n = {k: sum(1 for b in brands if b["source"] == k) for k in SOURCES}
-    n_all = len(brands) - n["exclue"]
-    head = head or {}
-    toggle = ('<a class="lk" href="/opportunities">Masquer les grandes marques</a>' if include_big else
-              '<a class="lk" href="/opportunities?grandes=1">Afficher aussi les grandes marques</a>')
-    return f"""<div class="opx">
-    <div class="top"><div><h1>Opportunités</h1>
-      <p class="sub">Les marques pointues qui se vendent, <b>absentes de tes filtres</b>, avec un prix médian
-      d’au moins {pmin:.0f} €. {'Grandes marques incluses.' if include_big else 'Grandes marques exclues.'} {toggle}</p></div>
-      <a class="btn" href="/filters/new">+ Créer un filtre</a></div>
-    <div class="rt-kpis">
-      <div class="rt-kpi"><span>Pépites confirmées</span><b>{head.get("pepites", n["pepite"])}</b>
-        <small>{head.get("observation", n["observation"])} marques en observation</small></div>
-      <div class="rt-kpi"><span>Ventes détectées · 7 j</span><b>{_num(head.get("ventes", 0))}</b>
-        <small>pépites et collecte</small></div>
-      <div class="rt-kpi"><span>Prix médian vendu · 7 j</span><b>{_eur(head.get("prix"))}</b><small>sur ces ventes</small></div>
-      <div class="rt-kpi"><span>Requêtes économisées</span><b>{_num(head.get("economisees", 0))}</b>
-        <small>{head.get("dressings", 0)} dressings lus · {head.get("vendeurs_gout", 0)} vendeurs de goût</small></div>
+#finder :is(input,select):focus{border-color:var(--acc);box-shadow:0 0 0 3px var(--bs)}
+#finder [hidden]{display:none!important}
+#finder h1{font-size:clamp(25px,3vw,34px);letter-spacing:-.04em}
+#finder .top{margin-bottom:18px}
+#finder .sub{max-width:76ch}
+#finder button{cursor:pointer}
+#finder .btn{font-size:13px;font-weight:600;min-height:36px}
+#finder :is(select,input){width:100%;min-width:0;height:40px}
+#finder .nf-tabs{display:flex;gap:24px;border-bottom:1px solid var(--line);margin-bottom:15px}
+.nf-tabs button{font:inherit;font-weight:600;background:none;color:var(--mute);border:0;
+  padding:10px 0;border-bottom:2px solid transparent;letter-spacing:-.01em}
+.nf-tabs button[aria-pressed=true]{color:var(--acc);border-bottom-color:currentColor}
+.nf-tools{display:grid;grid-template-columns:2fr 1fr 1.15fr auto;gap:10px}
+#nf-pins[aria-pressed=true],#finder .nf-save[aria-pressed=true]{color:var(--acc);background:var(--bs)}
+.nf-count{color:var(--mute);font-size:13px;margin:14px 0}
+.nf-section{margin:23px 0 12px;display:flex;align-items:baseline;gap:6px 12px;flex-wrap:wrap}
+.nf-section h2{font-size:18px;letter-spacing:-.02em}
+.nf-section p{color:var(--mute);font-size:13px;margin:0}
+.nf-line{background:white;border:1px solid var(--line);border-radius:8px;margin:9px 0;overflow:hidden}
+.nf-main{display:grid;grid-template-columns:100px minmax(0,1.3fr) minmax(0,1.6fr) auto;gap:20px;align-items:center;padding:14px}
+.nf-main .nf-photo{background:var(--card2);width:100%;height:118px;object-fit:cover;border-radius:4px;display:block}
+.nf-name{display:flex;gap:6px;align-items:center;flex-wrap:wrap;line-height:1.2}
+.nf-name h3{margin:0;font-size:19px;letter-spacing:-.02em;overflow-wrap:anywhere;font-weight:650}
+#finder .nf-save{padding:3px 6px;background:transparent;color:var(--acc);font-size:19px;line-height:1;border:0;border-radius:4px}
+.nf-what{margin:3px 0 6px;color:var(--ink);font-weight:550}
+#finder .nf-category{height:30px;font-size:13px;padding:2px 6px;max-width:270px;margin:5px 0 7px}
+.nf-small{color:var(--mute);font-size:12px;line-height:1.5}
+.nf-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.nf-metrics b{display:block;font-weight:650;font-size:clamp(15px,1.45vw,22px);letter-spacing:-.025em;
+  font-variant-numeric:tabular-nums;color:var(--acc);line-height:1.3;margin:0 0 4px}
+.nf-metrics small{font-size:12px;color:var(--mute);display:block;max-width:16ch}
+.nf-actions{display:grid;gap:7px;min-width:142px}
+.nf-proof{border-top:1px solid var(--line);padding:16px 18px;background:var(--bg)}
+.nf-proof p{font-size:13px;margin:0 0 10px}
+.nf-proof a{color:var(--acc);font-weight:600}
+.nf-examples{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(275px,100%),1fr));gap:8px;margin:12px 0}
+.nf-examples a{display:flex;gap:10px;align-items:center;background:white;border:1px solid var(--line);
+  border-radius:5px;text-decoration:none;padding:7px;font-size:13px;overflow-wrap:anywhere}
+.nf-examples img{width:53px;height:64px;object-fit:cover;flex:none;border-radius:3px}
+.nf-examples small{display:block;margin-top:3px;font-size:12px;color:var(--mute);font-weight:450}
+#nf-related .nf-anchor{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+#nf-related select{width:min(330px,100%)}
+.nf-near-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(290px,100%),1fr));gap:12px}
+.nf-near{margin:0;border:1px solid var(--line);background:white;border-radius:8px;display:flex;flex-direction:column;gap:8px;padding:17px}
+.nf-near h3{margin:0;font-size:18px}
+.nf-near .btn{margin-top:auto;align-self:start}
+.nf-near p{margin:0;font-size:13px;color:var(--mute)}
+.nf-info{margin-top:24px;border-top:1px solid var(--line);padding-top:16px;color:var(--mute);font-size:13px;max-width:90ch}
+.nf-info summary{font-weight:600;cursor:pointer;color:var(--acc)}
+@media(max-width:1150px){
+  .nf-main{grid-template-columns:90px minmax(0,1fr) minmax(0,1.55fr);gap:10px 16px}
+  .nf-main .nf-photo{grid-row:span 2;height:125px}
+  .nf-actions{grid-column:2/-1;display:flex;flex-wrap:wrap}
+}
+@media(max-width:740px){
+  .nf-tools{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+  .nf-tools #nf-text{grid-column:1/-1}
+  #finder .nf-tabs{gap:16px;font-size:13px}
+  #nf-pins{grid-column:1/-1}
+  .nf-main{grid-template-columns:78px minmax(0,1fr);gap:14px;padding:12px}
+  .nf-main .nf-photo{height:95px;grid-row:auto}
+  .nf-name h3{font-size:17px}
+  .nf-metrics,.nf-actions{grid-column:1/-1}
+  .nf-actions .btn{flex:1;padding:7px}
+  .nf-metrics b{font-size:17px}
+  .nf-proof{padding:12px}
+}
+</style>
+<div id="finder">
+  <div class="top"><div>
+    <h1>Marques de niche</h1>
+    <p class="sub">Des marques hors de tes filtres, classées par pièce et par ventes observées.</p>
+  </div><div id="nf-auto"></div></div>
+  <div class="nf-tabs">
+    <button id="nf-home" aria-pressed="true">Sélection</button>
+    <button id="nf-market" aria-pressed="false">À explorer</button>
+    <button id="nf-similar" aria-pressed="false">Marques proches</button>
+  </div>
+  <section id="nf-main">
+    <div class="nf-tools">
+      <input id="nf-text" type="search" placeholder="Marque, pièce, modèle, public…" aria-label="Rechercher une niche">
+      <select id="nf-kind" aria-label="Type de pièce"><option value="">Toutes les pièces</option></select>
+      <select id="nf-stage" aria-label="Niveau de preuve">
+        <option value="">Tous les résultats</option><option value="confirmed">Confirmées</option>
+        <option value="early">Premières ventes</option><option value="interest">Intérêt à vérifier</option>
+      </select>
+      <button id="nf-pins" aria-label="Mes favoris" class="btn" aria-pressed="false">☆ Favoris</button>
     </div>
-    <section class="card rt-sec"><div class="rt-h"><h2>Pépites</h2>
-      <p class="h2s">Marques pointues trouvées chez les vendeurs de tes marques de référence. Score sur 100, expliqué dans le détail.</p></div>
-    <div class="op-tools">
-      <div class="tabs" role="tablist" id="optabs">
-        <button data-f="all" aria-selected="true">Toutes <span>{n_all}</span></button>
-        <button data-f="pepite" aria-selected="false">Pépites <span>{n['pepite']}</span></button>
-        <button data-f="collecte" aria-selected="false">Collecte <span>{n['collecte']}</span></button>
-        <button data-f="observation" aria-selected="false">Observation <span>{n['observation']}</span></button>
-        <button data-f="signal" aria-selected="false">Signaux <span>{n['signal']}</span></button>
-        <button data-f="exclue" aria-selected="false" class="op-excl" title="Marques écartées par les filtres, avec la raison">Exclues <span>{n['exclue']}</span></button></div>
-      <input id="opq" type="search" placeholder="Rechercher une marque…" aria-label="Rechercher une marque">
-      <select id="opsort" aria-label="Trier"><option value="score">Meilleur score</option><option value="demand">Plus demandées</option>
-        <option value="rarity">Plus rares</option><option value="price">Prix le plus haut</option><option value="speed">Vente la plus rapide</option></select>
-      <label class="op-range">Prix médian ≥ <b id="oppv">{pmin:.0f} €</b>
-        <input id="opp" type="range" min="{pmin:.0f}" max="200" step="5" value="{pmin:.0f}"></label>
-    </div>
-    <div class="op-cards" id="opcards"></div>
-    <div class="empty" id="opempty" hidden>Aucune marque ne correspond. L’outil en cherche de nouvelles en continu :
-      reviens plus tard ou élargis les critères.</div>
-    <div class="op-grid">
-      <div class="card op-map"><h2>Demande × rareté</h2>
-        <p class="h2s">À droite : plus rare sur Vinted. En haut : se vend mieux. Clique un point pour voir la marque.</p>
-        <div id="opmap"></div>
-        <div class="op-legend"><span class="lg pepite">Pépite</span><span class="lg collecte">Collecte</span>
-          <span class="lg observation">Observation</span><span class="lg signal">Signal</span></div></div>
-      <div class="card op-detail" id="opdetail"><p class="h2s">Choisis une marque (carte ou point) pour voir le détail.</p></div>
-    </div>
-    <p class="foot">{esc(counts)}</p></section>
-    <section class="card rt-sec"><div class="rt-h"><h2>Ventes récentes</h2>
-      <p class="h2s">Chaque vente détectée ces 7 derniers jours, la plus récente d’abord.</p></div>
-      {sales_feed(sales)}</section>
-    {primary_html}
-    {secondary_html}
-<script>window.OP_DATA={data};</script><script>{JS}</script></div>"""
+    <div id="nf-count" class="nf-count" role="status"></div>
+    <div id="niche-results"></div>
+  </section>
+  <section id="nf-public" hidden>
+    <p class="nf-intro">Le tracker repère ces marques dans les annonces publiques et les vérifie automatiquement à tour de rôle. « Analyser en priorité » fait passer une marque devant les autres.</p>
+    <input id="nf-public-search" type="search" aria-label="Chercher parmi les pistes" placeholder="Une marque ou un type de pièce…">
+    <div id="nf-requests"></div>
+    <div class="nf-count" id="nf-public-count"></div>
+    <div class="nf-near-grid" id="nf-public-grid"></div>
+  </section>
+  <section id="nf-related" hidden>
+    <div class="nf-anchor"><label for="nf-reference"><b>Je connais déjà</b></label><select id="nf-reference"></select></div>
+    <p class="nf-count" id="nf-why"></p>
+    <div class="nf-near-grid" id="nf-others"></div>
+  </section>
+  <details class="nf-info"><summary>Comment lire les résultats</summary>
+    <p>La sélection écarte les grandes marques, les marques déjà ciblées et les boutiques repérées. Une annonce compte une seule fois.
+    Le suivi repose sur les annonces observées par le tracker. Vinted ne communique pas ici le prix négocié.</p>
+    <p>Pour confirmer une niche, le tracker compare les annonces découvertes il y a 2 à 30 jours. Il faut au moins 20 annonces, 70 % de suivi vérifié et 5 ventes avec prix chez au moins 3 vendeurs. Au moins 15 % des annonces doivent être détectées vendues dans les 48 heures suivant leur première observation. Le classement favorise les taux solides sur de grands échantillons, les délais courts et les prix réguliers.</p>
+    <p>Les premières ventes et les signaux d’intérêt portent sur 7 jours. Les favoris indiquent un intérêt et ne prouvent aucune vente. La date de départ des mesures est celle de la détection dans le tracker.</p>
+    <p id="nf-pricing"></p>
+  </details>
+</div>
+<script>
+(()=>{
+let {rows,sources,favorites,coef,shipping,minimum,outside,requests,updated,running}=/*DATA*/;
+const $=id=>document.getElementById('nf-'+id), list=document.getElementById('niche-results');
+const fmt=new Intl.NumberFormat('fr-FR',{maximumFractionDigits:2});
+const eur=n=>fmt.format(n)+' €';
+const norm=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+const esc=s=>String(s??'').replace(/[<>"'&]/g,x=>({'<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','&':'&amp;'}[x]));
+const image=(url,cls='')=>url?'<img loading="lazy" alt="" class="'+cls+'" src="'+esc(url)+'">':'<span class="'+cls+'"></span>';
+const duration=h=>h<1?Math.max(1,Math.round(h*60))+' min':fmt.format(Math.round(h*10)/10)+' h';
+const key=r=>'discovery|'+r.brand_key+'|'+r.type+'|'+r.detail+'|'+r.sex;
+const label=r=>[r.type,r.detail,r.sex==='public non précisé'?'':r.sex].filter(Boolean).join(' · ');
+const saved=new Set(favorites);
+let onlyFav=false;
+const headings={
+  confirmed:['Niches confirmées','Ventes détectées dans les 48 h. Le prix d’achat tient compte des frais de protection.'],
+  early:['Premières ventes','Au moins deux vendeurs différents. Encore trop tôt pour conseiller un prix d’achat.'],
+  interest:['Intérêt à vérifier','Annonces actives chez au moins six vendeurs. Les prix affichés ne prouvent aucune vente.']
+};
+$('pricing').textContent='Prix médian minimum de '+eur(minimum)+'. Le plafond d’achat part du quart inférieur des prix affichés avant vente. Il vise au moins ×'+fmt.format(coef)+' après protection acheteur'+(shipping?' et '+eur(shipping)+' de livraison.':', hors livraison.')+' Aucun plafond n’est conseillé sur une simple piste.';
+function proof(r){
+ const active=r.stage==='interest';
+ const text=active?'Ces pièces ont reçu des favoris. Vérifie les prix pratiqués avant de cibler la marque.':
+   (r.buy?'Plafond calculé à partir de '+eur(r.prudent)+' dans le bas de la fourchette. '+r.checked+' annonces vérifiées sur '+r.mature+'. ':
+   'Les ventes sont récentes. Attends un échantillon plus complet pour estimer un plafond. ')+
+   'Les montants correspondent au dernier prix affiché avant détection de la vente.';
+ const items=r.examples.map(x=>'<a target="_blank" rel="noopener" href="https://www.vinted.fr/items/'+Number(x.id)+'">'+image(x.photo)+
+   '<span>'+esc(x.title)+'<small>'+eur(x.price)+' · '+(active?fmt.format(x.favs||0)+' favoris':'vente détectée en '+duration(x.hours)+' · '+esc(x.sold_at.slice(0,10).split('-').reverse().join('/')) )+'</small></span></a>').join('');
+ return '<div class="nf-proof" hidden><p>'+text+'</p>'+
+   '<div class="nf-small">'+r.sellers+' vendeurs dans l’échantillon'+(r.supply?' · '+fmt.format(r.supply)+' annonces de la marque au dernier relevé':'')+
+   (r.via.length?' · Repérée via '+esc(r.via.join(', ')):'')+'</div><div class="nf-examples">'+items+'</div>'+
+   '<a target="_blank" rel="noopener" href="'+esc(r.vinted)+'">Voir la recherche sur Vinted ↗</a></div>';
+}
+function metric(value,title){return '<div><b>'+value+'</b><small>'+title+'</small></div>'}
+function card(indices,i){
+ const r=rows[i], active=r.stage==='interest', pin=saved.has(key(r));
+ const metrics=active?
+   metric(fmt.format(r.favs),'Favoris en médiane')+metric(eur(r.price),'Prix affiché médian')+metric(r.sellers,'Vendeurs'):
+   metric(r.sold+' sur '+r.closed,r.buy?'Vendues en 48 h · '+Math.round(r.rate*100)+' %':'Annonces vendues')+
+   metric(eur(r.price),'Prix médian avant vente')+(r.buy?metric(eur(r.buy),'Achat maximum'):metric(duration(r.days*24),'Délai médian'));
+ const categories=indices.length<2?'<div class="nf-what">'+esc(label(r))+'</div>':
+   '<select class="nf-category" aria-label="Autres pièces de '+esc(r.brand)+'">'+indices.map(k=>'<option value="'+k+'" '+(k===i?'selected':'')+'>'+esc(label(rows[k]))+'</option>').join('')+'</select>';
+ return '<article class="nf-line" data-id="'+i+'"><div class="nf-main">'+image(r.photo,'nf-photo')+
+  '<div><div class="nf-name"><h3>'+esc(r.brand)+'</h3><button class="nf-save" aria-label="Favori '+esc(r.name)+'" aria-pressed="'+pin+'">'+(pin?'★':'☆')+'</button></div>'+
+  categories+'<div class="nf-small">'+(active?r.closed+' annonces actives':r.buy?'Délai médian de '+duration(r.days*24):r.sellers+' vendeurs observés')+'</div></div>'+
+  '<div class="nf-metrics">'+metrics+'</div><div class="nf-actions"><a class="btn pri" href="'+esc(r.create)+'">Préparer un filtre</a>'+
+  '<button class="btn nf-show" aria-expanded="false">'+(active?'Voir les pièces':'Voir les ventes')+'</button></div></div>'+proof(r)+'</article>';
+}
 
-
-JS = r"""(()=>{
-const D=window.OP_DATA||[],$=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
-const e=s=>(s??'').toString().replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
-const eur=x=>x==null?'—':Math.round(x).toLocaleString('fr-FR')+' €';
-const pct=x=>x==null?'—':Math.round(x*100)+' %';
-const days=x=>x==null?'—':(x<1?Math.max(1,Math.round(x*24))+' h':(Math.round(x*10)/10).toString().replace('.',',')+' j');
-const num=x=>x==null?'—':Math.round(x).toLocaleString('fr-FR');
-let F='all',Q='',S='score',PMIN=+($('#opp')?.value||0),SEL=null;
-function visible(){return D.filter(b=>(F==='all'?b.source!=='exclue':b.source===F)&&(!Q||b.name.toLowerCase().includes(Q))
-  &&(b.price==null||b.price>=PMIN)).sort((a,c)=>{
-  const k={score:x=>x.score??-1,demand:x=>x.demand??x.rate??-1,rarity:x=>x.rarity??-1,price:x=>x.price??-1,speed:x=>x.days==null?-1e9:-x.days}[S];
-  return k(c)-k(a);});}
-function ring(v,cls){const r=22,C=2*Math.PI*r,f=v==null?0:Math.max(0,Math.min(1,v/100));
-  return `<svg class="ring ${cls}" viewBox="0 0 56 56" aria-hidden="true"><circle cx="28" cy="28" r="${r}" class="rb"/>
-  <circle cx="28" cy="28" r="${r}" class="rf" stroke-dasharray="${C*f} ${C}" transform="rotate(-90 28 28)"/>
-  <text x="28" y="32" text-anchor="middle">${v==null?'…':v}</text></svg>`;}
-function bar(v,label,val){const w=v==null?0:Math.max(3,Math.min(100,v*100));
-  return `<div class="ob"><span>${label}</span><i><b style="width:${w}%"></b></i><em>${val}</em></div>`;}
-function post(action,key,label,cls,confirmTxt){return `<form method="post" action="${action}"${confirmTxt?` onsubmit="return confirm('${e(confirmTxt)}')"`:''}>
-  <input type="hidden" name="key" value="${e(key)}"><button class="btn ${cls}" type="submit">${label}</button></form>`;}
-function viaLine(b){if(!b.pep)return '';
-  const who=b.cooc_n?`Vendue par ${b.cooc_n} vendeur${b.cooc_n>1?'s':''} de goût`:(b.sellers?`Vendue par ${b.sellers} vendeurs`:'');
-  const src=(b.via||[]).length?` · trouvée via vendeurs de ${e(b.via.join(', '))}`:'';
-  return who||src?`<div class="ovia">${who}${src}</div>`:'';}
-function comps(b,full){const L=(b.components||[]);if(!L.length)return '';
-  if(!full)return `<div class="ocomp">${L.map(c=>`<span title="${e(c.detail)}">${e(c.label)} <b>${c.key==='rarete'?'+'+String(c.points).replace('.',','):Math.round(c.value*100)}</b></span>`).join('')}</div>`;
-  return `<table class="ocomp-t"><tbody>${L.map(c=>`<tr><td>${e(c.label)}</td><td class="n">${c.weight==null?'':c.weight}</td>
-   <td class="n"><b>${c.key==='rarete'?'+':''}${String(c.points).replace('.',',')}</b></td><td>${e(c.detail)}</td></tr>`).join('')}</tbody></table>
-   <p class="h2s">Poids réglables dans config.json (pepite_poids). Colonne 2 : poids, colonne 3 : points apportés au score.</p>`;}
-function feedback(b){if(!b.pep)return '';
-  return `<div class="ofb">${post('/pepites/reference',b.key,'Ajouter aux références','')}${post('/pepites/rejeter',b.key,'Ce n’est pas une bonne marque','dan','Exclure '+b.name+' et baisser la note des vendeurs qui l’ont fait remonter ?')}</div>`;}
-function excl(b){return `<article class="ocard exclue" data-k="${e(b.key)}" tabindex="0">
-   <header><div><h3>${e(b.name)}</h3><span class="osrc exclue">${e(({non_reference:'Non référencée',boutique:'Boutique',generique:'Générique',rejetee:'Rejetée',contrefacon:'Contrefaçon / dropshipping'})[b.status]||'Exclue')}</span></div></header>
-   <div class="onote">${e(b.reason||'')}</div>
-   ${b.cooc_n?`<div class="ovia">Vendue par ${b.cooc_n} vendeur(s) de goût</div>`:''}
-   <footer><a class="btn" href="${e(b.vinted)}" target="_blank" rel="noopener">Vinted ↗</a></footer></article>`;}
-function card(b){if(b.source==='exclue')return excl(b);
-  const price=b.price==null?'prix non fiable':`${eur(b.price)}<small>${b.price_kind==='affiché'?' affiché':' vendu'}</small>`;
-  const extra=b.source==='observation'?`<div class="onote">${b.needed ? `Encore ${b.needed} annonce(s) à suivre pour atteindre le seuil de volume` : 'Les ventes rapides ou le niveau de prix restent insuffisants'}</div>`:
-    b.source==='signal'?`<div class="onote">${e((b.types||[]).join(', '))} · aucune vente mesurée</div>`:'';
-  return `<article class="ocard ${b.source}${SEL===b.key?' sel':''}" data-k="${e(b.key)}" tabindex="0">
-   ${b.photo?`<div class="oph"><img src="${e(b.photo)}" alt="" loading="lazy"></div>`:''}
-   <header><div><h3>${e(b.name)}</h3><span class="osrc ${b.source}" title="${e(b.source_help)}">${e(b.source_label)}</span></div>
-   ${ring(b.score,b.source)}</header>
-   ${bar(b.rate,'Vendues &lt; 7 j',b.rate==null?'—':pct(b.rate))}
-   ${bar(b.rarity,'Rareté',b.supply==null?'offre ?':num(b.supply)+(b.supply_exact?'':' ≈')+' ann.')}
-   <div class="ostats"><div><b>${price}</b><span>prix médian</span></div><div><b>${days(b.days)}</b><span>délai de vente</span></div>
-   <div><b>${b.favs==null?'—':String(Math.round(b.favs*10)/10).replace('.',',')}</b><span>favoris / annonce</span></div></div>
-   ${viaLine(b)}${comps(b,false)}${b.low_conf&&b.source==='pepite'?`<div class="onote lowc">Confiance faible : ${b.resolved} annonces résolues (moins de 40)</div>`:''}
-   ${extra}${feedback(b)}
-   <footer><a class="btn pri" href="${e(b.create)}">Créer le filtre</a><a class="btn" href="${e(b.vinted)}" target="_blank" rel="noopener">Vinted ↗</a></footer>
-  </article>`;}
-function map(list){
-  const W=560,H=300,P=34,pts=list.filter(b=>b.rarity!=null&&(b.demand!=null||b.rate!=null));
-  const x=v=>P+v*(W-2*P),y=v=>H-P-v*(H-2*P);
-  let g=`<svg viewBox="0 0 ${W} ${H}" class="opsvg" role="img" aria-label="Demande selon la rareté">
-   <rect x="${x(.5)}" y="${P}" width="${W-P-x(.5)}" height="${y(.5)-P}" class="zone"/>
-   <text x="${W-P-6}" y="${P+16}" text-anchor="end" class="zt">rares et demandées</text>
-   <line x1="${P}" y1="${H-P}" x2="${W-P}" y2="${H-P}" class="ax"/><line x1="${P}" y1="${P}" x2="${P}" y2="${H-P}" class="ax"/>
-   <text x="${W/2}" y="${H-8}" text-anchor="middle" class="at">rareté →</text>
-   <text x="12" y="${H/2}" text-anchor="middle" class="at" transform="rotate(-90 12 ${H/2})">demande →</text>`;
-  for(const b of pts){const d=b.demand??b.rate,r=4+(b.confidence||0)/25;
-   g+=`<g class="pt ${b.source}${SEL===b.key?' sel':''}" data-k="${e(b.key)}" tabindex="0"><circle cx="${x(b.rarity)}" cy="${y(d)}" r="${r}"/>
-   <title>${e(b.name)} · ${pct(d)} vendues < 7 j · ${num(b.supply)} annonces</title></g>`;}
-  if(!pts.length)g+=`<text x="${W/2}" y="${H/2}" text-anchor="middle" class="at">Aucune marque mesurée pour l’instant</text>`;
-  return g+'</svg>';}
-function detail(b){const el=$('#opdetail');if(!b){el.innerHTML='<p class="h2s">Choisis une marque (carte ou point) pour voir le détail.</p>';return;}
-  const range=(b.price_low!=null&&b.price_high!=null)?`<div class="orange"><span>${eur(b.price_low)}</span><i><b></b></i><span>${eur(b.price_high)}</span></div>
-   <p class="h2s">Fourchette des prix de vente (moitié centrale des ventes)</p>`:'';
-  el.innerHTML=`<div class="odh"><h2>${e(b.name)}</h2><span class="osrc ${b.source}">${e(b.source_label)}</span></div>
-   <p class="h2s">${e(b.source_help)}.</p>
-   <div class="odk"><div><b>${b.score??'—'}</b><span>score /100</span></div><div><b>${pct(b.rate)}</b><span>vendues &lt; 7 j</span></div>
-   <div><b>${days(b.days)}</b><span>délai médian</span></div><div><b>${b.price==null?'—':eur(b.price)}</b><span>prix médian ${b.price_kind||''}</span></div>
-   <div><b>${num(b.supply)}${b.supply_exact===false?' ≈':''}</b><span>annonces sur Vinted</span></div><div><b>${b.confidence??'—'} %</b><span>confiance</span></div></div>
-   ${range}
-   <p class="h2s">${b.sold??0} vendue(s) sur ${b.observed??0} annonce(s) observée(s).${b.low_conf?' <b>Confiance faible</b> (moins de 40 annonces résolues).':''}</p>
-   ${viaLine(b)}${b.source==='exclue'?`<p class="h2s"><b>Exclue :</b> ${e(b.reason||'')}</p>`:''}${comps(b,true)}${feedback(b)}
-   <div class="formact"><a class="btn pri" href="${e(b.create)}">Créer le filtre</a><a class="btn" href="${e(b.vinted)}" target="_blank" rel="noopener">Voir sur Vinted ↗</a></div>`;}
-function select(k){SEL=SEL===k?null:k;draw();detail(D.find(b=>b.key===SEL));
-  const c=document.querySelector(`.ocard[data-k="${CSS.escape(k)}"]`);if(c&&SEL)c.scrollIntoView({block:'nearest',behavior:'smooth'});}
-function draw(){const L=visible();$('#opcards').innerHTML=L.map(card).join('');$('#opempty').hidden=!!L.length;$('#opmap').innerHTML=map(L);
-  $$('[data-k]').forEach(n=>{n.onclick=ev=>{if(ev.target.closest('a,button,form'))return;select(n.dataset.k);};
-   n.onkeydown=ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();select(n.dataset.k);}};});}
-$$('#optabs [data-f]').forEach(t=>t.onclick=()=>{F=t.dataset.f;$$('#optabs [data-f]').forEach(x=>x.setAttribute('aria-selected',x===t));draw();});
-$$('.op-k').forEach(k=>k.onclick=()=>{const t=document.querySelector(`#optabs [data-f="${k.dataset.src}"]`);if(t)t.click();});
-// Les contrôles peuvent être absents pendant une restauration de page.
-// Une référence manquante ne doit pas empêcher toute la page de s'ouvrir.
-const opq=$('#opq'), opsort=$('#opsort'), opp=$('#opp'), oppv=$('#oppv');
-if(opq)opq.oninput=ev=>{Q=ev.target.value.toLowerCase().trim();draw();};
-if(opsort)opsort.onchange=ev=>{S=ev.target.value;draw();};
-if(opp)opp.oninput=ev=>{PMIN=+ev.target.value;if(oppv)oppv.textContent=PMIN+' €';draw();};
-draw();})();"""
-
-
-CSS = """
-/* --- Opportunités : style clair, cartes arrondies, accent violet du thème --- */
-.opx{--lime:var(--acc);--lime2:var(--acc2);--limei:var(--acci)}
-.opx .card{border-radius:22px;border-color:#e6e8ee;box-shadow:0 1px 2px rgba(16,20,30,.04)}
-.opx .btn.pri,.opx .ocard footer .btn.pri{background:var(--lime);border-color:var(--lime);color:var(--limei)!important}
-.opx .btn.pri:hover{background:var(--lime2)}
-.opx .ring .rf{stroke:var(--lime2)}.opx .ring.observation .rf{stroke:#f2c14e}
-.opx .osrc.pepite{background:var(--lime);color:var(--limei)}
-.rt-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin:0 0 22px}
-.rt-kpi{background:var(--card);border:1px solid #e6e8ee;border-radius:22px;padding:20px 22px}
-.rt-kpi span{font-size:12.5px;color:var(--mute)}.rt-kpi small{display:block;font-size:12px;color:var(--mute);margin-top:4px}
-.rt-kpi b{display:block;font-size:30px;letter-spacing:-.03em;margin-top:6px;color:var(--ink);font-variant-numeric:tabular-nums}
-.rt-kpi:first-child{background:var(--lime);border-color:var(--lime)}.rt-kpi:first-child *{color:var(--limei)!important}
-.rt-sec{padding:26px 28px;margin-bottom:22px}.rt-h{margin-bottom:14px}.rt-h h2{font-size:21px;margin:0 0 4px}
-.opx .op-cards{grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:18px}
-.opx .ocard{border-radius:20px;padding:0 0 14px;overflow:hidden;gap:10px}
-.opx .ocard>*:not(.oph){margin-left:16px;margin-right:16px}.opx .ocard>header{margin-top:14px}
-.oph{height:190px;background:#eef0f4;overflow:hidden}.oph img{width:100%;height:100%;object-fit:cover;display:block}
-.opx .ocard.pepite{background:var(--card);border:2px solid var(--lime)}
-.rt-feed{display:grid;grid-auto-flow:column;grid-auto-columns:180px;gap:14px;overflow-x:auto;padding-bottom:6px}
-.rt-sale{display:flex;flex-direction:column;border:1px solid #e6e8ee;border-radius:18px;overflow:hidden;text-decoration:none;
-background:var(--card);transition:transform .15s}.rt-sale:hover{transform:translateY(-2px)}
-.rt-ph{position:relative;height:200px;background:#eef0f4}.rt-ph img{width:100%;height:100%;object-fit:cover;display:block}
-.rt-tag{position:absolute;left:8px;top:8px;font-size:10.5px;font-weight:700;border-radius:8px;padding:2px 7px;background:#fff;color:#333}
-.rt-tag.pepite{background:var(--lime);color:var(--limei)}
-.rt-sb{padding:10px 12px 12px;display:flex;flex-direction:column;gap:2px;min-width:0}
-.rt-sb b{font-size:13.5px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rt-sb>span{font-size:11.5px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rt-sf{display:flex;justify-content:space-between;align-items:baseline;margin-top:6px}
-.rt-sf em{font-style:normal;font-weight:750;font-size:15px;color:var(--ink)}.rt-sf small{font-size:11px;color:var(--mute)}
-.rt-niche{display:flex;gap:12px;align-items:center}
-.rt-thumb{width:46px;height:46px;border-radius:12px;object-fit:cover;background:#eef0f4;display:inline-block;flex:none}
-.rt-score{display:inline-block;min-width:38px;padding:4px 9px;border-radius:999px;background:var(--lime);color:var(--limei);font-weight:750}
-@media(max-width:900px){.rt-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
-/* --- Opportunités : marques en cartes, carte demande × rareté --- */
-.opk{grid-template-columns:repeat(5,minmax(0,1fr))}
-.op-k{font:inherit;text-align:left;color:inherit;cursor:pointer}.op-k:hover{border-color:var(--line2)}
-.op-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(280px,1fr);gap:20px;margin-bottom:20px}
-.op-grid .card{margin:0}
-.opsvg{width:100%;height:auto;display:block}.opsvg .ax{stroke:#3a404d}.opsvg .at{fill:var(--mute);font-size:11px}
-.opsvg .zone{fill:rgba(78,70,163,.05);stroke:rgba(78,70,163,.18);stroke-dasharray:4 4}.opsvg .zt{fill:var(--acc);font-size:11px}
-.pt{cursor:pointer}.pt circle{stroke:#0b0d12;stroke-width:1.5;transition:r .15s}
-.pt:hover circle,.pt:focus circle{stroke:#fff}.pt.sel circle{stroke:#fff;stroke-width:3}
-.pt.pepite circle{fill:var(--acc)}.pt.collecte circle{fill:#43c22b}.pt.observation circle{fill:#f2c14e}.pt.signal circle{fill:#8fb0ff}
-.op-legend{display:flex;gap:14px;font-size:11.5px;color:var(--mute);margin-top:6px}
-.lg:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:middle}
-.lg.pepite:before{background:var(--acc)}.lg.collecte:before{background:#43c22b}.lg.observation:before{background:#f2c14e}.lg.signal:before{background:#8fb0ff}
-.op-detail .odh{display:flex;align-items:center;gap:10px;justify-content:space-between}.op-detail h2{font-size:20px}
-.odk{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}
-.odk div{background:#13161d;border:1px solid var(--line);border-radius:10px;padding:9px 10px}
-.odk b{display:block;font-size:16px;color:#fff;font-variant-numeric:tabular-nums}.odk span{font-size:11px;color:var(--mute)}
-.orange{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mute)}.orange i{flex:1;height:8px;border-radius:8px;background:#20242d;position:relative}
-.orange i b{position:absolute;left:25%;right:25%;top:0;bottom:0;border-radius:8px;background:linear-gradient(90deg,#43c22b,var(--acc))}
-#optabs{overflow-x:auto;max-width:100%;flex-wrap:nowrap}
-.op-more{overflow-x:auto}
-.op-tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 14px}
-.op-tools input[type=search]{flex:1;min-width:200px;padding:10px 13px;font-size:14px}
-.op-range{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--mute)}.op-range b{color:#fff;min-width:44px}
-.op-range input{accent-color:var(--acc);width:140px}
-.op-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px;margin-bottom:22px}
-.ocard{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:15px 16px;display:flex;flex-direction:column;gap:10px;
-cursor:pointer;transition:transform .15s,border-color .15s,box-shadow .15s;animation:in .3s ease}
-.ocard:hover{transform:translateY(-2px);border-color:var(--line2)}.ocard:focus-visible{outline:2px solid var(--acc)}
-.ocard.sel{border-color:var(--acc);box-shadow:0 0 0 2px #334c20}
-.ocard.pepite{background:linear-gradient(180deg,#1a2112,var(--card) 55%)}
-.ocard header{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
-.ocard h3{margin:0 0 5px;font-size:17px;color:#fff;letter-spacing:-.01em}
-.osrc{font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;border-radius:6px;padding:2px 7px;background:#20242d;color:var(--mute)}
-.osrc.pepite{background:var(--acc);color:var(--acci)}.osrc.collecte{background:#1d2b12;color:#9ef01a}
-.osrc.observation{background:#2e2714;color:var(--warn)}.osrc.signal{background:var(--bs);color:var(--blue)}
-.ring{width:56px;height:56px;flex:none}.ring .rb{fill:none;stroke:#242832;stroke-width:6}
-.ring .rf{fill:none;stroke-width:6;stroke-linecap:round;stroke:var(--acc)}.ring.collecte .rf{stroke:#43c22b}.ring.observation .rf{stroke:#f2c14e}
-.ring.signal .rf{stroke:#8fb0ff}.ring text{fill:#fff;font-size:14px;font-weight:700}
-.ob{display:grid;grid-template-columns:92px 1fr auto;gap:8px;align-items:center;font-size:11.5px;color:var(--mute)}
-.ob i{height:6px;border-radius:6px;background:#242832;overflow:hidden}.ob i b{display:block;height:100%;border-radius:6px;background:var(--g)}
-.ob em{font-style:normal;color:var(--ink);font-variant-numeric:tabular-nums}
-.ostats{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.ostats div{background:#13161d;border-radius:9px;padding:7px 8px}
-.ostats b{display:block;font-size:13.5px;color:#fff;white-space:nowrap}.ostats b small{font-size:10px;color:var(--mute);font-weight:500}
-.ostats span{font-size:10.5px;color:var(--mute)}
-.onote{font-size:11.5px;color:var(--mute);border-top:1px dashed var(--line2);padding-top:8px}
-.onote.lowc{color:var(--warn)}
-.ovia{font-size:11.5px;color:var(--ink)}
-.ocomp{display:flex;flex-wrap:wrap;gap:4px}.ocomp span{font-size:10.5px;color:var(--mute);background:#13161d;border-radius:6px;padding:2px 6px}
-.ocomp b{color:var(--ink);font-weight:650}
-.ocomp-t{width:100%;font-size:12px;margin:8px 0}.ocomp-t td{padding:3px 6px;vertical-align:top}
-.ofb{display:flex;gap:6px;flex-wrap:wrap}.ofb form{margin:0}.ofb .btn{font-size:11.5px;padding:5px 8px}
-.ocard.exclue{opacity:.85}.osrc.exclue{background:#2b1d1d;color:var(--mute)}
-#optabs .op-excl{opacity:.7}
-.ocard footer{display:flex;gap:8px;margin-top:auto}.ocard footer .btn{flex:1;justify-content:center;font-size:12.5px;padding:8px}
-.op-more{margin-top:8px}.op-more>summary{cursor:pointer;font-weight:650;color:#fff;padding:10px 0;list-style:none}
-.op-more>summary::-webkit-details-marker{display:none}.op-more>summary:before{content:"▸ ";color:var(--mute)}
-.op-more[open]>summary:before{content:"▾ "}
-@media(max-width:1100px){.opk{grid-template-columns:repeat(3,minmax(0,1fr))}.op-grid{grid-template-columns:1fr}}
-@media(max-width:640px){.opk{grid-template-columns:repeat(2,minmax(0,1fr))}.odk{grid-template-columns:repeat(2,1fr)}}
-"""
+const prefs=new Map();
+let groups;
+function display(){
+ const words=norm($('text').value.trim()).split(/\s+/), kind=$('kind').value, level=$('stage').value;
+ groups=new Map();
+ rows.forEach((r,i)=>{
+   if((level&&r.stage!==level)||(kind&&r.type!==kind)||(onlyFav&&!saved.has(key(r))))return;
+   const text=norm(r.name+' '+r.sex);
+   if(!words.every(w=>text.includes(w)))return;
+   if(!groups.has(r.brand_key))groups.set(r.brand_key,[]);
+   groups.get(r.brand_key).push(i);
+ });
+ const selection=Array.from(groups,([b,indices])=>indices.includes(prefs.get(b))?prefs.get(b):indices[0]).sort((a,b)=>a-b);
+ $('count').textContent=groups.size+' marque'+(groups.size!==1?'s':'')+' · '+[...groups.values()].reduce((s,v)=>s+v.length,0)+' combinaisons marque et pièce';
+ list.innerHTML=Object.entries(headings).map(([stage,[title,desc]])=>{
+   const hits=selection.filter(i=>rows[i].stage===stage);
+   return hits.length?'<div class="nf-section"><h2>'+title+'</h2><p>'+desc+'</p></div>'+
+     hits.map(i=>card(groups.get(rows[i].brand_key),i)).join(''):'';
+ }).join('')||'<div class="empty">'+(level==='confirmed'?'Aucune niche ne remplit tous les seuils de confirmation pour le moment.':onlyFav?'Aucun favori dans cette sélection.':'Aucune marque pour ces critères.')+
+  ' <button class="btn" id="nf-reset">Tout afficher</button></div>';
+}
+function reset(){
+ onlyFav=false;$('pins').setAttribute('aria-pressed','false');
+ $('text').value=$('stage').value=$('kind').value='';prefs.clear();display();
+}
+$('text').oninput=$('stage').onchange=$('kind').onchange=display;
+$('pins').onclick=()=>{onlyFav=!onlyFav;$('pins').setAttribute('aria-pressed',String(onlyFav));display()};
+list.onchange=ev=>{
+ if(!ev.target.matches('.nf-category'))return;
+ const i=+ev.target.value;
+ prefs.set(rows[i].brand_key,i);
+ display();
+ list.querySelector('[data-id="'+i+'"] select').focus();
+};
+async function post(url,data){
+ const res=await fetch(url,{method:'POST',body:new URLSearchParams(data)});
+ const body=await res.json();
+ if(!res.ok)throw Error(body.error||'Échec de la demande');
+ return body;
+}
+list.onclick=async ev=>{
+ const b=ev.target.closest('button');
+ if(!b)return;
+ if(b.id==='nf-reset'){reset();return;}
+ const line=b.closest('article'),r=rows[+line.dataset.id];
+ if(b.matches('.nf-show')){
+  const details=line.querySelector('.nf-proof');
+  details.hidden=!details.hidden;
+  b.setAttribute('aria-expanded',String(!details.hidden));
+  b.textContent=details.hidden?(r.stage==='interest'?'Voir les pièces':'Voir les ventes'):'Masquer';
+ }else if(b.matches('.nf-save')){
+   b.disabled=true;
+   try{
+    const reply=await post('/api/favorites/toggle',{kind:'niche',key:key(r),label:r.name,
+      data:JSON.stringify({href:'/opportunities/niches?marque='+encodeURIComponent(r.brand),sub:headings[r.stage][0]})});
+    if(reply.on)saved.add(key(r));else saved.delete(key(r));
+    b.setAttribute('aria-pressed',String(reply.on));b.textContent=reply.on?'★':'☆';
+    if(onlyFav)display();
+   }catch(_){$('count').textContent='Impossible de modifier ce favori. Réessaie.'}finally{b.disabled=false}
+ }
+};
+function mode(related,market=false){
+ $('public').hidden=!market;
+ $('market').setAttribute('aria-pressed',String(market));
+ $('main').hidden=related||market;$('related').hidden=!related;
+ $('home').setAttribute('aria-pressed',String(!related&&!market));
+ $('similar').setAttribute('aria-pressed',String(related));
+}
+$('home').onclick=()=>mode(false);
+$('similar').onclick=()=>mode(true);
+$('market').onclick=()=>mode(false,true);
+function fillReferences(){
+ const selected=$('reference').selectedOptions[0]?.text;
+ $('reference').replaceChildren();
+ $('reference').disabled=false;
+ sources.forEach((s,i)=>$('reference').add(new Option(s.brand,i,false,s.brand===selected)));
+}
+function showRelated(){
+ const src=sources[+$('reference').value];
+ if(!src){
+   $('why').textContent='Pas encore assez de dressings communs. La collecte continue.';
+   $('reference').disabled=true;return;
+ }
+ $('why').textContent='Ces marques apparaissent avec '+src.brand+' chez au moins deux particuliers sur '+src.sellers+' dressings observés. Cette proximité aide à explorer un style. Elle ne prouve aucune vente.';
+ $('others').innerHTML=src.others.map((o,i)=>{
+   const match=rows.find(r=>r.brand_key===o.key);
+   const desc=match?label(match)+' · '+headings[match.stage][0]:o.status==='observation'?'Suivi en cours · données insuffisantes':'Marque à vérifier';
+   return '<article class="nf-near"><h3>'+esc(o.brand)+'</h3><p><b>'+o.shared+' dressings communs</b> sur '+o.sellers+' proposant '+esc(o.brand)+'</p><p>'+esc(desc)+'</p>'+
+    (match?'<button class="btn" data-open="'+i+'">Voir les pièces</button>':
+      o.status==='observation'?'<span class="nf-small">Vérification automatique des ventes</span>':
+      '<button class="btn" data-ask="'+i+'" '+(o.queued?'disabled':'')+'>'+(o.queued?'Analyse programmée':'Analyser cette marque')+'</button>')+'</article>';
+ }).join('');
+}
+$('reference').onchange=showRelated;
+$('others').onclick=async ev=>{
+ const b=ev.target.closest('button');if(!b)return;
+ const src=sources[+$('reference').value];
+ if(b.dataset.open!==undefined){
+    reset();$('text').value=src.others[+b.dataset.open].brand;mode(false);display();window.scrollTo(0,0);return;
+ }
+ await ask(src.others[+b.dataset.ask],b);
+};
+async function ask(o,b){
+ b.disabled=true;
+ try{
+   await post('/opportunities/niches/analyze',{key:o.key});
+   sources.forEach(s=>s.others.forEach(v=>{if(v.key===o.key)v.queued=true}));
+   outside.forEach(v=>{if(v.key===o.key)v.requested_at=true});
+   requests=[{name:o.brand,status:'candidat'},...requests.filter(v=>v.name!==o.brand)];
+   showRelated();drawOutside();
+ }catch(err){b.disabled=false;b.textContent='Réessayer';b.parentNode.append(document.createTextNode(err.message))}
+};
+$('text').value=new URLSearchParams(location.search).get('marque')||'';
+function drawOutside(){
+ const state={candidat:'En attente',observation:'Ventes en cours de suivi',grand_public:'Offre trop large',confidentielle:'Offre trop faible',non_reference:'Marque non reconnue',boutique:'Trop peu de vendeurs indépendants',trop_bon_marche:'Prix trop bas'};
+ const open=$('requests').querySelector('details')?.open;
+ $('requests').innerHTML=requests.length?'<details '+(open?'open':'')+'><summary>Mes analyses prioritaires ('+requests.length+')</summary>'+requests.map(r=>'<p>'+esc(r.name)+' · '+(state[r.status]||'Écartée')+'</p>').join('')+'</details>':'';
+ const words=norm($('public-search').value.trim()).split(/\s+/);
+ const data=outside.map((o,i)=>({...o,i})).filter(o=>words.every(w=>norm(o.brand+' '+o.kind).includes(w)));
+ $('public-count').textContent=data.length+' pistes · Prix demandés, ventes à vérifier';
+ $('public-grid').innerHTML=data.map(o=>'<article class="nf-near"><h3>'+esc(o.brand)+'</h3><b>'+esc(o.kind)+' · '+eur(o.price)+' en médiane</b><p>'+o.listings+' annonces chez '+o.sellers+' vendeurs</p><button class="btn" data-i="'+o.i+'" '+(o.requested_at?'disabled':'')+'>'+(o.requested_at?'Analyse programmée':'Analyser en priorité')+'</button></article>').join('')||'<div class="empty">Aucune piste à afficher pour le moment.</div>';
+}
+$('public-search').oninput=drawOutside;
+$('public-grid').onclick=ev=>{const b=ev.target.closest('button');if(b)ask(outside[+b.dataset.i],b)};
+function repaint(){
+ $('auto').textContent=running?(updated?'Analyse automatique · dernier repérage '+new Date(updated*1000).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}):'Premier repérage en cours'):'Analyse en pause';
+ $('kind').options.length=1;
+ [...new Set(rows.map(r=>r.type))].sort((a,b)=>a.localeCompare(b,'fr')).forEach(t=>$('kind').add(new Option(t,t)));
+ fillReferences();display();showRelated();drawOutside();
+}
+repaint();
+const current=document.querySelector('.masthead a.nav.on');
+if(current&&window.innerWidth<900)current.scrollIntoView({block:'nearest',inline:'center'});
+setInterval(async()=>{
+ const busy=()=>document.hidden||window.scrollY>80||document.querySelector('#finder details[open],.nf-show[aria-expanded=true],#finder input:focus,#finder select:focus,#finder button:disabled:focus')||!$('main').hidden&&($('kind').value||$('text').value||prefs.size);
+ if(busy())return;
+ try{
+  const res=await fetch('/opportunities/niches/data',{cache:'no-store'});
+  if(!res.ok)throw Error();
+  const data=await res.json();
+  if(busy())return;
+  ({rows,sources,favorites,outside,requests,updated,running}=data);
+  saved.clear();favorites.forEach(k=>saved.add(k));repaint();
+ }catch(_){$('auto').textContent='Actualisation indisponible'}
+},120000);
+})();
+</script>"""

@@ -24,6 +24,7 @@ import tracker as T  # noqa: E402
 import live as L  # noqa: E402
 import discovery as D  # noqa: E402
 import pepites as P  # noqa: E402
+import niches as N  # noqa: E402
 import filtres as F  # noqa: E402
 import bots as B  # noqa: E402
 import ui_filtres as UF  # noqa: E402
@@ -148,15 +149,22 @@ def exploration_worker(stop):
 
 
 def pepite_worker(stop, factory=None):
-    """Pépites : marques peu connues à forte demande. Une action par tour, à rythme lent (pepites.py)."""
+    """Marques de niche · marques peu connues à forte demande. Une action par tour, à rythme lent (pepites.py)."""
+    next_pool = 0
     while not stop.is_set():
         con = None
         try:
             cfg = T.load_config()
             con = T.db()
+            if time.monotonic() >= next_pool:
+                next_pool = time.monotonic() + 1800
+                P.ensure(con)
+                N.refresh_pool(con, cfg, FilterBrands(con))
+                # Le magasin de références doit fonctionner même si personne ne consulte le site.
+                P.ranking(con, cfg)
             res = P.run_once(con, cfg, factory=factory)
             if res.get("error"):
-                log(f"Pépites : {res['error']} (pause)")
+                log(f"Marques de niche · {res['error']} (pause)")
             elif res.get("action") in ("mesure", "identite"):
                 verdict = {"grand_public": "grand public, exclue", "observation": "mise en observation",
                            "trop_bon_marche": "trop bon marché, exclue", "confidentielle": "trop confidentielle",
@@ -165,20 +173,20 @@ def pepite_worker(stop, factory=None):
                            }.get(res["status"], res["status"])
                 offre = f" {res['supply']} annonces sur Vinted" if res.get("supply") is not None else ""
                 why = f" ({res['reason']})" if res.get("reason") else ""
-                log(f"Pépites : « {res['brand']} »{offre} → {verdict}{why}")
+                log(f"Marques de niche · « {res['brand']} »{offre} → {verdict}{why}")
             elif res.get("action") == "vendeurs":
-                log(f"Pépites : vendeurs de « {res['brand']} » p.{res['page']} → {res['new']} nouveau(x) vendeur(s)")
+                log(f"Marques de niche · vendeurs de « {res['brand']} » p.{res['page']} → {res['new']} nouveau(x) vendeur(s)")
             elif res.get("action") == "dressing":
-                log(f"Pépites : dressing de {res['seller'] or 'un vendeur'} → {res['brands']} marque(s), "
+                log(f"Marques de niche · dressing de {res['seller'] or 'un vendeur'} → {res['brands']} marque(s), "
                     f"{res['new']} nouvelle(s)")
             elif res.get("action") == "verification_marque":
-                log(f"Pépites : « {res['brand']} » vérifiée en {res['pages']} page(s) : {res['present']} en vente "
+                log(f"Marques de niche · « {res['brand']} » vérifiée en {res['pages']} page(s) : {res['present']} en vente "
                     f"sans requête, {res['checked']} page(s) d'annonce ouverte(s)")
             elif res.get("action") == "decouverte" and res.get("new"):
-                log(f"Pépites : recherche « {res['query']} » p.{res['page']} → {res['new']} nouvelle(s) marque(s) "
+                log(f"Marques de niche · recherche « {res['query']} » p.{res['page']} → {res['new']} nouvelle(s) marque(s) "
                     f"({', '.join(res['brands'])}{'…' if res['new'] > len(res['brands']) else ''})")
             elif res.get("action") == "verification" and res.get("checked"):
-                log("Pépites : " + ", ".join(f"{k} {v}" for k, v in sorted(res["result"].items())))
+                log("Marques de niche · " + ", ".join(f"{k} {v}" for k, v in sorted(res["result"].items())))
         except Exception as e:
             log(f"Erreur pépites : {e}")
         finally:
@@ -454,127 +462,45 @@ def opportunity_rows(con, limit=30, cfg=None, include_big=False):
     return out[:limit]
 
 
-NICHE_WINDOW_DAYS = 2
+NICHE_WINDOW_DAYS = N.WINDOW.days
+
+
+def niche_results(con, cfg, include_big=False):
+    P.ensure(con)
+    mine = FilterBrands(con)
+    big = set() if include_big else big_brands(con, cfg)
+    return N.rank(con, cfg, mine, big)
+
+
+def niche_data(con, cfg):
+    mine, big = FilterBrands(con), big_brands(con, cfg)
+    rows = N.rank(con, cfg, mine, big)
+    sources = N.related(con, cfg, mine, big)
+    requests = [dict(r) for r in con.execute("""SELECT name, status FROM pep_brands
+                WHERE requested_at IS NOT NULL ORDER BY requested_at DESC LIMIT 20""")]
+    return dict(rows=rows, sources=sources, favorites=sorted(SC.fav_keys(con, "niche")),
+                outside=N.outside(con, mine), requests=requests,
+                updated=P._meta(con, "outside_at"), running=bool(BACKGROUND[0] and
+                    BACKGROUND[0].threads.get("pepites") and BACKGROUND[0].threads["pepites"].is_alive()),
+                coef=float(cfg.get("niche_objectif_coef", 2)), shipping=float(cfg.get("niche_livraison_eur", 0)),
+                minimum=prix_min(cfg))
+
+
+def page_niches(con, cfg):
+    return layout(con, "__niches", "Marques de niche", UO.render(niche_data(con, cfg)))
 
 
 def product_trend_rows(con, cfg=None, limit=30, include_big=False, *, watch=False):
-    """Niches produit fines : marque + public + catégorie + détail discriminant.
-
-    Les couleurs, tailles et états ne participent jamais à la signature : ils
-    fragmenteraient artificiellement les tendances sans aider à créer un filtre.
-    """
-    now = T.now()
-    # Une cohorte récente dont chaque annonce a eu la même durée pour se vendre.
-    # Agréger avant le regroupement évite qu'un article présent dans plusieurs filtres pèse plusieurs fois.
-    pep_sample = ""
-    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pep_items'").fetchone():
-        P.ensure(con)                      # colonne photo des annonces suivies
-        pep_sample = """
-            UNION ALL
-            SELECT i.id, '__pepites__', i.title, b.name, b.brand_id, NULL, i.price, 'EUR',
-                   i.first_seen, i.status, i.sold_at, i.photo
-            FROM pep_items i JOIN pep_brands b ON b.key=i.brand_key
-        """
-    rows = con.execute(f"""
-        WITH observations AS (
-            SELECT id,tracker,title,brand,brand_id,catalog_id,price,currency,first_seen,status,sold_at,photo
-            FROM items
-            {pep_sample}
-        ), ranked AS (
-            SELECT title, brand, brand_id, catalog_id, price, currency, photo,
-                   MIN(first_seen) OVER (PARTITION BY id) AS observed_at,
-                   MIN(CASE WHEN status='sold' THEN sold_at END) OVER (PARTITION BY id) AS sold_at,
-                   ROW_NUMBER() OVER (PARTITION BY id ORDER BY
-                       CASE WHEN status='sold' AND sold_at IS NOT NULL THEN 0 ELSE 1 END,
-                       CASE WHEN status='sold' THEN sold_at END,
-                       brand_id IS NULL, catalog_id IS NULL, first_seen, tracker) AS rank
-            FROM observations
-        )
-        SELECT *, observed_at AS first_seen FROM ranked
-        WHERE rank=1 AND observed_at BETWEEN ? AND ?
-    """, (T.iso(now - timedelta(days=30)), T.iso(now - timedelta(days=NICHE_WINDOW_DAYS)))).fetchall()
-    groups = collections.defaultdict(list)
-    cfg = cfg or {}
-    big = set() if include_big else big_brands(con, cfg or None)
-    mine = FilterBrands(con)
-    catalog_paths = dict(getattr(F, "CATALOGUE", ()))
-    families = {"polo ralph lauren": "ralph lauren"}
+    """Résultats de vente, une niche par marque et par niveau."""
+    rows = niche_results(con, cfg or T.load_config(), include_big)
+    by_stage = {"confirmed": {}, "early": {}}
     for r in rows:
-        title = (r["title"] or "").lower()
-        types = title_terms(title, PRODUCT_PATTERN, PRODUCT_TYPES)
-        brand = (r["brand"] or "Sans marque").strip()
-        key = families.get(P.norm(brand), P.norm(brand))
-        if not types or key in ("", "sans marque") or key in big or brand in mine or r["currency"] != "EUR":
-            continue
-        brand_words = set(re.findall(r"[a-zà-ÿ]+", brand.lower()))
-        path = catalog_paths.get(str(r["catalog_id"])) or []
-        sex = {"Femmes": "femme", "Hommes": "homme", "Enfants": "enfant"}.get(path[0]) if path else None
-        if not sex:
-            public = set(title_terms(title, SEX_PATTERN, SEX_TERMS))
-            if public & {"enfant", "bébé", "garçon", "fille"}:
-                sex = "enfant"
-            elif len(public & {"homme", "femme"}) == 1:
-                sex = next(iter(public & {"homme", "femme"}))
-            else:
-                sex = "public non précisé"
-        details = [w for w in re.findall(r"[A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9'-]{2,}", title)
-                   if w in PRODUCT_DETAILS and w not in brand_words]
-        # Un modèle reconnu est utile à l'achat ; les adjectifs et matières trop génériques fragmentent le signal.
-        detail = next((w for w in details if w in {"maya", "bady", "badia", "everest", "grenoble", "armstrong"}), "")
-        specific = [t for t in types if t not in {"veste", "manteau", "blouson"}]
-        groups[(key, sex, (specific or types)[0], detail)].append(r)
-    out = []
-    for (key, sex, typ, detail), rs in groups.items():
-        brand = collections.Counter(r["brand"] for r in rs).most_common(1)[0][0]
-        sold = []
-        days = []
-        for r in rs:
-            try:
-                if r["sold_at"]:
-                    delay = (T.parse_iso(r["sold_at"]) - T.parse_iso(r["first_seen"])).total_seconds() / 86400
-                    if 0 <= delay <= NICHE_WINDOW_DAYS:
-                        sold.append(r)
-                        days.append(delay)
-            except (TypeError, ValueError, OverflowError):
-                continue
-        prices = sorted(r["price"] for r in sold if r["price"] is not None and r["price"] > 0)
-        resale = med(prices)
-        if resale is None or resale < prix_min(cfg):
-            continue
-        confirmed = len(prices) >= 5 and len(rs) >= 20
-        if (watch is True and confirmed) or (watch is False and not confirmed) or len(prices) < 2:
-            continue
-        rate = len(sold) / len(rs)
-        # Borne basse de Wilson : pénalise les taux élevés sur peu d'annonces.
-        z = 1.96
-        n = len(rs)
-        score = (rate + z*z/(2*n) - z*math.sqrt(rate*(1-rate)/n + z*z/(4*n*n))) / (1 + z*z/n)
-        target = float(cfg.get("niche_marge_cible_pct", 0.25))
-        risk = float(cfg.get("niche_risque_invendu_pct", 0.10))
-        costs = float(cfg.get("niche_couts_pct", 0.05))
-        prudent = prices[(len(prices) - 1) // 4]
-        fee_pct = float(cfg.get("frais_protection_pct", 5)) / 100
-        fee_fixed = float(cfg.get("frais_protection_fixe", 0.7))
-        buy = max(0, math.floor((prudent * (1 - target - risk - costs) - fee_fixed) / (1 + fee_pct)))
-        if confirmed and buy <= 0:
-            continue
-        label = f"{brand} · {sex} · {typ}" + (f" · {detail}" if detail else "")
-        photo = next((r["photo"] for r in sold if r["photo"]), None) or next((r["photo"] for r in rs if r["photo"]), None)
-        out.append({"name": label, "brand": brand, "brand_key": key, "sex": sex, "type": typ, "detail": detail, "photo": photo,
-                    "sold": len(sold), "closed": n, "rate": rate, "days": med(days), "resale": resale,
-                    "buy": buy if confirmed else None, "prudent": prudent, "score": score})
-    out.sort(key=lambda x: (x["score"], x["sold"], x["resale"]), reverse=True)
-    per_brand = collections.Counter()
-    diversified = []
-    for row in out:
-        bucket = (row["brand_key"], row["buy"] is None)
-        if per_brand[bucket] < 2:
-            diversified.append(row)
-            per_brand[bucket] += 1
+        if r["stage"] in by_stage:
+            by_stage[r["stage"]].setdefault(r["brand_key"], r)
+    confirmed, early = (list(group.values())[:limit] for group in by_stage.values())
     if watch is None:
-        return ([r for r in diversified if r["buy"] is not None][:limit],
-                [r for r in diversified if r["buy"] is None][:limit])
-    return diversified[:limit]
+        return confirmed, early
+    return early if watch else confirmed
 
 
 def category_trend_rows(con, limit=12, cfg=None):
@@ -1013,7 +939,6 @@ body>.app>aside .nav{white-space:nowrap;padding:7px 10px;flex:none}body>.app>asi
 @media(max-width:640px){main{padding:22px 14px 48px}.top{flex-direction:column}.filter-form-grid{grid-template-columns:1fr}
 .fgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.fb{padding:10px}.ft{font-size:12.5px}.fp b{font-size:16px}}
 """
-CSS += UO.CSS
 CSS += UD.CSS
 CSS += UF.CSS
 def _clair(css):
@@ -1188,6 +1113,44 @@ th.n,td.n{text-align:right}
 .buy{display:block;background:var(--acc);color:#fff;text-align:center;padding:9px;border-radius:var(--r-sm);font-weight:620;text-decoration:none}
 .buy:hover{background:var(--acc2)}
 
+/* Lecture du flux et consultation des ventes comparables */
+.live-heading{align-items:center;margin-bottom:14px}
+.live-tools{display:flex;align-items:center;gap:8px;max-width:100%}
+.live-tools input{height:38px;min-width:0;background:var(--card);border:1px solid var(--line2);
+  border-radius:var(--r-sm);font:inherit;font-size:14px;color:var(--ink);padding:0 10px}
+#feed-search{width:230px}
+#feed-max{width:92px}
+#freeze{white-space:nowrap}
+#freeze[aria-pressed=true]{color:var(--acc2);background:var(--bs)}
+#latest:not([hidden]){position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:25;
+  white-space:nowrap;box-shadow:0 4px 18px #13153438}
+#latest[hidden],.lbar [hidden]{display:none}
+#feed .chip.l{max-width:calc(100% - 107px)}
+#feed .ft{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;
+  overflow-wrap:anywhere;min-height:2.6em}
+#feed .fp{flex-wrap:wrap;gap:3px 8px}
+#feed .fp b{white-space:nowrap}
+#feed .est{font-size:13px;line-height:1.55;color:var(--ink2)}
+#feed .est strong,#feed .est b{font-size:14px;white-space:nowrap}
+#feed .est summary{cursor:pointer;color:var(--acc2);font-weight:600;padding:5px 0}
+#feed .est ul{padding:0;list-style:none;margin:0}
+#feed .est li{display:flex;gap:6px;justify-content:space-between;border-top:1px solid var(--line);padding:6px 0}
+#feed .est li div{overflow-wrap:anywhere}
+#feed .est small{display:block;color:var(--mute);font-size:11px}
+@media(max-width:640px){
+  .live-tools{display:grid;grid-template-columns:minmax(0,1fr) 80px;gap:6px;width:100%}
+  #feed-search,#feed-max{width:100%;font-size:16px}
+  .top.live-heading{display:grid;grid-template-columns:1fr auto;align-items:center;gap:8px}
+  .live-tools{display:contents}
+  #freeze{grid-row:1;grid-column:2}
+  #feed .fb{padding:9px 3px}
+  #feed .chip{padding:3px 5px;top:5px}
+  #feed .chip.l{left:5px;max-width:calc(100% - 87px)}
+  #feed .chip.r{right:5px}
+  #feed .chip.d{top:auto}
+  #feed .est li{display:block}
+}
+
 /* --- trackers (accueil) --- */
 .tgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}
 .tc{display:block;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;text-decoration:none;color:inherit;box-shadow:var(--shadow)}
@@ -1201,15 +1164,8 @@ th.n,td.n{text-align:right}
 .dlg{border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);box-shadow:0 20px 60px rgba(22,48,42,.25)}
 .dlg::backdrop{background:rgba(22,48,42,.35)}
 
-/* --- opportunités (sur fond clair) --- */
-.ocard{background:var(--card);border-color:var(--line);box-shadow:var(--shadow)}
-.ocard.pepite{background:var(--card);border-color:var(--acc)}
-.ocard h3{color:var(--ink)}
-.ostats div,.odk div,.dbmini div{background:var(--card2);border-color:var(--line)}
-.ostats b,.odk b,.dbmini b{color:var(--ink)}
-.ring .rb{stroke:var(--line)}.ring text{fill:var(--ink)}
-.ob i,.orange i,.rp i{background:var(--line)}
-.opsvg .zone{fill:rgba(46,106,79,.05);stroke:rgba(46,106,79,.25)}.opsvg .zt{fill:var(--acc)}
+.dbmini div{background:var(--card2);border-color:var(--line)}
+.dbmini b{color:var(--ink)}
 
 /* --- texte blanc sur fond vert (après conversion des couleurs) --- */
 .btn.pri,.btn.pri:hover,.new,.badge-new,.buy,.chip.d,.osrc.pepite,.switch input:checked+.slider:before{color:#fff}
@@ -1305,6 +1261,7 @@ def layout(con, active, title, body, msg="", kind="ok"):
   <a class="nav {'on' if active == '__feed' else ''}" href="/feed"><span class="t">Flux direct</span><span class="hdot {L.health()[0]}" id="hdot" title="{esc(L.health()[1])}"></span></a>
   <a class="nav {'on' if active in ('__filters', '__new') else ''}" href="/filters"><span class="t">Filtres</span><span class="n">{len(trackers)}</span></a>
   <div class="navg">Trouver</div>
+  <a class="nav {'on' if active == '__niches' else ''}" href="/opportunities/niches"><span class="t">Marques de niche</span></a>
   {opp_nav(active)}
   <div class="navg">Acheter et revendre</div>
   <a class="nav {'on' if active == '__dashboard' else ''}" href="/dashboard"><span class="t">Carnet de revente</span></a>
@@ -1330,13 +1287,13 @@ const hd=document.getElementById('hdot');if(hd&&s.health){{hd.className='hdot '+
 const lg=document.getElementById('logs');if(lg){{const b=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-10;
 lg.textContent=s.logs.join('\\n');if(b)lg.scrollTop=lg.scrollHeight;}}
 const typing=[...document.querySelectorAll('input')].some(i=>i===document.activeElement||(i.type!=='hidden'&&i.value));
-if(wasRunning&&!s.running&&!typing&&!document.getElementById('feed'))location.reload();wasRunning=s.running;}}catch(e){{}}}}
+if(wasRunning&&!s.running&&!typing&&!document.querySelector('#feed,#niche-results'))location.reload();wasRunning=s.running;}}catch(e){{}}}}
 setInterval(poll,5000);
 const lg=document.getElementById('logs');if(lg)lg.scrollTop=lg.scrollHeight;
 </script></body></html>"""
 
 
-OPP_ACTIVE = {"__opp_scan": "scan", "__opportunities": "pepites", "__opp_traces": "traces", "__opp_sellers": "sellers",
+OPP_ACTIVE = {"__opp_scan": "scan", "__opp_traces": "traces", "__opp_sellers": "sellers",
               "__opp_favorites": "favorites"}
 
 
@@ -1445,181 +1402,6 @@ def page_home(con, cfg):
       {cards_block(all_cards[:12], with_filters=False)}</div>
     {logs_card()}"""
     return layout(con, "__home", "Accueil", body)
-
-
-_opportunity_cache = {}
-_opportunity_inflight = set()
-_opportunity_lock = threading.Lock()
-
-
-def refresh_opportunities(cfg, include_big, key):
-    try:
-        con = T.db()
-        try:
-            body = opportunity_body(con, cfg, include_big)
-        finally:
-            con.close()
-        with _opportunity_lock:
-            _opportunity_cache[key] = (time.monotonic(), body)
-    except Exception as exc:
-        log(f"Erreur de calcul des opportunités : {exc}")
-    finally:
-        with _opportunity_lock:
-            _opportunity_inflight.discard(key)
-
-
-def page_opportunities(con, cfg, include_big=False):
-    """Calcul en fond dans le serveur actif, avec un cache par base et variante."""
-    key = (T.DB_PATH, include_big)
-    with _opportunity_lock:
-        cached = _opportunity_cache.get(key)
-        if cached is None and BACKGROUND[0]:
-            if key not in _opportunity_inflight:
-                _opportunity_inflight.add(key)
-                threading.Thread(target=refresh_opportunities, args=(cfg, include_big, key), daemon=True).start()
-            return layout(con, "__opportunities", "Opportunités",
-                          '<h1>Opportunités</h1><p role="status">Calcul des niches en cours…</p>'
-                          '<script>setTimeout(() => location.reload(), 2500);</script>')
-        stale = cached is not None and time.monotonic() - cached[0] >= 60 and key not in _opportunity_inflight
-        if stale:
-            _opportunity_inflight.add(key)
-    if cached is None:
-        body = opportunity_body(con, cfg, include_big)
-        with _opportunity_lock:
-            _opportunity_cache[key] = (time.monotonic(), body)
-    else:
-        body = cached[1]
-        if stale:
-            threading.Thread(target=refresh_opportunities, args=(cfg, include_big, key), daemon=True).start()
-    return layout(con, "__opportunities", "Opportunités", body)
-
-
-def opportunity_body(con, cfg, include_big=False):
-    rows = opportunity_rows(con, 40, cfg, include_big)
-    trends, watch = product_trend_rows(con, cfg, 18, include_big, watch=None)
-    categories = category_trend_rows(con, 12, cfg)
-    candidates = discovery_candidates(con, 12, cfg, include_big)
-    pmin_txt = f"{prix_min(cfg):.0f} €"
-    coverage = D.coverage(con)
-    words = [r for r in rows if r["kind"] == "mot"]
-    def table(data):
-        if not data:
-            return '<div class="empty">Pas encore assez de ventes mesurées. Laisse les filtres tourner pour construire une base fiable.</div>'
-        trs = []
-        for r in data:
-            url = f"https://www.vinted.fr/catalog?search_text={quote(r['name'])}&order=newest_first"
-            trs.append(f'<tr><td><b>{esc(r["name"])}</b><br><span class="foot">{r["kind"]} · {r["active"]} actives</span></td>'
-                       f'<td class="n"><b>{r["score"]}/100</b></td><td class="n">{r["sold"]} / {r["closed"]}</td>'
-                       f'<td class="n">{pct(r["rate"])}</td><td class="n">{duration(r["days"])}</td>'
-                       f'<td class="n">{eur(r["price"])}</td><td><a class="btn" href="{url}" target="_blank">Ouvrir la recherche ↗</a></td></tr>')
-        return '<div class="table-scroll"><table><thead><tr><th>Niche</th><th class="n">Score</th><th class="n">Ventes / annonces</th><th class="n">Taux</th><th class="n">Délai médian</th><th class="n">Prix vendu</th><th></th></tr></thead><tbody>'+''.join(trs)+'</tbody></table></div>'
-    def trend_table(data):
-        if not data:
-            return '<div class="empty">Aucune niche ne remplit ces critères pour le moment.</div>'
-        trs = []
-        for r in data:
-            query = " ".join(x for x in (r["brand"], r["type"], r.get("detail")) if x)
-            params = {"discover": r["name"], "niche_query": query}
-            catalog = {"homme": "5", "femme": "1904", "enfant": "1193"}.get(r["sex"])
-            if catalog:
-                params["niche_catalog"] = catalog
-            if r["buy"] is not None:
-                params["niche_max"] = r["buy"]
-            create = "/filters/new?" + urlencode(params)
-            ceiling = (f'<b>{eur(r["buy"])}</b><br><small>Prix prudent : {eur(r["prudent"])}</small>'
-                       if r["buy"] is not None else "À confirmer")
-            action = f'<a class="btn" href="{esc(create)}">Créer ce filtre</a>' if r["buy"] is not None else "—"
-            thumb = (f'<img class="rt-thumb" src="{esc(r["photo"])}" alt="" loading="lazy">' if r.get("photo")
-                     else '<span class="rt-thumb"></span>')
-            niche = round(100 * (r["score"] or 0))
-            trs.append(f'<tr><td><div class="rt-niche">{thumb}<div><b>{esc(r["brand"])}</b><br>'
-                       f'<span class="foot">{esc(r["type"])} · {esc(r["sex"])}{" · " + esc(r["detail"]) if r.get("detail") else ""}</span></div></div></td>'
-                       f'<td class="n"><span class="rt-score">{niche}</span></td>'
-                       f'<td class="n"><b>{r["sold"]}</b> / {r["closed"]}</td><td class="n">{pct(r["rate"])}</td>'
-                       f'<td class="n">{eur(r["resale"])}</td><td class="n">{ceiling}</td>'
-                       f'<td class="n">{duration(r["days"])}</td><td>{action}</td></tr>')
-        return '<div class="table-scroll"><table class="rt-table"><thead><tr><th>Marque × catégorie</th><th class="n">Score</th><th class="n">Ventes / annonces</th><th class="n">Taux</th><th class="n">Revente médiane</th><th class="n">Achat max conseillé</th><th class="n">Délai</th><th></th></tr></thead><tbody>'+''.join(trs)+'</tbody></table></div>'
-    def queries_table(data):
-        if not data:
-            return '<div class="empty">La recherche de nouvelles marques démarre.</div>'
-        kinds = {"base": "type de produit", "categorie": "catégorie d’une marque prometteuse", "type": "type de produit"}
-        trs = "".join(f'<tr><td><b>{esc(q["label"])}</b><br><span class="foot">{kinds.get(q["kind"], q["kind"])}</span></td>'
-                      f'<td class="n">{q["runs"]}</td><td class="n">{q["brands_new"]}</td><td class="n">{q["observation"]}</td>'
-                      f'<td class="n"><b>{q["pepites"]}</b></td><td class="n">{q["page"]}</td></tr>' for q in data)
-        return ('<div class="table-scroll"><table><thead><tr><th>Recherche</th><th class="n">Passages</th>'
-                '<th class="n">Nouvelles marques</th><th class="n">En observation</th><th class="n">Pépites</th>'
-                '<th class="n">Prochaine page</th></tr></thead><tbody>' + trs + "</tbody></table></div>")
-    def sources_table(data):
-        if not data:
-            return ''
-        trs = "".join(f'<tr><td><b>{esc(q["name"])}</b></td><td class="n">{q["runs"]}</td>'
-                      f'<td class="n"><b>{q["sellers_new"]}</b></td></tr>' for q in data)
-        return ('<div class="table-scroll"><table><thead><tr><th>Marque source</th><th class="n">Recherches</th>'
-                '<th class="n">Vendeurs trouvés</th></tr></thead><tbody>' + trs + "</tbody></table></div>")
-    def category_table(data):
-        if not data:
-            return '<div class="empty">Pas encore assez de données par catégorie. L’exploration continue.</div>'
-        trs = ''.join(f'<tr><td><b>{esc(r["name"])}</b></td><td class="n"><b>{r["sold"]}</b> / {r["observed"]}</td>'
-                      f'<td class="n">{pct(r["rate"])}</td><td class="n">{duration(r["days"])}</td><td class="n">{eur(r["price"])}</td></tr>' for r in data)
-        return '<div class="table-scroll"><table><thead><tr><th>Catégorie / public</th><th class="n">Ventes / annonces</th><th class="n">Taux observé</th><th class="n">Délai médian</th><th class="n">Prix vendu médian</th></tr></thead><tbody>'+trs+'</tbody></table></div>'
-    pep, pep_watch, pep_counts = P.ranking(con, cfg, 20)
-    pep_excl = P.excluded(con, 150)
-    pep_sources = P.top_sources(con, cfg, 8)
-    offre_max_txt = f"{int(cfg.get('pepite_offre_max', 15000)):,}".replace(",", "\u202f")  # hors f-string : Python 3.11
-    offre_min_txt = f"{int(cfg.get('pepite_offre_min', 300)):,}".replace(",", "\u202f")
-    pep_queries = P.top_queries(con, cfg, 8)
-    # Marques d'abord : une liste unique, sans tes filtres, sans grandes marques ni trop bon marché.
-    big = set() if include_big else big_brands(con, cfg)
-    brands = UO.unify(con, cfg, FilterBrands(con), big, prix_min(cfg), rows, candidates, pep, pep_watch, pep_excl)
-    excl_n = sum(pep_counts.get(k, 0) for k in P.EXCLUES)
-    counts = (f"Découverte par les vendeurs : {pep_counts.get('dressings', 0)} dressings lus sur "
-              f"{pep_counts.get('vendeurs', 0)} vendeurs repérés ({pep_counts.get('vendeurs_gout', 0)} de goût) · "
-              f"vérification par marque : {pep_counts.get('verif_sans_requete', 0)} annonces confirmées en "
-              f"{pep_counts.get('verif_pages', 0)} recherches, {pep_counts.get('economisees', 0)} requêtes économisées "
-              f"({pep_counts.get('verif_individuelles', 0)} pages d'annonce ouvertes) · {excl_n} marques exclues "
-              f"(non référencées, boutiques, génériques) · "
-              f"Mots-clés : {pep_counts.get('recherches', 0)} recherches ({pep_counts.get('passages', 0)} passages) · "
-              f"{pep_counts.get('observation', 0)} marques suivies · {pep_counts.get('grand_public', 0)} grand public · "
-              f"{pep_counts.get('confidentielle', 0)} trop confidentielles · {pep_counts.get('trop_bon_marche', 0)} trop bon marché · "
-              f"{pep_counts.get('annonces', 0)} annonces suivies, {pep_counts.get('verifiees', 0)} vérifiées · "
-              f"exploration publique : {coverage['items']} annonces, {coverage['brands']} marques. "
-              f"Seuils : entre {offre_min_txt} et {offre_max_txt} annonces sur Vinted, prix médian ≥ {pmin_txt}.")
-    secondary = f'''
-    <details class="card op-more"><summary>Catégories qui tournent · 7 derniers jours</summary>
-      <p class="h2s">Signaux observés dans les annonces analysées récemment, pas une part officielle de Vinted.</p>{category_table(categories)}</details>
-    <details class="card op-more"><summary>Mots-clés à tester</summary>
-      <p class="h2s">Termes qui reviennent dans les annonces vendues.</p>{table(words)}</details>
-    <details class="card op-more"><summary>Comment l’outil cherche de nouvelles marques</summary>
-      <p class="h2s">Surtout par les vendeurs : l’outil repère qui vend tes marques de référence (Our Legacy, Lemaire…)
-      et les pépites confirmées, lit leur dressing et compte les autres marques qu’ils vendent. Une marque vendue par au
-      moins {int(cfg.get("pepite_cooc_min", 3))} vendeurs de goût est mesurée, les plus citées d’abord. Avant toute mesure,
-      elle doit exister dans le catalogue officiel Vinted, être vendue par au moins {int(cfg.get("pepite_vendeurs_min", 15))}
-      vendeurs différents, sans vendeur dominant ni stock de neuf avec étiquette (boutique, dropshipping), et sans signe de
-      contrefaçon : nom qui imite une grande marque (« UGG premium »), annonces clonées, même prix partout en neuf.</p>
-      {sources_table(pep_sources)}
-      <p class="h2s">En complément (10 % des tours), des recherches par mots-clés au-dessus de
-      {int(cfg.get("pepite_prix_recherche_min", 40))} €. Chaque recherche est notée selon ce qu’elle rapporte : les plus
-      productives repassent plus souvent. Chaque passage lit la page suivante (jusqu’à {int(cfg.get("pepite_pages_max", 5))}).
-      </p>{queries_table(pep_queries)}</details>'''
-    primary = f"""
-    <section class="card"><h2>Tendances marque × catégorie</h2>
-      <p class="h2s">Ventes détectées sous {NICHE_WINDOW_DAYS * 24} h sur des annonces uniques observées pour la première fois il y a {NICHE_WINDOW_DAYS} à 30 jours.
-      Le classement tient compte du taux et de la taille de l’échantillon. Minimum 20 annonces et 5 ventes avec prix.</p>
-      {trend_table(trends or watch)}
-      <p class="foot">Revente médiane estimée à partir des prix affichés des annonces détectées vendues.
-      Le plafond part du quart inférieur des prix, avec déduction de la marge cible, de la réserve d’invendus et des frais estimés.</p>
-    </section>
-    {'' if not trends else f'<details class="card op-more"><summary>À surveiller · données encore limitées</summary>{trend_table(watch)}</details>'}"""
-    head = P.headline(con, len(pep))
-    banned = {r[0] for r in con.execute(f"SELECT key FROM pep_brands WHERE status IN ({','.join('?' * len(P.EXCLUES))})",
-                                          P.EXCLUES)}
-    sales = [v for v in P.recent_sales(con, 120) if P.norm(v["brand"]) not in big | banned
-             and v["brand"] not in ("", "Sans marque")][:24]
-    photos = P.brand_photos(con, [b["key"] for b in brands if b["source"] in ("pepite", "observation", "collecte")][:80])
-    for b in brands:
-        b["photo"] = photos.get(b["key"])
-    body = UO.render(cfg, brands, counts, prix_min(cfg), include_big, secondary, primary, head, sales)
-    return body
 
 
 def page_tracker(con, cfg, name):
@@ -1753,7 +1535,7 @@ def feed_rows(con, cfg, after=0, limit=80):
     # Historique récent en tête au chargement ; nouveautés dans l'ordre au polling.
     order = "ASC" if after else "DESC"
     rows = con.execute(
-        """SELECT i.live_seq AS rid, i.* FROM items i JOIN trackers t ON t.name=i.tracker
+        """SELECT i.live_seq AS rid, i.* FROM items i INDEXED BY idx_items_live_seq JOIN trackers t ON t.name=i.tracker
            WHERE i.live_seen=1 AND i.live_seq>? ORDER BY i.live_seq """ + order + " LIMIT ?", (after, limit)).fetchall()
     seen_ids = set()
     out = []
@@ -1765,12 +1547,18 @@ def feed_rows(con, cfg, after=0, limit=80):
             photos = json.loads(r["photos"] or "[]")
         except ValueError:
             photos = []
-        est, n, scope, margin, deal = L.appraise(con, cfg, r["tracker"], r["brand"], r["price"], r["total"])
+        sales = L.comparable_sales(con, r["tracker"], r["brand"], r["title"], r["id"])
+        est, n, scope, margin, deal = L.appraise(
+            con, cfg, r["tracker"], r["brand"], r["price"], r["total"],
+            r["title"], r["currency"], r["id"], sales=sales)
+        if r["status"] != "active":
+            deal = False
         out.append({"id": r["id"], "rid": r["rid"], "tracker": r["tracker"], "title": r["title"], "brand": r["brand"],
                     "size": r["size"], "cond": r["condition"], "price": r["price"], "total": r["total"],
                     "url": r["url"], "photo": (photos[0] if photos else r["photo"]), "favs": r["favs"],
                     "seen": T.parse_iso(r["live_at"] or r["first_seen"]).timestamp(), "status": r["status"],
-                    "est": est, "n": n, "scope": scope, "margin": margin, "deal": deal})
+                    "est": est, "n": n, "scope": scope, "margin": margin, "deal": deal,
+                    "currency": r["currency"] or "EUR", "examples": sales[:5] if n else []})
     return out
 
 
@@ -1784,13 +1572,19 @@ def live_status():
 
 
 def page_feed(con, cfg):
-    data = json.dumps(feed_rows(con, cfg, limit=24), ensure_ascii=False).replace("</", "<\\/")
+    data = json.dumps(feed_rows(con, cfg, limit=60), ensure_ascii=False).replace("</", "<\\/")
     notif_on = "true" if cfg.get("notifications", True) else "false"
     mode = json.dumps(cfg.get("notif_mac", "toutes"))
-    body = f"""<div class="top"><div><h1>Flux direct</h1>
-      <p class="sub">Les nouvelles annonces de tous tes filtres, dès qu'elles sont mises en ligne.</p></div></div>
+    body = f"""<div class="top live-heading">
+      <h1>Flux direct</h1>
+      <div class="live-tools">
+        <input id="feed-search" type="search" placeholder="Article, marque, filtre…" aria-label="Rechercher dans le flux">
+        <input id="feed-max" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Max €" aria-label="Prix maximum en euros hors frais">
+        <button type="button" class="btn" id="freeze" aria-pressed="false">Figer la grille</button>
+      </div>
+    </div>
     <div class="lbar">
-      <span class="lstat"><span class="hpill" id="hpill">…</span><span id="lstat">Connexion…</span></span>
+      <span class="lstat"><span class="hpill" id="hpill">…</span><span id="lstat">{esc(live_status())}</span></span>
       <label class="chk"><input type="checkbox" id="onlydeal"> Bonnes affaires seulement</label>
       <label class="chk"><input type="checkbox" id="snd" checked> Son</label>
       <button class="btn" id="perm" type="button" hidden>Autoriser les notifications du navigateur</button>
@@ -1799,13 +1593,17 @@ def page_feed(con, cfg):
     </div>
     <div class="dpills" id="dpills" hidden></div>
     <p class="hint" id="nhint"></p>
+    <button class="btn pri" type="button" id="latest" hidden></button>
     <div class="fgrid" id="feed"></div>
     <div class="empty" id="fempty" style="display:none">Rien pour l'instant. Les nouvelles annonces de tes filtres apparaîtront ici en direct.</div>
 <script>(()=>{{
-let initial={data};let last=initial.length?Math.max(...initial.map(x=>x.rid)):0;let D=initial.slice(0,24);
+let initial={data};let last=initial.length?Math.max(...initial.map(x=>x.rid)):0;let D=initial.slice();
 let notificationsOn={notif_on};let MODE={mode};
 const $=id=>document.getElementById(id);
 const F=$('feed'),E=$('fempty'),OD=$('onlydeal'),NT=$('notifToggle'),PB=$('perm'),NH=$('nhint');
+const search=$('feed-search'),maxPrice=$('feed-max'),freeze=$('freeze'),latest=$('latest');
+let frozen=false;
+let pending=0;
 const Q=[];let draining=false;
 const seenIds=new Set();D=D.filter(c=>{{if(seenIds.has(c.id))return false;seenIds.add(c.id);return true;}});
 const hasN='Notification' in window;
@@ -1833,23 +1631,80 @@ const eur=x=>x==null?'—':(Math.round(x*100)/100).toFixed(2).replace('.',',')+'
 const ago=t=>{{const s=Math.max(0,Date.now()/1000-t);if(s<60)return'il y a '+Math.round(s)+' s';if(s<3600)return'il y a '+Math.round(s/60)+' min';
 if(s<86400)return'il y a '+Math.round(s/3600)+' h';return'il y a '+Math.round(s/86400)+' j';}};
 try{{OD.checked=localStorage.getItem('od')==='1';}}catch(_){{}}
+function comparison(c){{
+ if(c.currency!=='EUR')return '<div class="est">Estimation en euros indisponible</div>';
+ const count=c.n===1?'1 vente comparable':c.n+' ventes comparables';
+ if(!c.n)return '<div class="est">Pas de vente comparable identifiée</div>';
+ const rows=c.examples.map(sale=>{{
+   const info=[sale.size,sale.condition,sale.sold_at?.slice(0,10).split('-').reverse().join('/')].filter(Boolean).join(' · ');
+   return `<li><div>${{e(sale.title)}}<small>${{e(info)}}</small></div><b>${{eur(sale.price)}}</b></li>`;
+ }}).join('');
+ const numbers=c.est==null?'<span>Estimation dès 3 ventes</span>':
+   `<div>Revente <b>~${{eur(c.est)}}</b></div>
+    <div>Marge estimée <strong class="${{c.margin>=0?'pos':'neg'}}">${{c.margin>=0?'+':''}}${{eur(c.margin)}}</strong></div>`;
+ return `<div class="est">${{numbers}}<details>
+   <summary>${{count}}</summary>
+   <p>${{c.n>5?'5 dernières ventes. ':''}}Prix affichés avant la vente, dans ce filtre. Médiane sur 30 ventes maximum. Marge hors livraison.</p>
+   <ul>${{rows}}</ul></details></div>`;
+}}
 function card(c){{
- const est=c.est==null?`<div class="est">Revente : pas encore de données sur ce filtre</div>`:
-  `<div class="est">Revente ~<b>${{eur(c.est)}}</b> <span class="sample">(${{c.n}} ${{c.scope}})</span><br>
-   Marge <span class="${{c.margin>=0?'pos':'neg'}}">${{c.margin>=0?'+':''}}${{eur(c.margin)}}</span></div>`;
- return `<div class="fc ${{c.deal?'deal':''}}"><div class="fimg">${{c.photo?`<img loading="lazy" src="${{e(c.photo)}}" alt="">`:''}}
- <span class="chip l">${{e(c.tracker)}}</span><span class="chip r" data-t="${{c.seen}}">${{ago(c.seen)}}</span>
- ${{c.deal?'<span class="chip d">Bonne affaire</span>':''}}</div>
+ const price=c.currency==='EUR'?eur(c.price):e(c.price)+' '+e(c.currency);
+ const status={{sold:'Vendu',reserved:'Réservé',hidden:'Masqué',gone:'Indisponible',unsold:'Suivi terminé'}}[c.status];
+ const tags=[c.brand,c.size,c.cond].filter(Boolean).map(x=>`<span>${{e(x)}}</span>`).join('');
+ return `<article class="fc ${{c.deal?'deal':''}}" data-id="${{c.id}}">
+ <a class="fimg" href="${{e(c.url)}}" target="_blank" rel="noopener" aria-label="Voir ${{e(c.title)}} sur Vinted">
+ ${{c.photo?`<img loading="lazy" src="${{e(c.photo)}}" alt="">`:''}}
+ <span class="chip l" title="${{e(c.tracker)}}">${{e(c.tracker)}}</span>
+ <span class="chip r" data-t="${{c.seen}}" title="Détectée le ${{new Date(c.seen*1000).toLocaleString('fr-FR')}}">${{ago(c.seen)}}</span>
+ ${{c.deal?'<span class="chip d">Bonne affaire</span>':''}}</a>
  <div class="fb"><div class="ft" title="${{e(c.title)}}">${{e(c.title)}}</div>
- <div class="fp"><b>${{eur(c.price)}}</b>${{c.total?`<span>~${{eur(c.total)}} avec protection</span>`:''}}</div>
- <div class="tags">${{[c.brand,c.size,c.cond].filter(Boolean).map(x=>`<span>${{e(x)}}</span>`).join('')}}${{c.status==='sold'?'<span style="color:var(--red)">Vendu</span>':''}}</div>
- ${{est}}</div><a class="buy" href="${{e(c.url)}}" target="_blank" rel="noopener">Voir sur Vinted ↗</a></div>`;}}
-function draw(){{const Lst=OD.checked?D.filter(c=>c.deal):D;F.innerHTML=Lst.slice(0,150).map(card).join('');E.style.display=Lst.length?'none':'';}}
+ <div class="fp"><b>${{price}}</b>${{c.total&&c.currency==='EUR'?`<span>~${{eur(c.total)}} avec protection</span>`:''}}</div>
+ <div class="tags">${{tags}}${{status?`<span style="color:var(--red)">${{status}}</span>`:''}}</div>
+ ${{comparison(c)}}</div><a class="buy" href="${{e(c.url)}}" target="_blank" rel="noopener">Voir sur Vinted ↗</a></article>`;
+}}
+const normalize=value=>value.toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g,'');
+function matches(c){{
+ if(OD.checked&&!c.deal)return false;
+ if(maxPrice.value!==''&&(c.price==null||c.currency!=='EUR'||c.price>maxPrice.valueAsNumber))return false;
+ const text=normalize([c.title,c.brand,c.tracker,c.size,c.cond].join(' '));
+ return normalize(search.value).trim().split(/\\s+/).every(word=>text.includes(word));
+}}
+function updatePending(){{
+ latest.hidden=!pending;
+ latest.textContent=pending===1?'Voir 1 nouvelle annonce':'Voir '+pending+' nouvelles annonces';
+}}
+function draw(){{
+ const visible=D.filter(matches).slice(0,150);
+ F.innerHTML=visible.map(card).join('');
+ E.style.display=visible.length?'none':'';
+ E.textContent=D.length?'Aucune annonce ne correspond à cette sélection.':'En attente des premières annonces.';
+ pending=0;
+ updatePending();
+}}
 function insertCard(c){{
+ if(!matches(c))return;
+ if(frozen||pending||F.getBoundingClientRect().top < -80||F.querySelector('details[open]')){{
+   pending++;
+   updatePending();
+   return;
+ }}
  F.insertAdjacentHTML('afterbegin',card(c));
  if(F.childElementCount>150)F.lastElementChild.remove();
  E.style.display='none';
 }}
+function setFrozen(value){{
+ frozen=value;
+ freeze.setAttribute('aria-pressed',String(value));
+ freeze.textContent=value?'Reprendre':'Figer la grille';
+ if(!value&&pending)draw();
+}}
+freeze.onclick=()=>setFrozen(!frozen);
+latest.onclick=()=>{{
+ setFrozen(false);
+ if(pending)draw();
+ window.scrollTo(0,0);
+}};
+search.oninput=maxPrice.oninput=draw;
 OD.onchange=()=>{{try{{localStorage.setItem('od',OD.checked?'1':'0');}}catch(_){{}}draw();}};
 const AC=window.AudioContext?new AudioContext():null;
 function beep(deal){{if(!$('snd').checked||!AC)return;try{{const o=AC.createOscillator(),g=AC.createGain();
@@ -1865,41 +1720,51 @@ function browserNotify(c){{try{{
  if(!browserReady()||notified.has(c.id))return;
  if(!(MODE==='toutes'||(MODE==='affaires'&&c.deal)))return;
  notified.add(c.id);
- if(sharedSeen(c.id))return;
+ if(notified.size>500)notified.delete(notified.values().next().value);
  const url=exactUrl(c.url);if(!url)return;
- const n=new Notification((c.deal?'Bonne affaire · ':'')+c.brand+' · '+eur(c.price),
+ const send=()=>{{if(!browserReady()||sharedSeen(c.id))return;
+ const n=new Notification((c.deal?'Bonne affaire · ':'')+c.brand+' · '+(c.currency==='EUR'?eur(c.price):c.price+' '+c.currency),
   {{body:c.title+' · '+c.tracker+(c.est?' — revente ~'+eur(c.est):''),icon:c.photo||undefined,tag:'vinted-'+c.id}});
  n.onclick=ev=>{{ev.preventDefault();const w=window.open(url,'_blank');if(w)w.opener=null;else location.href=url;n.close();}};
+ }};
+ if(navigator.locks)navigator.locks.request('vt-notifications',send).catch(()=>{{}});
+ else send();
 }}catch(_){{/* Une permission refusée ne doit jamais bloquer la file. */}}}}
 window.__vt={{browserNotify,notified}};
 function drain(){{if(draining||!Q.length)return;draining=true;const c=Q.shift();
  try{{
   D.unshift(c);
-  if(D.length>500)D.pop();
+  if(D.length>500)seenIds.delete(D.pop().id);
   if(!OD.checked||c.deal){{insertCard(c);beep(c.deal);}}
-  browserNotify(c);
  }}
- finally{{setTimeout(()=>{{draining=false;drain();}},90);}}
+ finally{{
+  if(Q.length)setTimeout(()=>{{draining=false;drain();}},document.hidden?0:Math.min(90,Math.floor(350/Q.length)));
+  else draining=false;
+ }}
 }}
 let polling=false;
 async function tick(){{
  if(polling)return;
  polling=true;
+ let retry=0;
  try{{
  // bn=1 : cette page se charge des notifications ; le serveur évite alors le doublon macOS.
- const r=await(await fetch('/api/feed?after='+last+'&bn='+(browserReady()?1:0)+'&_='+Date.now(),{{cache:'no-store'}})).json();
+ const r=await(await fetch('/api/feed?wait=1&after='+last+'&bn='+(browserReady()?1:0)+'&_='+Date.now(),{{cache:'no-store'}})).json();
  $('lstat').textContent=r.status;
  $('hpill').className='hpill '+r.health;$('hpill').textContent={{ok:'OK',degrade:'Dégradé',pause:'Pause',demarrage:'Démarrage',inactif:'Inactif'}}[r.health]||r.health;
  if(typeof r.notifications==='boolean'&&r.notifications!==notificationsOn&&!NT.disabled){{notificationsOn=r.notifications;paint();}}
  if(r.mode)MODE=r.mode;
  const dp=$('dpills');if(dp){{const ds=r.domains||[];dp.hidden=ds.length<2;
   dp.innerHTML=ds.map(d=>`<span class="dpill ${{e(d.status)}}" title="${{e(d.text)}}"><i></i>${{e(d.domain)}}<b>${{e({{ok:'OK',degrade:'dégradé',pause:'pause',demarrage:'connexion'}}[d.status]||d.status)}}</b></span>`).join('');}}
- if(r.items.length){{last=Math.max(last,...r.items.map(x=>x.rid));r.items.sort((a,b)=>a.rid-b.rid).forEach(c=>{{if(!seenIds.has(c.id)){{seenIds.add(c.id);Q.push(c);}}}});drain();}}
- }}catch(_){{$('hpill').className='hpill pause';$('hpill').textContent='Hors ligne';$('lstat').textContent='Serveur local injoignable';}}
- finally{{polling=false;}}
+ if(r.items.length){{last=Math.max(last,...r.items.map(x=>x.rid));r.items.sort((a,b)=>a.rid-b.rid).forEach(c=>{{if(!seenIds.has(c.id)){{seenIds.add(c.id);browserNotify(c);Q.push(c);}}}});drain();}}
+ }}catch(_){{retry=1500;$('hpill').className='hpill pause';$('hpill').textContent='Hors ligne';$('lstat').textContent='Serveur local injoignable';}}
+ finally{{polling=false;if(retry)setTimeout(tick,retry);else tick();}}
 }}
-setInterval(tick,1000);tick();
-setInterval(()=>document.querySelectorAll('[data-t]').forEach(x=>x.textContent=ago(+x.dataset.t)),1000);
+tick();
+setInterval(()=>F.querySelectorAll('[data-t]').forEach(x=>{{
+ const label=ago(+x.dataset.t);
+ if(x.textContent!==label)x.textContent=label;
+}}),1000);
 draw();}})();</script>"""
     return layout(con, "__feed", "Flux direct", body)
 
@@ -2381,7 +2246,7 @@ class Handler(BaseHTTPRequestHandler):
                 "items": {"total": items, "sold": sold},
                 "live": {k: live_state.get(k) for k in ("on", "filters", "primed", "requests", "new_items", "notified", "dupes",
                                                          "errors", "fail_streak", "reconnects", "backoff_until", "last_ok",
-                                                         "last_status", "last_error", "last_new", "cycle_s", "delay",
+                                                         "last_status", "last_error", "last_new", "cycle_s", "median_cycle_s", "delay",
                                                          "outage_since", "last_recovery")},
                 "domains": L.health_domains(),
                 "threads": BACKGROUND[0].status() if BACKGROUND[0] else None,
@@ -2430,7 +2295,15 @@ class Handler(BaseHTTPRequestHandler):
                     after = 0
                 if q.get("bn") == "1":
                     L.STATE["browser_notif_at"] = time.time()
-                data = json.dumps({"items": feed_rows(con, cfg, after, 60), "status": live_status(),
+                revision = L.feed_revision
+                items = feed_rows(con, cfg, after, 60)
+                if not items and q.get("wait") == "1":
+                    with L.feed_changed:
+                        changed = L.feed_changed.wait_for(lambda: L.feed_revision != revision, timeout=2)
+                    if changed:
+                        items = feed_rows(con, cfg, after, 60)
+                    cfg = T.load_config()
+                data = json.dumps({"items": items, "status": live_status(),
                                    "health": L.health()[0], "on": L.STATE["on"],
                                    "domains": [{"domain": L.short(d), "status": v["status"], "text": v["status_text"]}
                                                for d, v in L.health_domains().items()],
@@ -2442,7 +2315,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
                 self.send_header("Pragma", "no-cache")
                 self.end_headers()
-                self.wfile.write(data)
+                try:
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass  # onglet fermé pendant la longue attente
                 return
             if u.path == "/export":
                 name = q.get("name", "")
@@ -2489,10 +2365,12 @@ class Handler(BaseHTTPRequestHandler):
                         params["price_to"] = q["niche_max"]
                     if q.get("niche_catalog") in {"5", "1904", "1193"}:
                         params["catalog[]"] = q["niche_catalog"]
+                    if q.get("brand_id", "").isdigit():
+                        params["brand_ids[]"] = int(q["brand_id"])
+                        if not q.get("niche_query"):
+                            params.pop("search_text")
+                        F.remember_labels(con, "brand", {q["brand_id"]: q.get("niche_brand") or name})
                     seed_url = "https://www.vinted.fr/catalog?" + urlencode(params)
-                    if q.get("brand_id", "").isdigit():   # pépite : filtre strict par marque
-                        seed_url = f"https://www.vinted.fr/catalog?brand_ids[]={int(q['brand_id'])}&order=newest_first"
-                        F.remember_labels(con, "brand", {q["brand_id"]: name})
                     seed = {"name": name[:60], "folder": "Découvertes", "criteria": F.criteria_from_url(seed_url),
                             "active": True, "live": True, "bot_vtools": False, "bot_kops": False, "meta": {}}
                 heading = None
@@ -2758,13 +2636,13 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     con.close()
             except Exception:
-                return self.redirect("/opportunities/pepites", "Base occupée, réessaie.", "err")
+                return self.redirect("/opportunities/niches", "Base occupée, réessaie.", "err")
             if not name:
-                return self.redirect("/opportunities/pepites", "Marque introuvable.", "err")
+                return self.redirect("/opportunities/niches", "Marque introuvable.", "err")
             msg = (f"« {name} » ajoutée aux marques de référence : ses vendeurs serviront à découvrir d’autres marques."
                    if self.path == "/pepites/reference" else
                    f"« {name} » exclue. Les vendeurs qui l’ont fait remonter comptent moins.")
-            return self.redirect("/opportunities/pepites", msg)
+            return self.redirect("/opportunities/niches", msg)
         if self.path == "/run":
             if not STATE["running"]:
                 WAKE.set()

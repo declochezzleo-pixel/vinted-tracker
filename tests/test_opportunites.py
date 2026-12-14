@@ -26,6 +26,9 @@ def fill(con, brand, price, n=40, sold=20, title="veste homme", tracker="Mon fil
                     (i, tracker, "www.vinted.fr", f"{brand} {label} {i}", brand, price, "EUR", "u",
                      T.iso(now - timedelta(days=3)), "sold" if is_sold else "active",
                      T.iso(now - timedelta(days=2)) if is_sold else None, 12))
+    # Les articles de cette cohorte ont tous fait l’objet d’un contrôle après 48 h.
+    con.execute("UPDATE items SET seller_id=id, last_checked=? WHERE tracker=? AND id>=? AND id<?",
+                (T.iso(now), tracker, start, start + n))
     con.commit()
 
 
@@ -127,18 +130,50 @@ class Tables(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
-    def test_page_products_first_default_and_toggle(self):
-        html = self.get("/opportunities/pepites")
-        names = {b["name"] for b in op_data(html)}
-        self.assertEqual(names, {"Fulsap"})
-        self.assertIn("d’au moins 25 €", html)
-        self.assertIn("Afficher aussi les grandes marques", html)
-        self.assertLess(html.index('class="rt-kpis"'), html.index('id="opcards"'), "chiffres clés en haut")
-        self.assertLess(html.index('id="opcards"'), html.index("Ventes récentes"), "pépites en premier")
-        self.assertLess(html.index("Ventes récentes"), html.index("Tendances marque × catégorie"))
-        big = {b["name"] for b in op_data(self.get("/opportunities/pepites?grandes=1"))}
-        self.assertEqual(big, {"Fulsap", "Ralph Lauren", "Barbour", "Schott"})
-        self.assertNotIn("Cheapo", big)
+    def test_page_only_new_brands_and_old_links(self):
+        for path in ("/opportunities/niches", "/opportunities/pepites", "/opportunities/pepites?grandes=1"):
+            html = self.get(path)
+            self.assertEqual({b["brand"] for b in op_data(html)}, {"Fulsap"})
+            self.assertNotIn('id="opcards"', html)
+            self.assertIn('id="nf-similar"', html)
+
+    def test_unchecked_inventory_cannot_confirm(self):
+        self.con.execute("UPDATE items SET last_checked=NULL WHERE status='active'")
+        self.con.commit()
+        niche = S.niche_results(self.con, T.load_config())[0]
+        self.assertEqual(niche["stage"], "early")
+        self.assertIsNone(niche["buy"])
+        self.assertIsNone(niche["rate"])
+
+    def test_one_seller_cannot_create_a_trend(self):
+        self.con.execute("UPDATE items SET seller_id=55")
+        self.assertEqual(S.niche_results(self.con, T.load_config()), [])
+
+    def test_bad_timing_removed_and_foreign_items_not_sales(self):
+        self.con.execute("UPDATE items SET currency='USD' WHERE id BETWEEN 4000 AND 4005")
+        self.con.execute("UPDATE items SET sold_at=first_seen WHERE id=4006")
+        self.con.execute("UPDATE items SET status='gone' WHERE id>=4007 AND id<4020")
+        self.assertEqual(S.niche_results(self.con, T.load_config()), [])
+
+    def test_model_and_audience_across_languages(self):
+        import niches as N
+        def signature(title, catalog=None):
+            return N.signature(dict(brand="SATISFY", title=title, catalog_id=catalog))
+        self.assertEqual(signature("T-shirt MothTech noir femme"), signature("Moth Tech blue tee women"))
+        self.assertEqual(signature("T-shirt MothTech", 5), ("homme", "t-shirt", "mothtech"))
+        self.assertEqual(signature("Doudoune 10 ans"), ("enfant", "doudoune", ""))
+
+    def test_prioritize_independent_market_with_normal_measurements(self):
+        import niches as N
+        cfg = T.load_config()
+        fill(self.con, "Decouverte", 90, n=20, sold=0, title="trench", tracker="__exploration__", start=8100, vary=True)
+        P.sync_brands(self.con, cfg)
+        N.refresh_pool(self.con, cfg, S.FilterBrands(self.con))
+        self.assertEqual(P.next_brand(self.con, cfg)["key"], "decouverte")
+        self.assertNotIn("decouverte", {r["brand_key"] for r in S.niche_results(self.con, cfg)})
+        self.assertFalse(P.request_analysis(self.con, "schott"))
+        self.assertTrue(P.request_analysis(self.con, "fulsap"))
+        self.assertEqual(P.next_brand(self.con,cfg)["key"], "fulsap")
 
     def test_niche_counts_a_listing_once_across_trackers(self):
         fill(self.con, "Fulsap", 60, tracker="Autre filtre", start=4000)
@@ -159,11 +194,12 @@ class Tables(unittest.TestCase):
 
     def test_cards_carry_what_the_ui_needs(self):
         b = op_data(self.get("/opportunities/pepites"))[0]
-        for k in ("name", "source", "score", "rate", "days", "price", "supply", "rarity", "create", "vinted",
-                  "source_label", "confidence"):
+        for k in ("name","brand","type","sex","examples","buy","rate","days","price","supply","create","vinted"):
             self.assertIn(k, b)
-        self.assertEqual(b["source"], "collecte")
-        self.assertTrue(b["create"].startswith("/filters/new?discover=Fulsap"))
+        self.assertEqual(b["stage"], "confirmed")
+        self.assertEqual(b["buy"], 27)
+        self.assertIn("niche_catalog=5", b["create"])
+        self.assertIn("niche_max=27", b["create"])
 
 
 class PepitesPrice(PepBase):

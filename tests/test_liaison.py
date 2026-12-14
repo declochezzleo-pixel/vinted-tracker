@@ -18,7 +18,7 @@ from purchase.crypto import decrypt_json  # noqa: E402
 from purchase.db import migrate_purchase, insert, now_iso  # noqa: E402
 
 COOKIES = [
-    {"name": "refresh_token_web", "value": "r1", "domain": ".vinted.fr", "path": "/", "secure": True,
+    {"name": "refresh_token_web", "value": "refresh-test-unique-1234", "domain": ".vinted.fr", "path": "/", "secure": True,
      "httpOnly": True, "sameSite": "lax", "expirationDate": 1900000000},
     {"name": "access_token_web", "value": "a1", "domain": ".vinted.fr", "path": "/", "secure": True,
      "httpOnly": True, "sameSite": "no_restriction"},
@@ -64,7 +64,7 @@ class Liaison(unittest.TestCase):
         self.assertEqual(code, 200, js)
         self.assertEqual(js["name"], "Léo")
         row = self.con.execute("SELECT session_state, user_agent FROM purchase_clients WHERE id='c1'").fetchone()
-        self.assertNotIn(b"r1", bytes(row[0]) if isinstance(row[0], (bytes, bytearray)) else str(row[0]).encode())
+        self.assertNotIn(b"refresh-test-unique-1234", bytes(row[0]) if isinstance(row[0], (bytes, bytearray)) else str(row[0]).encode())
         state = decrypt_json(row[0])
         names = {c["name"]: c for c in state["cookies"]}
         self.assertEqual(set(names), {"refresh_token_web", "access_token_web"}, "seulement vinted.fr")

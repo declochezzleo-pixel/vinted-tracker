@@ -1,4 +1,4 @@
-"""Page Opportunités : pépites (marques peu connues à forte demande) dans un vrai navigateur.
+"""Découverte de marques de niche et création de filtres dans un vrai navigateur.
 
     python3 tests/browser_opportunities.py
 """
@@ -39,21 +39,12 @@ class Seed(Base):
         self.age(1.1)
         self.verify_all()
         self.age(7)
-        # quelques passages de la recherche continue (pour la section « Comment l'outil cherche »)
-        T.save_config({"pepite_requete_pause_h": 0})
-        self.m.add_pool("Kiyo Studio", 3, title="veste")
-        self.m.add_pool("Maison Lune", 2, title="pull", start=61000)
-        for label in ("veste", "pull", "workwear"):
-            P.seed_queries(self.con)
-            self.con.execute("UPDATE pep_queries SET last_run=CASE WHEN label=? THEN NULL ELSE '9999' END", (label,))
-            P.discover(self.con, T.load_config(), self.client())
-        self.con.execute("UPDATE pep_queries SET last_run=NULL WHERE last_run='9999'")
+        self.con.execute("UPDATE pep_items SET title='Veste homme '||id,checked_at=?", (T.iso(T.now()),))
+        for seller in (1, 2):
+            self.con.execute("INSERT INTO sellers (id,found_at) VALUES (?,?)", (seller,T.iso(T.now())))
+            for key in ("fulsap","noirmont"):
+                self.con.execute("INSERT INTO seller_brands VALUES (?,?,1)", (seller,key))
         self.con.commit()
-
-
-def first_comp(page):
-    card = page.locator("#opcards .ocard").first
-    return card.locator(".ocomp span").count() >= 6
 
 
 def main():
@@ -71,45 +62,32 @@ def main():
         ctx = run.new_context(b, viewport={"width": 1400, "height": 1000})
         page = run.page = ctx.new_page()
         page.goto(base + "/opportunities/pepites")
-        names = page.locator("#opcards .ocard h3").all_inner_texts()
-        check("marques en cartes, pépites en tête", names[:2] == ["Fulsap", "Noirmont"], str(names))
-        check("grande marque absente", "Gros" not in names, str(names))
-        check("exclues absentes de « Toutes »", "Atelier Noir" not in names, str(names))
-        check("ligne vendeurs et composantes du score", first_comp(page))
-        first = page.locator("#opcards .ocard").first
-        check("badge de source et anneau de score", first.locator(".osrc").inner_text().lower() == "pépite"
-              and first.locator("svg.ring").count() == 1)
-        check("prix fiable affiché (≥ 8 ventes)", "€" in first.locator(".ostats").inner_text())
-        check("carte demande × rareté : points cliquables", page.locator("#opmap .pt").count() >= 2)
-        page.locator("#optabs [data-f=observation]").click()
-        obs = page.locator("#opcards .ocard h3").all_inner_texts()
-        check("filtre par type : observation", obs == ["Watchme"], str(obs))
-        page.locator("#optabs [data-f=exclue]").click()
-        ex = page.locator("#opcards .ocard", has_text="Atelier Noir")
-        check("onglet Exclues : la raison est affichée", "générique" in ex.inner_text().lower(), ex.inner_text())
-        page.locator("#optabs [data-f=all]").click()
-        page.fill("#opq", "noir")
-        check("recherche", page.locator("#opcards .ocard h3").all_inner_texts() == ["Noirmont"])
-        page.fill("#opq", "")
-        page.locator('#opmap .pt[data-k="fulsap"]').click()
-        check("clic sur un point : détail de la marque", "Fulsap" in page.inner_text("#opdetail"))
-        check("clic sur un point : carte sélectionnée", page.locator(".ocard.sel h3").inner_text() == "Fulsap")
-        check("détail : composantes du score", "Goût" in page.inner_text("#opdetail") and "Wilson" in page.inner_text("#opdetail"))
-        check("boutons Ajouter aux références / Pas une bonne marque",
-              page.locator("#opdetail button", has_text="Ajouter aux références").count() == 1
-              and page.locator("#opdetail button", has_text="pas une bonne marque").count() == 1)
-        page.select_option("#opsort", "rarity")
-        check("tri par rareté", page.locator("#opcards .ocard").count() == len(names))
-        page.locator("details.op-more", has_text="Comment l’outil cherche").locator("summary").click()
-        how = page.locator("details.op-more", has_text="Comment l’outil cherche")
-        check("explication de la découverte par vendeurs", "dressing" in how.inner_text())
-        check("recherches notées affichées", "veste" in how.inner_text() and "Nouvelles marques" in how.inner_text())
+        check("ancien lien redirigé", page.url.endswith("/opportunities/niches"))
+        names = page.locator(".nf-line h3").all_inner_texts()
+        check("meilleur taux en premier, marques exclues absentes", names == ["Fulsap", "Noirmont"], str(names))
+        first = page.locator(".nf-line").first
+        first.locator(".nf-show").click()
+        check("ventes vérifiables", first.locator(".nf-examples a").count() == 6)
+        first.locator(".nf-save").click()
+        page.wait_for_selector('.nf-save[aria-pressed=true]')
+        page.click("#nf-pins")
+        check("favoris",page.locator(".nf-line").count()==1)
+        page.click("#nf-pins")
+        page.fill("#nf-text","noir")
+        check("recherche",page.locator(".nf-line h3").all_inner_texts()==["Noirmont"])
+        page.fill("#nf-text","")
+        page.click("#nf-similar")
+        check("deux dressings en commun", "2 dressings communs" in page.inner_text("#nf-others"))
+        page.click("#nf-market")
+        check("analyse publique", page.locator("#nf-public").is_visible())
+        page.click("#nf-home")
         run.snap("opportunites")
-        page.locator("#opcards .ocard", has_text="Fulsap").locator("text=Créer le filtre").click()
+        first.locator("a.btn.pri").click()
         page.wait_for_load_state()
-        tags = page.eval_on_selector_all(".tagbox[data-name=brand] .tag", "t=>t.map(x=>x.dataset.v)")
-        check("créer le filtre : marque stricte pré-remplie", tags == ["Fulsap #4242"], str(tags))
-        check("créer le filtre : nom pré-rempli", page.input_value("#fn") == "Fulsap")
+        tags=page.eval_on_selector_all(".tagbox[data-name=brand] .tag", "t=>t.map(x=>x.dataset.v)")
+        check("marque stricte",tags==["Fulsap #4242"],str(tags))
+        check("mots-clés et plafond conservés",page.input_value("#fs")=="veste" and bool(page.input_value("#fmax")))
+        check("nom de la niche", "Fulsap" in page.input_value("#fn"))
         mctx = run.new_context(b, viewport={"width": 390, "height": 844})
         mobile = mctx.new_page()
         mobile.goto(base + "/opportunities/pepites")

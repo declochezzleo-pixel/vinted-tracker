@@ -77,7 +77,7 @@ def main():
         page.goto(base + "/opportunities")
         check("/opportunities redirige vers Scan", page.url.endswith("/opportunities/scan"), page.url)
         subs = page.locator("#navopp .nav.sub .t").all_inner_texts()
-        check("rubrique Opportunités et ses sous-pages", subs == ["Scan", "Pépites", "Traces", "Top Vendeurs", "Favoris"], str(subs))
+        check("rubrique Opportunités et ses sous-pages", subs == ["Scan", "Traces", "Top Vendeurs", "Favoris"], str(subs))
         check("bouton « + Créer un filtre »", page.locator(".top a.btn.pri", has_text="Créer un filtre").count() == 1)
         check("historique : le scan est listé", page.locator("#hist tbody tr").count() == 1)
         run.snap("scan-liste")
