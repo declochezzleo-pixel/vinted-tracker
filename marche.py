@@ -47,7 +47,7 @@ CREATE INDEX IF NOT EXISTS idx_items_seller ON items(seller_id);
 """
 
 DEFAULTS = {
-    "marche_pause_s": 15,            # une requête toutes les N secondes
+    "marche_pause_s": 30,            # une requête toutes les N secondes (les niches restent prioritaires)
     "vendeurs_suivis_max": 1500,     # vendeurs dont le compteur est relevé chaque jour
     "vendeurs_rythme_min": 0.15,     # en dessous (ventes / jour), un vendeur n'est plus relevé
     "categorie_echantillon_min": 25, # annonces vérifiées avant d'afficher un taux de vente
@@ -344,7 +344,8 @@ def run_once(con, cfg, factory=None, force=False):
         return {"ran": res is not None, **(res or {"reason": "rien à faire"})}
     except Limited as e:
         STATE["errors"] += 1
-        STATE.update(next_at=time.time() + max(pause, 120, min(e.wait or 0, 900)), last_error=str(e))
+        # Vinted freine : cette file s'efface 15 min pour laisser passer Marques de niche et le flux direct.
+        STATE.update(next_at=time.time() + max(pause, 900, min(e.wait or 0, 1800)), last_error=str(e))
         return {"ran": True, "error": str(e)}
     except Exception as e:           # réseau : nouvelle session au prochain tour
         STATE["errors"] += 1

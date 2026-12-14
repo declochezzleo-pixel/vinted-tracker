@@ -508,7 +508,9 @@ def niche_data(con, cfg):
                 WHERE requested_at IS NOT NULL ORDER BY requested_at DESC LIMIT 20""")]
     return dict(rows=rows, sources=sources, favorites=sorted(SC.fav_keys(con, "niche")),
                 outside=N.outside(con, mine), requests=requests,
-                updated=P._meta(con, "outside_at"), running=bool(BACKGROUND[0] and
+                updated=P._meta(con, "outside_at"), last=P.STATE.get("last_at"),
+                paused=P.STATE["next_at"] if str(P.STATE.get("last_error") or "").startswith("HTTP")
+                and P.STATE["next_at"] > time.time() else None, running=bool(BACKGROUND[0] and
                     BACKGROUND[0].threads.get("pepites") and BACKGROUND[0].threads["pepites"].is_alive()),
                 coef=float(cfg.get("niche_objectif_coef", 2)), shipping=float(cfg.get("niche_livraison_eur", 0)),
                 minimum=prix_min(cfg))

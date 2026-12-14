@@ -61,7 +61,7 @@
     "prime": 5,
     "gout": 25
   },
-  "marche_pause_s": 15,
+  "marche_pause_s": 30,
   "vendeurs_suivis_max": 1500,
   "vendeurs_rythme_min": 0.15,
   "categorie_echantillon_min": 25,

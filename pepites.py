@@ -1125,7 +1125,7 @@ def run_once(con, cfg, factory=None, force=False):
             res = funcs[a]()
             if res is not None:
                 break
-        STATE.update(next_at=time.time() + pause, last_action=res, last_error=None)
+        STATE.update(next_at=time.time() + pause, last_action=res, last_error=None, last_at=time.time())
         return {"ran": res is not None, **(res or {"reason": "rien à faire"})}
     except Exception as e:
         STATE["errors"] += 1

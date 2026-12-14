@@ -142,7 +142,7 @@ PAGE = r"""
 </div>
 <script>
 (()=>{
-let {rows,sources,favorites,coef,shipping,minimum,outside,requests,updated,running}=/*DATA*/;
+let {rows,sources,favorites,coef,shipping,minimum,outside,requests,updated,running,last,paused}=/*DATA*/;
 const $=id=>document.getElementById('nf-'+id), list=document.getElementById('niche-results');
 const fmt=new Intl.NumberFormat('fr-FR',{maximumFractionDigits:2});
 const eur=n=>fmt.format(n)+' €';
@@ -316,7 +316,9 @@ function drawOutside(){
 $('public-search').oninput=drawOutside;
 $('public-grid').onclick=ev=>{const b=ev.target.closest('button');if(b)ask(outside[+b.dataset.i],b)};
 function repaint(){
- $('auto').textContent=running?(updated?'Analyse automatique · dernier repérage '+new Date(updated*1000).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}):'Premier repérage en cours'):'Analyse en pause';
+ const hm=t=>new Date(t*1000).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});
+ $('auto').textContent=!running?'Analyse arrêtée':paused?'Analyse en continu · Vinted demande de ralentir, reprise vers '+hm(paused):
+   last?'Analyse en continu · dernière action '+hm(last):'Analyse en continu · démarrage';
  const keep=$('kind').value||piece;piece='';
  $('kind').options.length=1;
  [...new Set(rows.map(r=>r.type))].sort((a,b)=>a.localeCompare(b,'fr')).forEach(t=>$('kind').add(new Option(t,t)));
@@ -334,9 +336,9 @@ setInterval(async()=>{
   if(!res.ok)throw Error();
   const data=await res.json();
   if(busy())return;
-  ({rows,sources,favorites,outside,requests,updated,running}=data);
+  ({rows,sources,favorites,outside,requests,updated,running,last,paused}=data);
   saved.clear();favorites.forEach(k=>saved.add(k));repaint();
  }catch(_){$('auto').textContent='Actualisation indisponible'}
-},120000);
+},60000);
 })();
 </script>"""

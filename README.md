@@ -185,7 +185,7 @@ La CI GitHub (`.github/workflows/tests.yml`) lance à chaque push : compilation,
 | `reco_ventes_min` | 5 | Ventes détectées minimum avant de recommander un prix max |
 | `reco_ecart_min_eur` | 3 | Écart minimal (ou 5 %) pour proposer de changer le prix max |
 | `frais_protection_pct` / `frais_protection_fixe` | 5 / 0,70 | Frais de protection acheteur estimés, utilisés par la recommandation |
-| `marche_pause_s` | 15 | Top Vendeurs et Catégories : une requête toutes les N secondes |
+| `marche_pause_s` | 30 | Top Vendeurs et Catégories : une requête toutes les N secondes |
 | `vendeurs_suivis_max` | 1500 | Vendeurs dont le compteur de ventes est relevé chaque jour |
 | `vendeurs_rythme_min` | 0.15 | En dessous de ce rythme (ventes / jour), un vendeur n'est plus relevé |
 | `categorie_echantillon_min` | 25 | Annonces vérifiées avant d'afficher la vitesse d'une catégorie |
