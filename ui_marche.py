@@ -8,8 +8,6 @@ from ui_scan import esc, eur, head
 
 CSS = """<style>
 .mk-rate{display:flex;align-items:center;gap:8px;min-width:150px}.mk-rate .pbar{flex:1}
-.mk-tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}.mk-tags span{font-size:11.5px;padding:2px 8px;border-radius:999px;
-background:var(--bs,#f1effc);color:var(--ink)}
 .mk-ph{display:flex;gap:6px}.mk-ph a{position:relative;display:block;width:46px;height:58px;border-radius:8px;overflow:hidden;
 background:var(--line)}.mk-ph img{width:100%;height:100%;object-fit:cover}.mk-ph span{position:absolute;left:2px;bottom:2px;
 font-size:10px;background:rgba(255,255,255,.9);border-radius:5px;padding:0 4px;color:#222}
@@ -19,7 +17,7 @@ table.otable td{vertical-align:middle}
 .mk-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
 .mk-model{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
 .mk-model:last-child{border-bottom:0}
-a.mk-nb{font-size:11.5px;padding:2px 8px;border-radius:999px;background:var(--acc,#6d5ce7);color:#fff;text-decoration:none}
+.mk-nl{font-size:12.5px;line-height:1.5}.mk-nl a{color:inherit}
 .mk-stage{font-size:11px;color:var(--mute)}
 </style>"""
 
@@ -49,7 +47,7 @@ def photos(ps):
 
 
 def tags(xs):
-    return '<div class="mk-tags">' + "".join(f"<span>{esc(x)}</span>" for x in xs) + "</div>" if xs else ""
+    return f'<div class="mk-nl">{esc(", ".join(xs))}</div>' if xs else ""
 
 
 STAGES = {"confirmed": "Niche confirmée", "early": "Premières ventes", "interest": "Intérêt à vérifier"}
@@ -139,11 +137,11 @@ def page_categories(con, cfg, rows, q, counts, days, niches=None):
                      f'<span class="mk-sub">{r["sold48"]} sur {r["sample"]} annonces</span>')
         link = "/opportunities/categories?" + urlencode({"kind": r["kind"], "jours": days})
         nb = niches.get(r["kind"].removesuffix(" enfant"), [])
-        niche_cell = ('<div class="mk-tags">' + "".join(
-            f'<a class="mk-nb" href="{esc(niche_href(x["brand"], r["kind"]))}">{esc(x["brand"])}</a>' for x in nb[:3]) +
-            (f'<span>+{len(nb) - 3}</span>' if len(nb) > 3 else "") + "</div>") if nb else '<span class="mk-wait">—</span>'
+        niche_cell = ('<span class="mk-nl">' + ", ".join(
+            f'<a href="{esc(niche_href(x["brand"], r["kind"]))}">{esc(x["brand"])}</a>' for x in nb[:3]) +
+            (f' <span class="mk-wait">et {len(nb) - 3} autre(s)</span>' if len(nb) > 3 else "") + "</span>") if nb else '<span class="mk-wait">—</span>'
         trs.append(f"""<tr><td class="n rank">{n}</td>
-<td class="mk-kind"><a href="{esc(link)}">{esc(r['kind'][:1].upper() + r['kind'][1:])}</a>{tags([b for b, _ in r['brands'][:3]])}</td>
+<td class="mk-kind"><a href="{esc(link)}">{esc(r['kind'][:1].upper() + r['kind'][1:])}</a></td>
 <td>{photos(r['photos'][:3])}</td>
 <td class="n">{speed}</td><td class="n">{pct(r['rate7'])}</td>
 <td class="n"><b>{r['sales']}</b><br><span class="mk-sub">{num(r['per_day'])} / jour</span></td>
