@@ -329,6 +329,8 @@ class Vinted:
         # True : réessaie lui-même après 401/403/429 (analyse de fond). Le flux direct le met à False :
         # il gère l'attente (Retry-After, backoff) et l'affiche dans son état de santé.
         self.inline_retry = True
+        self.live_spacing = False
+        self.last_live_start = None
         # Le mode direct peut démarrer rapidement ; le ralentissement reste
         # automatique dès que Vinted répond lentement ou avec un 429.
         self.delay = max(cfg["pause_min_s"], 0.3)  # s'ajuste tout seul
@@ -356,7 +358,16 @@ class Vinted:
             log("  ! jeton anonyme Vinted (access_token_web) introuvable")
 
     def _pause(self):
-        time.sleep(self.delay * random.uniform(0.8, 1.25))
+        if not self.live_spacing:
+            time.sleep(self.delay * random.uniform(0.8, 1.25))
+            return
+        # En direct, espacer les départs, y compris pendant la pagination.
+        # Le temps de réponse et l'attente de la boucle comptent déjà dans cet intervalle.
+        if self.last_live_start is not None:
+            remaining = self.delay - (time.monotonic() - self.last_live_start)
+            if remaining > 0:
+                time.sleep(remaining)
+        self.last_live_start = time.monotonic()
 
     def _api_headers(self):
         h = {"Accept": "application/json, text/plain, */*",

@@ -1,4 +1,4 @@
-"""Routes de la partie Opportunités (Scan, Pépites, Traces, Top Vendeurs, Favoris).
+"""Routes de la partie Opportunités (Scan, Marques de niche, Traces, Top Vendeurs, Favoris).
 
 Appelées par server.Handler : `get` et `post` renvoient True quand elles ont traité la requête.
 `SV` = le module serveur en cours (passé par server.py, pour éviter un second import de server).
@@ -56,16 +56,17 @@ def get(h, con, cfg, path, q, SV):
     if path in OLD_PATHS:
         h.redirect(OLD_PATHS[path])
         return True
-    if path == "/opportunities":
-        # ancienne adresse de la page des pépites : ses options restent valides
-        if q.get("grandes") or q.get("msg"):
-            h.redirect("/opportunities/pepites?" + urlencode({k: v for k, v in q.items()}))
-        else:
-            h.redirect("/opportunities/scan")
+    if path == "/opportunities/pepites" or (path == "/opportunities" and (q.get("grandes") or q.get("msg"))):
+        h.redirect("/opportunities/niches")
         return True
-    if path == "/opportunities/pepites":
-        html_ = SV.page_opportunities(con, cfg, include_big=q.get("grandes") == "1")
-        return _send(h, html_, q)
+    if path == "/opportunities":
+        h.redirect("/opportunities/scan")
+        return True
+    if path == "/opportunities/niches":
+        return _send(h, SV.page_niches(con, cfg), q)
+    if path == "/opportunities/niches/data":
+        h.send_json(SV.niche_data(con, cfg))
+        return True
     if path == "/opportunities/scan":
         body = UX.page_scan_list(con, cfg, history(con, cfg), S.fav_keys(con, "scan"))
         return _send(h, lay(con, "__opp_scan", "Scan", body), q)
@@ -225,6 +226,12 @@ def post(h, path, f, multi, SV):
     con = T.db()
     try:
         S.ensure(con)
+        if path == "/opportunities/niches/analyze":
+            if P.request_analysis(con, f.get("key", "")):
+                h.send_json({"queued": True})
+            else:
+                h.send_json({"error": "Cette marque n’est plus candidate. Actualise les résultats."}, 409)
+            return True
         if path == "/opportunities/scan/save":
             editing = f.get("editing") or None
             try:

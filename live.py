@@ -15,6 +15,8 @@ Flux direct : les nouvelles annonces de chaque filtre, dès leur mise en ligne.
   Vinted après 3 échecs d'affilée. État de santé : `health()` et `/api/health`.
 """
 import collections
+import re
+import threading
 import os
 import shutil
 import statistics
@@ -35,54 +37,123 @@ _est_cache = {}
 
 # ---------------------------------------------------------------- estimations de revente
 
+feed_changed = threading.Condition()
+feed_revision = 0
+
+
+def signal_feed():
+    global feed_revision
+    with feed_changed:
+        feed_revision += 1
+        feed_changed.notify_all()
+
+
+# Les annonces de plusieurs pays peuvent apparaître dans la même recherche.
+_PRODUCT_NAMES = {
+    "doudoune": "doudoune|puffer|piumino|daunenjacke|plumífero",
+    "manteau": "manteau|manteaux|coat|mantel|cappotto|abrigo|caban",
+    "veste": "veste|blouson|jacket|jacke|giacca|giubbotto|giaccone|chaqueta|jas|perfecto|bomber|lederjacke|lammfelljacke",
+    "parka": "parka",
+    "gilet": "gilet|weste|waistcoat|vest",
+    "cardigan": "cardigan|strickjacke",
+    "chemise": "chemise|hemd|camicia|camisa",
+    "pull": "pull|sweater|maglione|pullover|trui|jersey",
+    "sweat": "sweat|sweatshirt|hoodie",
+    "t-shirt": "t-shirt|tshirt|t shirt|tee shirt|tee-shirt|tee",
+    "jean": "jean",
+    "pantalon": "pantalon|pantalone|pantaloni|trousers|hose|pants",
+    "short": "short",
+    "robe": "robe|dress|kleid",
+    "jupe": "jupe|skirt",
+    "sac": "sac|bag|borsa",
+    "bottes": "botte|boot|stiefel|stivali|bottine|chelsea boot",
+    "mocassins": "mocassin|loafer|mocassino|mocasín|mocassini|slipper",
+    "derbies": "derby|derbies|oxford shoes",
+    "trench": "trench|trenchcoat",
+    "surchemise": "surchemise|overshirt|workshirt",
+    "blazer": "blazer",
+    "polaire": "polaire|fleece",
+    "sac à dos": "backpack|rucksack|sac à dos|zaino|mochila",
+    "chaussures": "chaussure|shoe|scarpe",
+    "baskets": "basket|sneaker",
+    "polo": "polo",
+}
+_TYPES = {word: kind for kind, names in _PRODUCT_NAMES.items() for word in names.split("|")}
+_PRODUCT = re.compile(r"\b(" + "|".join(sorted(_TYPES, key=len, reverse=True)) + r")s?\b")
+_FAUX = re.compile(r"\b(faux|fake|simili|synthétique|sintética|ecopelle|kunstleder|vegan|finta pelle|polipiel|pu)\b")
+_LEATHER = re.compile(r"\b(cuir|leather|pelle|leder|piel|cuero|lederjacke)\b")
+_SHEARLING = re.compile(r"\b(montone|shearling|peau lainée|mouton retourné|lammfell|lammfelljacke)\b")
+_KIDS = re.compile(r"\b(enfants?|garçons?|filles?|junior|kids?|boys?|girls?|bambin[oa]|bébé|\d+ ans)\b")
+
+
+def product(title, brand):
+    text = (title or "").casefold().replace("polo ralph lauren", "")
+    if brand:
+        text = re.sub(r"\b" + re.escape(brand.casefold()) + r"\b", " ", text)
+    kinds = [_TYPES[m.group(1)] for m in _PRODUCT.finditer(text)]
+    if kinds:
+        kind = next((k for k in kinds if k in {"parka", "doudoune", "trench", "blazer", "surchemise", "cardigan"}), kinds[0])
+        if kind == "jean" and "veste" in kinds:
+            kind = "veste"
+    elif _SHEARLING.search(text) and "montone" in text.split():
+        kind = "manteau"
+    else:
+        return None
+    if kind in ("veste", "manteau") and re.search(r"\b(denim|jeans?)\b", text):
+        kind += " en jean"
+    if kind in ("veste", "manteau", "gilet", "parka", "doudoune"):
+        if _FAUX.search(text):
+            kind += " synthétique"
+        elif _SHEARLING.search(text):
+            kind += " en peau lainée"
+        elif _LEATHER.search(text):
+            kind += " en cuir"
+    if _KIDS.search(text):
+        kind += " enfant"
+    return kind
+
+
 def estimates(con, tracker):
-    """Prix de revente estimé, du plus fiable au moins fiable :
-    ventes détectées de la marque > ventes du filtre > prix affichés de la marque > prix affichés du filtre.
-    Une seule donnée suffit : le nombre est affiché pour juger la fiabilité."""
-    c = _est_cache.get(tracker)
-    if c and time.time() - c[0] < 30:
-        return c[1]
-    rows = con.execute("SELECT brand, price, status FROM items WHERE tracker=? AND price IS NOT NULL",
-                       (tracker,)).fetchall()
-    sold, listed = {}, {}
-    for r in rows:
-        bucket = sold if r["status"] == "sold" else listed if r["status"] in ("active", "reserved") else None
-        if bucket is not None:
-            bucket.setdefault(r["brand"], []).append(r["price"])
-            bucket.setdefault("__all__", []).append(r["price"])
-    est = {"sold": {k: (statistics.median(v), len(v)) for k, v in sold.items()},
-           "listed": {k: (statistics.median(v), len(v)) for k, v in listed.items()}}
-    _est_cache[tracker] = (time.time(), est)
-    return est
+    cached = _est_cache.get(tracker)
+    if cached and time.monotonic() - cached[0] < 30:
+        return cached[1]
+    rows = con.execute("""SELECT id, title, brand, price, sold_at, size, condition FROM items
+                          WHERE tracker=? AND status='sold' AND price>0
+                          AND COALESCE(currency,'EUR')='EUR'
+                          ORDER BY sold_at DESC, id DESC""", (tracker,))
+    groups = collections.defaultdict(list)
+    for row in rows:
+        kind = product(row["title"], row["brand"])
+        if kind and row["brand"]:
+            group = groups[row["brand"].casefold(), kind]
+            if len(group) < 31:
+                group.append(dict(row))
+    _est_cache[tracker] = (time.monotonic(), groups)
+    return groups
 
 
-def appraise(con, cfg, tracker, brand, price, total):
-    """(prix de revente estimé, nb de données, source, marge, bonne affaire ?)"""
-    est = estimates(con, tracker)
-    # Toujours une estimation : on prend la source la plus solide disponible.
-    # Une vente isolée est moins fiable que 50 prix affichés : les ventes ne passent devant qu'à partir de 3.
-    cands = [("sold", brand, "ventes de la marque"), ("sold", "__all__", "ventes du filtre"),
-             ("listed", brand, "prix affichés de la marque"), ("listed", "__all__", "prix affichés du filtre")]
-    e = label = None
-    for kind, key, lab in cands:
-        x = est[kind].get(key)
-        if x and (kind == "listed" or x[1] >= 3):
-            e, label = x, lab
-            break
-    if e is None:
-        for kind, key, lab in cands:
-            x = est[kind].get(key)
-            if x:
-                e, label = x, lab
-                break
-    if e is None:
+def comparable_sales(con, tracker, brand, title, item_id):
+    kind = product(title, brand)
+    if not kind or not brand or brand.casefold() == "sans marque":
+        return []
+    group = estimates(con, tracker).get((brand.casefold(), kind), ())
+    # Éviter qu'une annonce déjà vendue serve de référence à sa propre estimation.
+    return [sale for sale in group if sale["id"] != item_id][:30]
+
+
+def appraise(con, cfg, tracker, brand, price, total, title="", currency="EUR", item_id=None, *, sales=None):
+    if price is None or price <= 0 or currency not in (None, "EUR"):
         return None, 0, None, None, False
-    if price is None:
-        return None, 0, None, None, False
+    if sales is None:
+        sales = comparable_sales(con, tracker, brand, title, item_id)
+    count = len(sales)
+    if count < 3:
+        return None, count, None, None, False
+    median = statistics.median(sale["price"] for sale in sales)
     paid = total or price
-    margin = e[0] - paid
+    margin = median - paid
     deal = margin >= cfg["alerte_marge_min_eur"] and margin >= paid * cfg["alerte_marge_min_pct"] / 100
-    return e[0], e[1], label, margin, deal
+    return median, count, "ventes comparables", margin, deal
 
 
 # ---------------------------------------------------------------- notifications macOS
@@ -200,11 +271,13 @@ def health(now=None):
         return "demarrage", "Connexion à Vinted…"
     per = {d: domain_health(d, now) for d in doms}
     codes = [c for c, _ in per.values()]
-    cycle = S["cycle_s"] or 10
+    measured = S.get("median_cycle_s")
+    cadence = (f"relecture médiane {measured:.1f} s".replace(".", ",")
+               if measured else "mesure en cours")
     if len(doms) == 1:
         code, txt = per[doms[0]]
         if code == "ok":
-            return "ok", f"En direct · {S['filters']} filtre(s) · chaque filtre relu toutes les ~{cycle:.0f} s"
+            return "ok", f"En direct · {S['filters']} filtres · {cadence}"
         if code == "demarrage":
             return "demarrage", "Connexion à Vinted…"
         return code, txt
@@ -217,7 +290,7 @@ def health(now=None):
         return "degrade", "Partiel · " + ", ".join(bad) + (f" · {', '.join(ok)} OK" if ok else "")
     if all(c == "demarrage" for c in codes):
         return "demarrage", "Connexion à Vinted…"
-    return "ok", f"En direct · {S['filters']} filtre(s) sur {len(doms)} sites · chaque filtre relu toutes les ~{cycle:.0f} s"
+    return "ok", f"En direct · {S['filters']} filtre(s) sur {len(doms)} sites · {cadence}"
 
 
 def health_domains(now=None):
@@ -241,6 +314,8 @@ class Watch:
         self.hwm = None       # plus grand identifiant vu ; None = pas encore amorcé
         self.primed = False
         self.resuming = False
+        self.last_read = None
+        self.first_page = ()
         # Reprise après un redémarrage (flux ou application) : le repère enregistré est réutilisé s'il est
         # récent, pour rattraper sans perte les annonces publiées pendant l'interruption. Trop ancien, on
         # réamorce plutôt que de déverser des heures d'annonces.
@@ -271,6 +346,7 @@ class Feed:
         self.loaded_at = 0
         self.gi = 0
         self.last_err_log = {}
+        self.intervals = collections.deque(maxlen=64)
         self.announced = collections.OrderedDict()   # identifiants déjà signalés (borné)
         self.catch_up = set()                         # filtres à rattraper en profondeur après une coupure
 
@@ -283,6 +359,7 @@ class Feed:
         c = self.clients.get(domain)
         if c is None:
             c = self.client_factory(domain, dict(self.cfg, pause_min_s=self.cfg["direct_pause_s"]))
+            c.live_spacing = True
             c.inline_retry = False   # l'attente est gérée ici, visible dans l'état de santé
             self.clients[domain] = c
         c.cfg["pause_min_s"] = self.cfg["direct_pause_s"]
@@ -372,7 +449,19 @@ class Feed:
                 break
             ok = True
             STATE["confirms"] += 1
+            # Le catalogue peut afficher la même page des centaines de fois.
+            # Aucun nouvel INSERT ni recalcul des prix pour une liste identique.
+            if page == 1:
+                read_at = self.clock()
+                if w.last_read is not None and read_at > w.last_read:
+                    self.intervals.append(read_at - w.last_read)
+                    STATE["median_cycle_s"] = round(statistics.median(self.intervals), 2)
+                w.last_read = read_at
+                first_page = tuple(str(it.get("id")) for it in items)
+                if w.primed and not deep and first_page and first_page == w.first_page:
+                    break
             all_new = bool(items)
+            page_fresh = []
             for it in items:
                 try:
                     d = T.parse_item(it, "https://" + w.domain)
@@ -385,12 +474,20 @@ class Feed:
                     all_new = False
                     continue
                 if self.claim(w, d["id"]):
-                    fresh.append(d)
+                    page_fresh.append(d)
             self.con.commit()
+            if page_fresh:
+                fresh.extend(page_fresh)
+                signal_feed()
             if not all_new or len(items) < 96:
                 break  # on a rejoint des annonces connues : rien d'autre à rattraper
         if not ok:
             return []
+        if items is None:
+            # La page suivante a échoué. Reprendre au même repère, sans rejouer les alertes.
+            self.catch_up.add(w.name)
+            return fresh
+        w.first_page = first_page
         if not w.primed:
             w.primed = True
             w.hwm = top if top is not None else 0
@@ -436,7 +533,9 @@ class Feed:
         limit = max(0, int(self.cfg.get("notif_max_par_passage", 5)))
         sent = 0
         for d in fresh:
-            est, n, scope, margin, deal = appraise(self.con, self.cfg, w.name, d["brand"], d["price"], d.get("total"))
+            est, _, _, margin, deal = appraise(
+                self.con, self.cfg, w.name, d["brand"], d["price"], d.get("total"),
+                d.get("title"), d.get("currency"), d["id"])
             try:
                 purchase_on_new_item(self.con, self.log, {
                     "id": d.get("id"), "title": d.get("title"), "brand": d.get("brand"),
@@ -476,6 +575,9 @@ class Feed:
                 fresh[t["name"]] = Watch(t, resume_max_s=60 * float(self.cfg.get("direct_reprise_max_min", 30)))
             except ValueError as e:
                 self.log(f"Filtre « {t['name']} » ignoré : {e}")
+        if fresh != self.watches:
+            self.intervals.clear()
+            STATE["median_cycle_s"] = None
         self.watches, self.loaded_at = fresh, self.clock()
         STATE["filters"] = len(fresh)
         doms = sorted({w.domain for w in fresh.values()})
@@ -522,7 +624,7 @@ class Feed:
         cl = self.clients.get(w.domain)
         gap = max((cl.delay if cl else 1.0) or 1.0,
                   self.cfg["direct_intervalle_filtre_s"] / len(names))
-        STATE["cycle_s"] = gap * len(self.watches)
+        STATE["cycle_s"] = STATE.get("median_cycle_s") or gap * len(self.watches)
         return max(0, gap - (self.clock() - t0))
 
 

@@ -691,7 +691,7 @@ class Page(Base):
         self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
         return f"http://127.0.0.1:{srv.server_address[1]}"
 
-    def test_opportunities_page_cards_excluded_tab_and_buttons(self):
+    def test_niche_cards_sales_and_feedback(self):
         self.seen("Fulsap", 5)
         self.m.add("Fulsap", 800, [(i, 60, 20) for i in range(1000, 1030)], brand_id=4242)
         self.seen("Watchme", 5, start=200)
@@ -703,22 +703,19 @@ class Page(Base):
         self.verify_all()
         self.age(7)
         base = self.serve()
-        html = urllib.request.urlopen(base + "/opportunities/pepites", timeout=10).read().decode()
-        cards = {c["name"]: c for c in op_data(html)}
-        self.assertEqual(cards["Fulsap"]["source"], "pepite")
-        self.assertIn("brand_ids[]=4242", cards["Fulsap"]["vinted"])
-        self.assertTrue(cards["Fulsap"]["components"])
-        self.assertTrue(cards["Fulsap"]["low_conf"])
-        self.assertEqual(cards["Watchme"]["source"], "observation")
-        self.assertEqual(cards["Petite"]["source"], "exclue")
-        self.assertIn("générique", cards["Petite"]["reason"])
-        self.assertIn('data-f="exclue"', html)
-        self.assertIn("Comment l’outil cherche de nouvelles marques", html)
-        self.assertIn("requêtes économisées", html)
-        # page façon tableau de bord : chiffres clés, photos, ventes récentes
-        self.assertIn('class="rt-kpis"', html)
+        P.ranking(self.con, T.load_config())  # désormais en tâche de fond
+        self.con.execute("UPDATE pep_items SET title='Veste Fulsap ' || id,checked_at=? WHERE brand_key='fulsap'",
+                         (T.iso(T.now()),))
+        self.con.commit()
+        html = urllib.request.urlopen(base + "/opportunities/niches", timeout=10).read().decode()
+        cards = {c["brand"]: c for c in op_data(html)}
+        self.assertEqual(cards["Fulsap"]["stage"], "confirmed")
+        self.assertIn("brand_ids%5B%5D=4242", cards["Fulsap"]["vinted"])
+        self.assertEqual(cards["Fulsap"]["sold"], 12)
+        self.assertNotIn("Watchme", cards)
+        self.assertNotIn("Petite", cards)
+        self.assertEqual(self.brand("petite")["status"], "generique")
         self.assertTrue(cards["Fulsap"]["photo"].startswith("https://images.test/"))
-        self.assertEqual(html.count('class="rt-sale"'), 12, "les 12 ventes détectées")
         head = P.headline(self.con, 1)
         self.assertEqual((head["ventes"], head["prix"]), (12, 60))
         sales = P.recent_sales(self.con)

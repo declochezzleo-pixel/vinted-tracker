@@ -136,6 +136,9 @@ CREATE TABLE IF NOT EXISTS pep_sources (     -- marques dont on cherche les vend
     runs INTEGER DEFAULT 0,
     sellers_new INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS pep_outside (
+    key TEXT PRIMARY KEY, kind TEXT, sellers INTEGER, listings INTEGER, price REAL, score REAL
+);
 CREATE TABLE IF NOT EXISTS pep_meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX IF NOT EXISTS idx_pep_items_brand ON pep_items(brand_key);
 CREATE INDEX IF NOT EXISTS idx_pep_items_check ON pep_items(status, checked_at);
@@ -155,7 +158,9 @@ COLONNES = (("pep_brands", "source_query", "TEXT"), ("pep_items", "catalog_id", 
             ("pep_brands", "user_flag", "TEXT"),           # reference | rejet (boutons de la page)
             ("pep_items", "seller_id", "INTEGER"),
             ("pep_items", "nwt", "INTEGER DEFAULT 0"),     # neuf avec étiquette
-            ("pep_items", "photo", "TEXT"))
+            ("pep_items", "photo", "TEXT"),
+            ("pep_items", "currency", "TEXT DEFAULT 'EUR'"),
+            ("pep_brands", "requested_at", "TEXT"))
 
 
 def norm(name):
@@ -587,9 +592,9 @@ def _parse(items, v):
 
 def _track(con, key, d, stamp):
     cur = con.execute("""INSERT OR IGNORE INTO pep_items (id, brand_key, title, price, favs, url, first_seen, catalog_id,
-                         seller_id, nwt, photo) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                         seller_id, nwt, photo, currency) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                       (d["id"], key, d["title"], d["price"], d["favs"], d["url"], stamp, d.get("catalog_id"),
-                       d.get("seller_id"), 1 if d.get("nwt") else 0, d.get("photo")))
+                       d.get("seller_id"), 1 if d.get("nwt") else 0, d.get("photo"), d.get("currency") or "EUR"))
     if not cur.rowcount and d.get("favs") is not None:
         con.execute("UPDATE pep_items SET favs=? WHERE id=?", (d["favs"], d["id"]))
     return cur.rowcount
@@ -631,9 +636,30 @@ def measure(con, cfg, v, row):
             "reason": reason}
 
 
+def request_analysis(con, key):
+    """L'analyse manuelle utilise les tours de mesure existants et les mêmes contrôles de marque."""
+    ensure(con)
+    changed = con.execute("""UPDATE pep_brands SET requested_at=COALESCE(requested_at,?)
+                             WHERE key=? AND status='candidat'""", (T.iso(T.now()), key))
+    con.commit()
+    return bool(changed.rowcount)
+
+
 def next_brand(con, cfg):
     """Marque à traiter : candidates au plus fort score de co-occurrence d'abord (≥ pepite_cooc_min vendeurs),
     puis échantillons anciens, puis marques confidentielles ou trop bon marché à re-mesurer."""
+    # La demande reste prioritaire entre l’identification de la marque et la mesure.
+    row = con.execute("""SELECT * FROM pep_brands WHERE status='candidat' AND requested_at IS NOT NULL
+                         ORDER BY requested_at, key LIMIT 1""").fetchone()
+    if row:
+        return row
+    # Un tour de mesure sur trois est ouvert aux pistes de l'exploration publique.
+    # Finir d'abord les identifications réussies. Les contrôles de measure restent obligatoires.
+    external = con.execute("""SELECT b.* FROM pep_brands b JOIN pep_outside p ON p.key=b.key
+                            WHERE b.status='candidat'
+                            ORDER BY b.lookup_at IS NOT NULL DESC, p.score DESC, b.key LIMIT 1""").fetchone()
+    if external and (external["lookup_at"] or _meta(con, "measure_turns") % 3 == 0):
+        return external
     row = con.execute("""SELECT * FROM pep_brands WHERE status='candidat' AND cooc_n >= ?
                          ORDER BY cooc DESC, cooc_n DESC, market_count DESC LIMIT 1""",
                       (int(cfg.get("pepite_cooc_min", 3)),)).fetchone()
@@ -644,6 +670,8 @@ def next_brand(con, cfg):
                          ORDER BY COALESCE(sample_at,'') LIMIT 1""", (due,)).fetchone()
     if row:
         return row
+    if external:
+        return external
     later = T.iso(T.now() - timedelta(days=float(cfg.get("pepite_remesure_jours", 14))))
     return con.execute("""SELECT * FROM pep_brands WHERE status IN ('confidentielle','trop_bon_marche')
                           AND cooc_n >= ? AND COALESCE(supply_at,'') <= ? ORDER BY COALESCE(supply_at,'') LIMIT 1""",
@@ -1046,7 +1074,11 @@ def run_once(con, cfg, factory=None, force=False):
         return {"ran": False, "reason": "pause"}
     pause = float(cfg.get("pepite_pause_s", 45))
     STATE["tick"] += 1
-    sync_brands(con, cfg)
+    # La liste complète est lourde à agréger. Les vérifications de ventes gardent la priorité.
+    if force or now - _meta(con, "market_sync") >= 900:
+        sync_brands(con, cfg)
+        con.execute("INSERT OR REPLACE INTO pep_meta VALUES('market_sync', ?)", (int(now),))
+        con.commit()
     v = client(cfg, factory)
     limit = int(cfg.get("pepite_verifs_par_tour", 3))
     flip = STATE["tick"] % 2
@@ -1066,7 +1098,12 @@ def run_once(con, cfg, factory=None, force=False):
 
     def mesure():
         row = next_brand(con, cfg)
-        return measure(con, cfg, v, row) if row is not None else None
+        if row is None:
+            return None
+        result = measure(con, cfg, v, row)
+        _bump(con, "measure_turns")
+        con.commit()
+        return result
 
     funcs = {"verification": verification, "dressing": dressing, "mesure": mesure,
              "mots_cles": lambda: discover(con, cfg, v)}

@@ -74,6 +74,27 @@ class FeedCase(unittest.TestCase):
         pages = [c["page"] for c in FakeVinted.instances[-1].calls[-2:]]
         self.assertEqual(pages, [1, 2])
 
+    def test_partial_catch_up_retries_page_two(self):
+        add_tracker(self.con, "A", URL_A)
+        self.run_steps(2)
+        self.publish("carhartt", *range(1150, 1000, -1))
+        self.script.extend([None, 503])
+        self.run_steps(1)
+        self.assertEqual(len(self.live_ids()), 96)
+        self.clock.advance(30)
+        self.run_steps(1)
+        self.assertEqual(self.live_ids(), list(range(1001, 1151)))
+
+    def test_valuation_only_same_product_excluding_self(self):
+        add_tracker(self.con, "A", URL_A)
+        for i, title in enumerate(("Veste en cuir", "Leather jacket", "Lederjacke",
+                                   "Veste simili cuir", "Veste cuir enfant", "Veste cuir"), 1):
+            d = T.parse_item(item(i, 10 * i, "Fulsap", title), "https://www.vinted.fr")
+            T.insert_item(self.con, "A", "www.vinted.fr", d, T.iso(T.now()))
+        self.con.execute("UPDATE items SET status='sold'")
+        result = L.appraise(self.con, T.load_config(), "A", "Fulsap", 10, 11, "Veste cuir", item_id=6)
+        self.assertEqual(result[:2], (20, 3))
+
     def test_catch_up_is_bounded(self):
         add_tracker(self.con, "A", URL_A)
         self.run_steps(2)

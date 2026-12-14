@@ -8,9 +8,14 @@ echo
 pause_and_exit() { echo; read -r -p "Appuie sur Entrée pour fermer…" _; exit 1; }
 
 # Une ancienne version tourne encore ? On l'arrête pour lancer la nouvelle.
-OLD=$(lsof -ti tcp:8765 2>/dev/null)
+# Ne jamais arrêter les clients connectés (notamment Chrome) ni un autre serveur.
+OLD=$(lsof -nP -t -iTCP:8765 -sTCP:LISTEN 2>/dev/null | head -n 1)
 if [ -n "$OLD" ]; then
-  kill $OLD 2>/dev/null
+  if ! lsof -a -p "$OLD" -d cwd -Fn | grep -Fxq "n$(pwd -P)" || ! ps -p "$OLD" -o command= | grep -q 'server[.]py'; then
+    echo "Le port 8765 est déjà utilisé par une autre application."
+    pause_and_exit
+  fi
+  kill "$OLD" 2>/dev/null
   sleep 1
 fi
 
