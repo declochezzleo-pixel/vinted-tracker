@@ -1,4 +1,5 @@
-"""Routes de la partie Opportunités (Scan, Marques de niche, Traces, Top Vendeurs, Favoris).
+"""Routes de la partie Opportunités (Marques de niche, Top Vendeurs, Catégories, Favoris ; Scan et Traces restent
+accessibles par leur adresse mais ne sont plus au menu).
 
 Appelées par server.Handler : `get` et `post` renvoient True quand elles ont traité la requête.
 `SV` = le module serveur en cours (passé par server.py, pour éviter un second import de server).
@@ -13,9 +14,11 @@ import pepites as P
 import scans as S
 import modeles as MO
 import vendeurs as V
+import marche as MK
+import ui_marche as UM
 import ui_scan as UX
 
-OLD_PATHS = {"/opportunites": "/opportunities/scan", "/scan": "/opportunities/scan"}
+OLD_PATHS = {"/opportunites": "/opportunities/niches", "/scan": "/opportunities/niches"}
 
 
 def known_brand(SV, con, cfg):
@@ -60,7 +63,7 @@ def get(h, con, cfg, path, q, SV):
         h.redirect("/opportunities/niches")
         return True
     if path == "/opportunities":
-        h.redirect("/opportunities/scan")
+        h.redirect("/opportunities/niches")
         return True
     if path == "/opportunities/niches":
         return _send(h, SV.page_niches(con, cfg), q)
@@ -136,25 +139,36 @@ def get(h, con, cfg, path, q, SV):
         h.send_json({"cards": S.cards(sel)})
         return True
     if path == "/opportunities/sellers":
-        rows, total = V.ranking(con, q.get("period", "30"), [q["cat"]] if q.get("cat") else [],
-                                [q["brand"]] if q.get("brand") else [], [q["country"]] if q.get("country") else [],
-                                q.get("gamme", ""), q.get("pro", ""), _int(q.get("min"), 1), q.get("sort", "ca"))
-        cats = F.labels(con, "catalog")
-        cat_opts = [(k, v) for k, v in sorted(cats.items(), key=lambda x: x[1]) if v.count(" › ") <= 2]
-        brands = [r[0] for r in con.execute("""SELECT brand FROM items WHERE status='sold' AND brand IS NOT NULL
-                                               AND brand!='Sans marque' GROUP BY brand ORDER BY COUNT(*) DESC LIMIT 400""")]
-        traced = {S.meta(r).get("seller_id") for r in S.list_traces(con)}
-        body = UX.page_sellers(con, cfg, rows, total, q, cat_opts, brands, traced)
+        rows, total = MK.seller_ranking(con, cfg, q.get("kind", ""), q.get("brand", "").strip(), q.get("gamme", ""),
+                                        q.get("pro", ""), q.get("sort", "rythme"))
+        body = UM.page_sellers(con, cfg, rows, total, q, MK.seller_counts(con, cfg))
         return _send(h, lay(con, "__opp_sellers", "Top Vendeurs", body), q)
     if path == "/opportunities/sellers/export":
-        rows, _ = V.ranking(con, q.get("period", "30"), limit=5000)
-        h.send_download(S.csv_bytes(["Rang", "Vendeur", "Pro", "Ventes", "CA estimé (€)", "Prix moyen (€)", "Gamme",
-                                     "Top marque", "Top catégorie", "Profil"],
-                                    [[r["rank"], r["login"], "oui" if r["pro"] else "", r["sales"], r["ca"], r["avg"],
-                                      r["gamme_label"], r["niche_brand"] or "", r["niche_cat"],
-                                      f"https://www.vinted.fr/member/{r['id']}"] for r in rows]),
+        rows, _ = MK.seller_ranking(con, cfg, limit=5000)
+        h.send_download(S.csv_bytes(["Rang", "Vendeur", "Pro", "Ventes par jour", "Ventes au total", "En vente",
+                                     "Prix médian (€)", "CA estimé par mois (€)", "Pièces", "Marques", "Profil"],
+                                    [[r["rank"], r["login"], "oui" if r["pro"] else "", round(r["rate"], 2), r["given"],
+                                      r["listed"], r["price"], round(r["ca"]) if r["ca"] else "", ", ".join(r["kinds"]),
+                                      ", ".join(r["brands"]), f"https://www.vinted.fr/member/{r['id']}"] for r in rows]),
                         "text/csv; charset=utf-8", "top_vendeurs.csv")
         return True
+    if path == "/opportunities/categories":
+        days = _int(q.get("jours"), 14)
+        days = days if days in (7, 14, 30) else 14
+        rows = MK.categories(con, cfg, days)
+        if q.get("kind"):
+            row = next((r for r in rows if r["kind"] == q["kind"]), None)
+            if row is None:
+                h.redirect("/opportunities/categories", "Catégorie sans données sur la période.", "err")
+                return True
+            return _send(h, lay(con, "__opp_categories", row["kind"], UM.page_category(con, cfg, row, days)), q)
+        if q.get("enfant") != "1":
+            rows = [r for r in rows if not r["kind"].endswith(" enfant")]
+        if q.get("petits") != "1":
+            rows = [r for r in rows if not r["cheap"]]
+        rows = MK.sort_categories(rows, q.get("sort", "vitesse"))
+        body = UM.page_categories(con, cfg, rows, q, MK.sample_counts(con), days)
+        return _send(h, lay(con, "__opp_categories", "Catégories", body), q)
     if path == "/opportunities/seller":
         sid = _int(q.get("id"), None)
         if sid is None:

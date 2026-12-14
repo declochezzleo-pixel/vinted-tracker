@@ -75,9 +75,10 @@ def main():
         ctx = run.new_context(b, viewport={"width": 1440, "height": 1000})
         page = run.page = ctx.new_page()
         page.goto(base + "/opportunities")
-        check("/opportunities redirige vers Scan", page.url.endswith("/opportunities/scan"), page.url)
-        subs = page.locator("#navopp .nav.sub .t").all_inner_texts()
-        check("rubrique Opportunités et ses sous-pages", subs == ["Scan", "Traces", "Top Vendeurs", "Favoris"], str(subs))
+        check("/opportunities redirige vers Marques de niche", page.url.endswith("/opportunities/niches"), page.url)
+        subs = [x.strip() for x in page.locator("#navopp .nav.sub .t").all_text_contents()]
+        check("rubrique Opportunités et ses sous-pages", subs == ["Top Vendeurs", "Catégories", "Favoris"], str(subs))
+        page.goto(base + "/opportunities/scan")          # plus au menu, toujours accessible
         check("bouton « + Créer un filtre »", page.locator(".top a.btn.pri", has_text="Créer un filtre").count() == 1)
         check("historique : le scan est listé", page.locator("#hist tbody tr").count() == 1)
         run.snap("scan-liste")
@@ -173,11 +174,22 @@ def main():
         run.snap("scan-modeles")
 
         # Top Vendeurs et page vendeur
+        import marche as MK
+        MK.ensure(con)
+        sids = [r[0] for r in con.execute("SELECT DISTINCT seller_id FROM items WHERE seller_id IS NOT NULL LIMIT 5")]
+        for n, sid in enumerate(sids):
+            MK.store_profile(con, sid, {"login": f"v{sid}", "given_item_count": 10}, T.iso(T.now() - timedelta(days=1)))
+            MK.store_profile(con, sid, {"login": f"v{sid}", "given_item_count": 12 + 3 * n}, T.iso(T.now()))
+        con.commit()
         page.goto(base + "/opportunities/sellers")
-        check("classement des vendeurs", page.locator("table.otable tbody tr").count() >= 5)
-        check("mention « vus dans ta collecte »", "vus dans ta collecte" in page.content())
+        check("classement des vendeurs", page.locator("table.otable tbody tr").count() == len(sids) >= 5)
+        check("mention du compteur de ventes", "compteur de ventes" in page.content())
         run.snap("top-vendeurs")
-        page.locator("table.otable tbody tr").first.locator("a.sv").click()
+        page.goto(base + "/opportunities/categories")
+        check("page Catégories", "se vendent le mieux" in page.content())
+        run.snap("categories")
+        page.goto(base + "/opportunities/sellers")
+        page.locator("table.otable tbody tr").first.locator("a.btn", has_text="Détails").click()
         page.wait_for_load_state()
         check("page vendeur : cartes avec variation", page.locator(".kpi").count() == 5)
         check("lien Voir sur Vinted", page.locator("a", has_text="Voir sur Vinted").count() == 1)

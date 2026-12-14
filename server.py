@@ -25,6 +25,7 @@ import live as L  # noqa: E402
 import discovery as D  # noqa: E402
 import pepites as P  # noqa: E402
 import niches as N  # noqa: E402
+import marche as MK  # noqa: E402
 import filtres as F  # noqa: E402
 import bots as B  # noqa: E402
 import ui_filtres as UF  # noqa: E402
@@ -195,12 +196,38 @@ def pepite_worker(stop, factory=None):
         stop.wait(min(10, max(1, float(T.load_config().get("pepite_pause_s", 45)))))
 
 
-def scan_worker(stop, factory=None):
-    """Scans de catégorie et traces vendeur : une action par tour, file et rythme séparés (scans.py)."""
+def marche_worker(stop, factory=None):
+    """Rythme réel des vendeurs et vitesse de vente des catégories : une requête par tour (marche.py)."""
     while not stop.is_set():
         con = None
         try:
             cfg = T.load_config()
+            con = T.db()
+            res = MK.run_once(con, cfg, factory=factory)
+            if res.get("error"):
+                log(f"Marché : {res['error']} (pause)")
+            elif res.get("action") == "vendeur" and res.get("rate") is not None:
+                log(f"Marché · {res['seller']} : {res['rate']:.1f} vente(s) par jour ({res['given']} au total)")
+            elif res.get("action") == "dressing":
+                log(f"Marché · dressing de {res['seller']} lu ({res['items']} annonces)")
+        except Exception as e:
+            log(f"Erreur marché : {e}")
+        finally:
+            if con is not None:
+                con.close()
+        stop.wait(min(5, max(1, float(T.load_config().get("marche_pause_s", 15)))))
+
+
+def scan_worker(stop, factory=None):
+    """Scans de catégorie et traces vendeur : une action par tour, file et rythme séparés (scans.py).
+    Les pages Scan et Traces ne sont plus au menu : la file est arrêtée sauf si `scans_actifs` vaut true."""
+    while not stop.is_set():
+        con = None
+        try:
+            cfg = T.load_config()
+            if not cfg.get("scans_actifs", False):
+                stop.wait(60)
+                continue
             con = T.db()
             res = SC.run_once(con, cfg, factory=factory)
             if res.get("error"):
@@ -234,7 +261,8 @@ class Background:
                         "exploration": lambda: exploration_worker(self.stop_event),
                         "pepites": lambda: pepite_worker(self.stop_event),
                         "purchase": lambda: purchase_worker_loop(log, self.stop_event),
-                        "scans": lambda: scan_worker(self.stop_event)}
+                        "scans": lambda: scan_worker(self.stop_event),
+                        "marche": lambda: marche_worker(self.stop_event)}
         # Un compteur par fil : un fil ajouté plus tard ne doit jamais faire planter le superviseur.
         self.restarts = {name: 0 for name in self.targets}
 
@@ -290,7 +318,7 @@ class Background:
                      "restarts": self.restarts["live"], "last_beat": live_beat,
                      "stalled": bool(live_beat and now - live_beat > live_stall)},
             **{name: {"alive": self.threads.get(name) is not None and self.threads[name].is_alive(),
-                      "restarts": self.restarts.get(name, 0)} for name in ("exploration", "pepites", "purchase", "scans")},
+                      "restarts": self.restarts.get(name, 0)} for name in ("exploration", "pepites", "purchase", "scans", "marche")},
         }
 
 
@@ -1294,7 +1322,7 @@ const lg=document.getElementById('logs');if(lg)lg.scrollTop=lg.scrollHeight;
 
 
 OPP_ACTIVE = {"__opp_scan": "scan", "__opp_traces": "traces", "__opp_sellers": "sellers",
-              "__opp_favorites": "favorites"}
+              "__opp_categories": "categories", "__opp_favorites": "favorites"}
 
 
 def opp_nav(active):

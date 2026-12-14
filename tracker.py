@@ -429,6 +429,10 @@ class Vinted:
         return self._request(f"{self.base}/api/v2/wardrobe/{int(user_id)}/items",
                              params={"page": page, "per_page": per_page, "order": "relevance"}, api=True)
 
+    def user(self, user_id):
+        """Profil public d'un vendeur : compteurs d'articles vendus (given_item_count), en vente, avis."""
+        return self._request(f"{self.base}/api/v2/users/{int(user_id)}", api=True)
+
 
 _clients = {}
 
@@ -784,7 +788,7 @@ def check(con, cfg):
     rows = con.execute(
         """SELECT id, domain, MAX(missing) AS m FROM items
            WHERE status IN ('active','reserved','hidden')
-             AND tracker NOT IN (""" + OTHER_TRACKERS_SQL + """)
+             AND tracker NOT IN (""" + OTHER_TRACKERS_SQL + """) AND tracker!='__exploration__'
              AND (missing=1 OR (COALESCE(last_seen, first_seen) < ? AND COALESCE(last_checked, '') < ?))
            GROUP BY id
            ORDER BY m DESC, COALESCE(last_checked, '')

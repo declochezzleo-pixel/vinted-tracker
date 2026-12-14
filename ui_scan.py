@@ -12,8 +12,7 @@ import filtres as F
 import scans as S
 import vendeurs as V
 
-SUBPAGES = (("scan", "Scan", "/opportunities/scan"),
-            ("traces", "Traces", "/opportunities/traces"), ("sellers", "Top Vendeurs", "/opportunities/sellers"),
+SUBPAGES = (("sellers", "Top Vendeurs", "/opportunities/sellers"), ("categories", "Catégories", "/opportunities/categories"),
             ("favorites", "Favoris", "/opportunities/favorites"))
 
 

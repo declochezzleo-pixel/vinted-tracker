@@ -89,15 +89,17 @@ POST /api/bots/<vtools|kops>/hits    {"hits": [{"filter": "…", "id": 123, "url
 
 Chaque modification d'un filtre (critères, activation) augmente sa révision ; le bot est « à jour » quand il a confirmé la dernière. Une erreur renvoyée par `ack` s'affiche sur le filtre et dans l'en-tête. Ajouter un bot = une entrée dans `bots.ADAPTERS`.
 
-## Opportunités (Scan, Traces, Top Vendeurs, Favoris)
+## Opportunités (Marques de niche, Top Vendeurs, Catégories, Favoris)
 
-Dans le menu, « Opportunités » se déplie en quatre pages. `/opportunities` ouvre Scan ; les anciennes adresses redirigent.
+Dans le menu, « Marques de niche » puis « Opportunités », qui se déplie en trois pages. `/opportunities` ouvre Marques de niche ; les anciennes adresses redirigent.
 
-- **Scan** (`/opportunities/scan`) : analyse d'une catégorie Vinted (recherche, catégories, marques, prix, état, pays ; une URL Vinted collée remplit le formulaire). Un scan est un tracker à part (`kind='scan'`) collecté par une file séparée, une tranche (site × catégorie) à la fois, qui ne touche ni au flux direct ni aux bots. Statut « Collecte en cours · J+X » puis « Résultats fiables » dès `scan_fiable_jours` jours et `scan_fiable_ventes` ventes. Page du scan : onglets **Overview** (vitesse, prix moyen, taux de vente et variation, top marque/taille/genre), **Niche** (marque × catégorie, score Bonne niche / À surveiller / Faible, colonnes, filtres avancés, nouvelles marques uniquement, tiroir Flux des ventes, « Créer le filtre ») et **Modèles** (groupes de 1 à 3 mots des titres vendus au moins 3 fois, curseur Objectif x1,5 à x4 : « Achète sous → Se revend → Marge »). Export CSV, favoris, option « Inclure les republications ».
-- **Formulaire de filtre** : bloc « Ce filtre en ce moment » (annonces par jour, alerte Trop strict / Trop large) et curseur « Ton objectif » qui propose un prix d'achat maximum.
-- **Traces** (`/opportunities/traces`) : un de tes filtres (niche) ou le dressing d'un vendeur (login ou URL de profil), relu régulièrement dans la file séparée : ventes, nouvelles annonces, baisses de prix, republications.
-- **Top Vendeurs** (`/opportunities/sellers`) : classement des vendeurs **vus dans ta collecte** (filtres, scans, traces, pépites), sans requête de plus ; page vendeur avec CA estimé, ventes, panier, délai, publications, marques et catégories, et « Poser une trace ».
-- **Favoris** (`/opportunities/favorites`) : scans, niches, modèles et vendeurs rangés en dossiers.
+- **Top Vendeurs** (`/opportunities/sellers`) : les vendeurs qui vendent le plus vite **sur tout Vinted**. Le compteur public « articles vendus » de chaque vendeur repéré (ventes vues par tes filtres, vendeurs de l'échantillon qui vendent vite, vendeurs de l'exploration) est relevé environ une fois par jour : ventes / jour = écart entre deux relevés (8 jours au plus). Les plus rapides ont leur dressing lu une fois par semaine (types de pièces, marques, prix). Filtres pièce, marque, gamme, pro ; export CSV. Seuls des compteurs sont gardés, jamais de coordonnées.
+- **Catégories** (`/opportunities/categories`) : les types de vêtements qui se vendent le mieux. Un échantillon d'annonces neuves de l'exploration, tiré au hasard, est vérifié vers 48 h puis vers 7 jours : part vendue (indépendante de tes filtres), ventes repérées par l'outil, prix vendu et demandé, délai. Page d'une catégorie : marques les plus vendues et modèles qui se vendent (ancien onglet Modèles du Scan), avec un bouton pour créer le filtre.
+- **Favoris** (`/opportunities/favorites`) : niches, modèles et vendeurs rangés en dossiers.
+
+Ces deux mesures passent par une file lente à part (`marche.py`, une requête toutes les `marche_pause_s` secondes).
+
+Scan et Traces ne sont plus au menu (Traces faisait doublon avec Filtres). Leurs pages restent accessibles par leur adresse et leurs données sont gardées, mais leur file de fond est arrêtée ; `"scans_actifs": true` dans `config.json` la relance.
 
 Prix et CA sont des estimations (dernier prix affiché). Une annonce retirée n'est jamais comptée comme vendue.
 
@@ -183,6 +185,11 @@ La CI GitHub (`.github/workflows/tests.yml`) lance à chaque push : compilation,
 | `reco_ventes_min` | 5 | Ventes détectées minimum avant de recommander un prix max |
 | `reco_ecart_min_eur` | 3 | Écart minimal (ou 5 %) pour proposer de changer le prix max |
 | `frais_protection_pct` / `frais_protection_fixe` | 5 / 0,70 | Frais de protection acheteur estimés, utilisés par la recommandation |
+| `marche_pause_s` | 15 | Top Vendeurs et Catégories : une requête toutes les N secondes |
+| `vendeurs_suivis_max` | 1500 | Vendeurs dont le compteur de ventes est relevé chaque jour |
+| `vendeurs_rythme_min` | 0.15 | En dessous de ce rythme (ventes / jour), un vendeur n'est plus relevé |
+| `categorie_echantillon_min` | 25 | Annonces vérifiées avant d'afficher la vitesse d'une catégorie |
+| `scans_actifs` | false | Relance la file des scans et traces (pages retirées du menu) |
 | `scan_pause_s` | 20 | Scans et traces : pause entre deux actions de la file séparée |
 | `scan_pages_max` / `scan_repasse_minutes` | 3 / 30 | Pages lues par tranche de scan et délai avant de relire une tranche |
 | `scan_fiable_jours` / `scan_fiable_ventes` | 5 / 30 | Seuils de « Résultats fiables » d'un scan |
