@@ -212,8 +212,16 @@ def references(cfg):
 
 
 def _meta(con, key, default=0):
+    """Valeur numérique de pep_meta. La colonne est en TEXT : « 1797287341 » revient en texte et doit être
+    reconvertie (sinon « now - _meta(...) » plante à chaque tour)."""
     r = con.execute("SELECT value FROM pep_meta WHERE key=?", (key,)).fetchone()
-    return r[0] if r else default
+    if not r or r[0] is None:
+        return default
+    try:
+        x = float(r[0])
+    except (TypeError, ValueError):
+        return r[0]
+    return int(x) if x.is_integer() else x
 
 
 def _bump(con, key, n=1):

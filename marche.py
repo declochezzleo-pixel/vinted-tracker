@@ -500,6 +500,12 @@ def categories(con, cfg, days=14, min_sample=None):
     return out
 
 
+def empty_category(kind):
+    return {"kind": kind, "sample": 0, "sold48": 0, "rate": None, "score": None, "sample7": 0, "rate7": None,
+            "sales": 0, "per_day": 0, "price": None, "asked": None, "delay": None, "brands": [], "photos": [],
+            "cheap": False, "rows": []}
+
+
 def sort_categories(rows, sort="vitesse"):
     key = {"vitesse": lambda x: (x["score"] is not None, x["score"] or 0, x["sales"]),
            "ventes": lambda x: (x["sales"], x["score"] or 0),

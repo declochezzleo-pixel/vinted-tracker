@@ -186,6 +186,7 @@ function card(indices,i){
   '<div><div class="nf-name"><h3>'+esc(r.brand)+'</h3><button class="nf-save" aria-label="Favori '+esc(r.name)+'" aria-pressed="'+pin+'">'+(pin?'★':'☆')+'</button></div>'+
   categories+'<div class="nf-small">'+(active?r.closed+' annonces actives':r.buy?'Délai médian de '+duration(r.days*24):r.sellers+' vendeurs observés')+'</div></div>'+
   '<div class="nf-metrics">'+metrics+'</div><div class="nf-actions"><a class="btn pri" href="'+esc(r.create)+'">Préparer un filtre</a>'+
+  '<a class="btn nf-cat" href="/opportunities/categories?kind='+encodeURIComponent(r.type)+'" title="Comment se vend cette catégorie, et ses autres marques">Catégorie '+esc(r.type)+'</a>'+
   '<button class="btn nf-show" aria-expanded="false">'+(active?'Voir les pièces':'Voir les ventes')+'</button></div></div>'+proof(r)+'</article>';
 }
 
@@ -302,6 +303,7 @@ async function ask(o,b){
  }catch(err){b.disabled=false;b.textContent='Réessayer';b.parentNode.append(document.createTextNode(err.message))}
 };
 $('text').value=new URLSearchParams(location.search).get('marque')||'';
+let piece=new URLSearchParams(location.search).get('piece')||'';
 function drawOutside(){
  const state={candidat:'En attente',observation:'Ventes en cours de suivi',grand_public:'Offre trop large',confidentielle:'Offre trop faible',non_reference:'Marque non reconnue',boutique:'Trop peu de vendeurs indépendants',trop_bon_marche:'Prix trop bas'};
  const open=$('requests').querySelector('details')?.open;
@@ -315,8 +317,10 @@ $('public-search').oninput=drawOutside;
 $('public-grid').onclick=ev=>{const b=ev.target.closest('button');if(b)ask(outside[+b.dataset.i],b)};
 function repaint(){
  $('auto').textContent=running?(updated?'Analyse automatique · dernier repérage '+new Date(updated*1000).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}):'Premier repérage en cours'):'Analyse en pause';
+ const keep=$('kind').value||piece;piece='';
  $('kind').options.length=1;
  [...new Set(rows.map(r=>r.type))].sort((a,b)=>a.localeCompare(b,'fr')).forEach(t=>$('kind').add(new Option(t,t)));
+ $('kind').value=keep;
  fillReferences();display();showRelated();drawOutside();
 }
 repaint();

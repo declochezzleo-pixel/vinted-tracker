@@ -72,6 +72,7 @@ class ServerCase(unittest.TestCase):
                              ("/opportunities/niches", "Marques proches"), ("/opportunities/scan", "Lancer le scan"),
                              ("/opportunities/traces", "Poser une trace"), ("/opportunities/sellers", "compteur de ventes"),
                              ("/opportunities/categories", "se vendent le mieux"),
+                             ("/opportunities/categories?kind=veste", "Autres marques peu connues"),
                              ("/opportunities/favorites", "Dossiers")):
             code, html, _ = self.get(path)
             self.assertEqual(code, 200, path)
@@ -82,7 +83,7 @@ class ServerCase(unittest.TestCase):
     def test_inline_javascript_is_valid(self):
         """Une apostrophe mal échappée dans une f-string casse tout le script de la page sans erreur Python."""
         for path in ("/", "/feed", "/filters", "/new", "/t?name=Carhartt%20homme", "/opportunities/niches",
-                     "/opportunities/scan", "/opportunities/traces", "/opportunities/sellers", "/opportunities/categories",
+                     "/opportunities/scan", "/opportunities/traces", "/opportunities/sellers", "/opportunities/categories", "/opportunities/categories?kind=veste",
                      "/opportunities/favorites"):
             html = self.get(path)[1]
             for n, js in enumerate(re.findall(r"<script>(.*?)</script>", html, re.S)):

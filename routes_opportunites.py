@@ -156,18 +156,18 @@ def get(h, con, cfg, path, q, SV):
         days = _int(q.get("jours"), 14)
         days = days if days in (7, 14, 30) else 14
         rows = MK.categories(con, cfg, days)
+        niches = niche_links(con, cfg, SV)
         if q.get("kind"):
-            row = next((r for r in rows if r["kind"] == q["kind"]), None)
-            if row is None:
-                h.redirect("/opportunities/categories", "Catégorie sans données sur la période.", "err")
-                return True
-            return _send(h, lay(con, "__opp_categories", row["kind"], UM.page_category(con, cfg, row, days)), q)
+            row = next((r for r in rows if r["kind"] == q["kind"]), None) or MK.empty_category(q["kind"][:60])
+            body = UM.page_category(con, cfg, row, days, niches.get(row["kind"].removesuffix(" enfant"), []),
+                                    other_brands(con, cfg, SV, row, niches))
+            return _send(h, lay(con, "__opp_categories", row["kind"], body), q)
         if q.get("enfant") != "1":
             rows = [r for r in rows if not r["kind"].endswith(" enfant")]
         if q.get("petits") != "1":
             rows = [r for r in rows if not r["cheap"]]
         rows = MK.sort_categories(rows, q.get("sort", "vitesse"))
-        body = UM.page_categories(con, cfg, rows, q, MK.sample_counts(con), days)
+        body = UM.page_categories(con, cfg, rows, q, MK.sample_counts(con), days, niches)
         return _send(h, lay(con, "__opp_categories", "Catégories", body), q)
     if path == "/opportunities/seller":
         sid = _int(q.get("id"), None)
@@ -215,6 +215,48 @@ def esc_title(m):
 
 def safe(s):
     return "".join(c if c.isalnum() else "_" for c in str(s or "scan"))[:50]
+
+
+def niche_links(con, cfg, SV):
+    """Type de pièce → marques de niche (page Marques de niche) qui s'y vendent, la plus solide d'abord."""
+    out = {}
+    try:
+        rows = SV.niche_results(con, cfg)
+    except Exception:
+        return out
+    order = {"confirmed": 0, "early": 1, "interest": 2}
+    for r in sorted(rows, key=lambda r: (order.get(r["stage"], 3), -r["score"])):
+        lst = out.setdefault(r["type"], [])
+        if all(x["brand"] != r["brand"] for x in lst):
+            lst.append({"brand": r["brand"], "stage": r["stage"], "price": r["price"], "sold": r["sold"]})
+    return out
+
+
+def other_brands(con, cfg, SV, row, niches, limit=15):
+    """Autres marques peu connues vendues dans cette catégorie : ni grand public, ni déjà dans tes filtres,
+    ni déjà en Marques de niche. Avec leur état dans l'analyse des niches (bouton « Analyser »)."""
+    big = SV.big_brands(con, cfg)
+    mine = SV.FilterBrands(con)
+    known = {P.norm(x["brand"]) for lst in niches.values() for x in lst}
+    counts, prices = {}, {}
+    for r in row["rows"]:
+        b = (r["brand"] or "").strip()
+        k = P.norm(b)
+        if not b or k in ("", "sans marque") or k in big or k in known or b in mine or P.filtre_nom(k, cfg):
+            continue
+        counts[b] = counts.get(b, 0) + 1
+        prices.setdefault(b, []).append(r["price"])
+    keys = {P.norm(b): b for b in counts}
+    status = {}
+    if keys:
+        part = list(keys)
+        for k, st, req in con.execute(f"""SELECT key, status, requested_at FROM pep_brands
+                                         WHERE key IN ({','.join('?' * len(part))})""", part):
+            status[k] = "programmee" if req and st == "candidat" else st
+    out = [{"brand": b, "key": P.norm(b), "sales": n, "price": MK.med(prices[b]), "status": status.get(P.norm(b))}
+           for b, n in counts.items() if status.get(P.norm(b)) not in P.EXCLUES]
+    out.sort(key=lambda x: (-x["sales"], -(x["price"] or 0)))
+    return out[:limit]
 
 
 def _int(x, default):

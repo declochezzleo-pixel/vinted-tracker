@@ -190,3 +190,20 @@ class Pages(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Regressions(unittest.TestCase):
+    def test_pep_meta_numbers_come_back_as_numbers(self):
+        """pep_meta.value est en TEXT : « now - _meta('market_sync') » plantait à chaque tour."""
+        import pepites as P
+        env = TempEnv()
+        con = T.db()
+        try:
+            P.ensure(con)
+            con.execute("INSERT OR REPLACE INTO pep_meta VALUES('market_sync', ?)", (1797287341,))
+            self.assertEqual(P._meta(con, "market_sync"), 1797287341)
+            self.assertGreater(1797290000.5 - P._meta(con, "market_sync"), 0)
+            self.assertEqual(P._meta(con, "absent"), 0)
+        finally:
+            con.close()
+            env.close()
