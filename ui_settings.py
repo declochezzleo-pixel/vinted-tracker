@@ -22,13 +22,13 @@ def page_settings(con, cfg):
 (()=>{{const b=document.getElementById('vconnect'),out=document.getElementById('vstatus');if(!b)return;
 b.onclick=async()=>{{b.disabled=true;out.textContent='Ouverture de Chrome…';
  const id=b.dataset.client;
- try{{await fetch('/api/purchase/connect/start',{{method:'POST',headers:{{'Content-Type':'application/x-www-form-urlencoded'}},body:'client_id='+encodeURIComponent(id)}});}}
+ try{{const start=await fetch('/api/purchase/connect/start',{{method:'POST',headers:{{'Content-Type':'application/x-www-form-urlencoded'}},body:'client_id='+encodeURIComponent(id)}});if(!start.ok)throw Error('Connexion impossible');}}
  catch(e){{out.textContent='Erreur : '+e.message;b.disabled=false;return;}}
- const poll=async()=>{{const s=await(await fetch('/api/purchase/connect/status?client_id='+encodeURIComponent(id)+'&_='+Date.now())).json();
+ const poll=async()=>{{try{{const response=await fetch('/api/purchase/connect/status?client_id='+encodeURIComponent(id)+'&_='+Date.now(),{{signal:AbortSignal.timeout(15000)}});if(!response.ok)throw Error();const s=await response.json();
   out.textContent=s.message||'…';
   if(s.status==='linked'){{setTimeout(()=>location.reload(),1200);return;}}
   if(['error','timeout'].includes(s.status)){{b.disabled=false;return;}}
-  setTimeout(poll,1500);}};poll();}};}})();
+  setTimeout(poll,1500);}}catch(_){{out.textContent='Connexion non confirmée. Réessaie.';b.disabled=false;}}}};poll();}};}})();
 </script>"""
     return f"""<div class='top'><div><h1>Réglages</h1><p class='sub'>Compte Vinted et préférences de la plateforme.</p></div></div>
 <div class='card form'><h2>Connexion Vinted</h2><div class='warn'>La session est chiffrée localement. Aucun mot de passe ni moyen de paiement n'est collecté.</div>{account}</div>
