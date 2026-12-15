@@ -48,27 +48,56 @@ def mlabel(m):
 
 def _kpis(s):
     cls = "pos" if s["benefice"] >= 0 else "neg"
-    unk = f" · {s['inconnus']} sans prix d’achat" if s["inconnus"] else ""
+    known = s["n_ventes"] - s["inconnus"]
+    label = "Bénéfice partiel" if s["inconnus"] else "Bénéfice"
+    amount = eur(s["benefice"], 2) if known or not s["inconnus"] else "—"
+    if not known and s["inconnus"]:
+        cls = ""
+        label = "Bénéfice à calculer"
     return f"""<div class="kpis">
       <div class="kpi hl"><span>Chiffre d’affaires</span><b>{eur(s['ca'])}</b><small>{s['n_ventes']} vente(s)</small></div>
-      <div class="kpi"><span>Bénéfice</span><b class="{cls}">{eur(s['benefice'])}</b>
-        <small>sur {eur(s['ca_connu'])} de ventes à coût connu{unk}</small></div>
+      <div class="kpi"><span>{label}</span><b class="{cls}">{amount}</b>
+        <small>{known} sur {s['n_ventes']} ventes prises en compte</small></div>
       <div class="kpi"><span>Achats</span><b>{eur(s['achats'])}</b><small>{s['n_achats']} article(s) entrés</small></div>
       <div class="kpi"><span>Boosts + frais</span><b>{eur(s['boosts'] + s['frais'])}</b><small>boosts {eur(s['boosts'])} · frais {eur(s['frais'])}</small></div>
       <div class="kpi"><span>Stock</span><b>{s['stock']}</b><small>valeur d’achat {eur(s['stock_valeur'])}</small></div>
     </div>"""
 
 
-def _chart(rows):
-    if not rows:
+def _chart(items):
+    # Reuse the current snapshot instead of reading the entire ledger for every month.
+    months = {}
+    for item in items:
+        if item["status"] != "vendu" or not item["sold_at"]:
+            continue
+        key = C.month_of(item["sold_at"])
+        sales, profit, missing = months.get(key, (0, None, False))
+        value = C.profit(item)
+        if value is not None:
+            profit = (profit or 0) + round(value * 100)
+        months[key] = (sales + round((item["sale_price"] or 0) * 100), profit, missing or value is None)
+    if not months:
         return "<p class='h2s'>Pas encore de ventes datées.</p>"
-    top = max(max(v, abs(b)) for _, v, b in rows) or 1
-    bars = "".join(f"""<div class="dbm" title="{esc(mlabel(m))} · ventes {eur(v)} · bénéfice {eur(b)}">
-      <div class="dbb"><i class="v" style="height:{max(2, v / top * 100):.0f}%"></i>
-      <i class="a" style="height:{max(2, max(b, 0) / top * 100):.0f}%"></i></div><em>{esc(mlabel(m))}</em></div>"""
-                   for m, v, b in rows)
-    return f"""<div class="dbchart">{bars}</div>
-      <div class="op-legend"><span class="lg dv">Ventes</span><span class="lg da">Bénéfice à coût connu</span></div>"""
+    rows = [months[m] for m in sorted(months)[-12:]]
+    high = max(max(sales, profit or 0) for sales, profit, _ in rows)
+    low = min(min(0, profit or 0) for _, profit, _ in rows)
+    scale = 100 / max(1, high - low)
+    zero = -low * scale
+    bars = []
+    for month, (sales, profit, missing) in zip(sorted(months)[-12:], rows):
+        label = "Bénéfice partiel" if missing else "Bénéfice"
+        result = "à calculer" if profit is None else eur(profit / 100, 2)
+        title = f"{mlabel(month)} · Ventes {eur(sales / 100, 2)} · {label} {result}"
+        color = "loss" if (profit or 0) < 0 else "a"
+        bottom = zero + min(0, profit or 0) * scale
+        bars.append(f"""<div class="dbm" role="img" aria-label="{esc(title)}" title="{esc(title)}">
+          <div class="dbb" style="--zero:{zero:.3f}%">
+            <i class="v" style="bottom:var(--zero);height:{sales * scale:.3f}%"></i>
+            <i class="{color}" style="bottom:{bottom:.3f}%;height:{abs(profit or 0) * scale:.3f}%"></i>
+          </div><em>{esc(mlabel(month))}</em></div>""")
+    loss = '<span class="lg dl">Perte</span>' if low < 0 else ""
+    return f"""<div class="dbchart">{''.join(bars)}</div>
+      <div class="op-legend"><span class="lg dv">Ventes</span><span class="lg da">Bénéfice à coût connu</span>{loss}</div>"""
 
 
 def _item_row(i, today=None):
@@ -123,24 +152,53 @@ def _item_dialog():
    onclick="return confirm('Supprimer cet article ?')">Supprimer</button></div></form></dialog>"""
 
 
+def _priorities(items, summary, period):
+    if not items:
+        return """<div class="card"><h2>Commence ton carnet de revente</h2>
+          <p>Utilise « Synchroniser Vinted » pour importer tes commandes ou « Ajouter un article » pour saisir ton premier achat.</p>
+          <p class="hint">Renseigne le prix d’achat de chaque article vendu pour connaître ton bénéfice après frais et boosts.</p></div>"""
+    today = dt.date.today()
+    pending = sum(i["status"] == "a_publier" for i in items)
+    old = sum((_stock_age(i, today) or 0) >= 30 for i in items)
+    actions = []
+    missing = summary["inconnus"]
+    if missing:
+        excluded = eur(summary["ca"] - summary["ca_connu"], 2)
+        actions.append((f"ventes&amp;periode={period}&amp;vue=incompletes&amp;tri=montant",
+                        "Compléter les ventes", f"{missing} sur la période choisie · {excluded} de CA hors calcul du bénéfice"))
+    if pending:
+        actions.append(("stock&amp;statut=a_publier", "Préparer les annonces", f"À publier actuellement · {pending}"))
+    if old:
+        actions.append(("stock&amp;vue=ancien&amp;tri=achat", "Revoir les prix", f"En stock depuis 30 jours ou plus · {old}"))
+    if not actions:
+        return ""
+    links = "".join(f'<a href="/dashboard?tab={url}"><strong>{title}</strong><span>{detail}</span></a>'
+                    for url, title, detail in actions)
+    return f'<section class="card"><h2>À traiter</h2><div class="db-actions">{links}</div></section>'
+
+
 def tab_apercu(con, q):
     per = q.get("periode", "mois")
+    if per not in dict(PERIODS):
+        per = "mois"
     start, end = period_bounds(per)
     s = C.summary(con, start=start, end=end)
     sel = "".join(f"<option value='{k}' {'selected' if k == per else ''}>{v}</option>" for k, v in PERIODS)
+    items = C.items(con)
     o = O.stats(con)
     return f"""<form class="ftools" method="get"><input type="hidden" name="tab" value="apercu">
       <select name="periode" onchange="this.form.submit()" aria-label="Période">{sel}</select></form>
     {_kpis(s)}
+    {_priorities(items, s, per)}
     <div class="two">
-      <div class="card"><h2>Ventes et bénéfice par mois</h2><p class="h2s">Bénéfice : ventes à coût connu − achat − frais − boosts.</p>{_chart(C.months(con))}</div>
+      <div class="card"><h2>Ventes et bénéfice par mois</h2><p class="h2s">Bénéfice : ventes à coût connu − achat − frais − boosts.</p>{_chart(items)}</div>
       <div class="card"><h2>Sur Vinted en ce moment</h2><p class="h2s">D’après la dernière synchronisation.</p>
         <div class="dbmini"><div><b>{o['en_cours']['ventes']}</b><span>vente(s) en cours</span></div>
         <div><b>{o['en_cours']['achats']}</b><span>achat(s) en cours</span></div>
         <div><b>{s['attente']}</b><span>virement(s) en attente</span></div>
         <div><b>{eur(s['virements'])}</b><span>virés sur la période</span></div></div></div>
     </div>
-    <div class="card"><h2>Derniers articles</h2>{_items_table(C.items(con)[:5], 'Aucun article. Ajoute-en un ou synchronise Vinted.')}
+    <div class="card"><h2>Derniers articles</h2>{_items_table(items[:5], 'Aucun article. Ajoute-en un ou synchronise Vinted.')}
       <p class="foot"><a class="lk" href="/dashboard?tab=stock">Tout le stock</a> · <a class="lk" href="/dashboard?tab=ventes">Toutes les ventes</a></p></div>"""
 
 
@@ -241,13 +299,24 @@ def tab_ventes(con, q):
     tri = "".join(f"<option value='{k}' {'selected' if k == order else ''}>{v}</option>" for k, v in
                   (("recent", "Plus récentes"), ("ancien", "Plus anciennes"), ("montant", "Montant"), ("benefice", "Bénéfice"),
                    ("nom", "Nom A → Z")))
-    unknown = sum(1 for i in its if i["buy_unknown"])
-    hint = (f"<p class='hint'>{unknown} vente(s) sans prix d’achat : clique sur « Modifier » pour l’ajouter, "
-            f"elles compteront alors dans le bénéfice.</p>") if unknown else ""
+    incomplete = q.get("vue") == "incompletes"
+    missing = [i for i in its if C.profit(i) is None]
+    if incomplete:
+        its = missing
+    hint = ""
+    if incomplete:
+        hint = "<p class='hint'>Les indicateurs couvrent toute la période. La liste affiche uniquement les ventes à compléter.</p>"
+    if missing:
+        hint += "<p class='hint'>Clique sur « Modifier » pour renseigner le prix d’achat ou de vente manquant.</p>"
+    empty = "Toutes les ventes de cette période sont complètes." if incomplete else "Aucune vente sur cette période."
     return f"""<form class="ftools" method="get"><input type="hidden" name="tab" value="ventes">
       <select name="periode" onchange="this.form.submit()" aria-label="Période">{sel}</select>
-      <select name="tri" onchange="this.form.submit()" aria-label="Tri">{tri}</select></form>
-      {_kpis(C.summary(con, start=start, end=end))}{hint}{_items_table(its, 'Aucune vente sur cette période.')}"""
+      <select name="tri" onchange="this.form.submit()" aria-label="Tri">{tri}</select>
+      <select name="vue" onchange="this.form.submit()" aria-label="Ventes à afficher">
+        <option value="toutes">Toutes les ventes</option>
+        <option value="incompletes" {'selected' if incomplete else ''}>À compléter ({len(missing)})</option>
+      </select></form>
+      {_kpis(C.summary(con, start=start, end=end))}{hint}{_items_table(its, empty)}"""
 
 
 def tab_virements(con, q):
@@ -287,7 +356,7 @@ def tab_bilan(con, q):
                    for lab, v in parts) if ca else "<p class='h2s'>Pas de vente à coût connu ce mois-ci.</p>")
     return f"""<form class="ftools" method="get"><input type="hidden" name="tab" value="bilan">
       <select name="mois" onchange="this.form.submit()" aria-label="Mois">{sel}</select></form>{_kpis(s)}
-    <div class="two"><div class="card"><h2>Évolution</h2>{_chart(C.months(con))}</div>
+    <div class="two"><div class="card"><h2>Évolution</h2>{_chart(its)}</div>
       <div class="card"><h2>Où va ton chiffre d’affaires ?</h2><p class="h2s">Ventes à coût connu du mois.</p>{rep}</div></div>
     <div class="card"><h2>Repères</h2><ul class="steps">
       <li><b>Bénéfice</b> = ventes à coût connu − prix d’achat − frais − boosts internationaux 7 jours. Les articles au prix d’achat
@@ -371,6 +440,12 @@ if(s.disabled)setTimeout(poll,3000);}})();
 
 
 CSS = """
+.db-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px;margin-top:12px}
+.db-actions a{padding:14px;border:1px solid var(--line);border-radius:12px;text-decoration:none;background:#171b23}
+.db-actions a:is(:hover,:focus-visible){border-color:var(--acc)}
+.db-actions strong{display:block;color:white;margin-bottom:6px}
+.db-actions span{font-size:13px;color:var(--mute)}
+
 .stock-tools,.stock-cards{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:0 0 14px}
 .stock-tools input,.stock-tools select{width:auto;min-width:0;max-width:100%;margin:0}
 .stock-tools input[type=search]{flex:1 1 270px}
@@ -394,8 +469,10 @@ CSS = """
 .two>.card{min-width:0}
 .dbchart{display:flex;align-items:flex-end;gap:8px;height:170px;padding-top:8px;overflow-x:auto}
 .dbm{flex:1;min-width:38px;display:flex;flex-direction:column;align-items:center;gap:6px;height:100%}
-.dbb{flex:1;width:100%;display:flex;align-items:flex-end;justify-content:center;gap:3px}
-.dbb i{display:block;width:42%;max-width:16px;border-radius:5px 5px 2px 2px}.dbb i.v{background:var(--acc)}.dbb i.a{background:#43c22b}
+.dbb{position:relative;flex:1;width:100%;display:flex;align-items:flex-end;justify-content:center;gap:3px}
+.dbb:before{content:"";position:absolute;bottom:var(--zero);width:100%;height:1px;background:var(--line)}
+.dbb i.loss,.lg.dl:before{background:#ff8088}
+.dbb i{position:relative;display:block;width:42%;max-width:16px;border-radius:5px 5px 2px 2px}.dbb i.v{background:var(--acc)}.dbb i.a{background:#43c22b}
 .dbm em{font-style:normal;font-size:10.5px;color:var(--mute);white-space:nowrap}
 .lg.dv:before{background:var(--acc)}.lg.da:before{background:#43c22b}
 .dbmini{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:10px}
