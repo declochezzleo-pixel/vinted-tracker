@@ -240,22 +240,28 @@ $$('.fold').forEach(s=>{if(closed[s.dataset.folder])s.classList.add('closed');
 function paintExp(){const b=$('#fexp');if(!b)return;const any=$$('.fold').some(s=>!s.classList.contains('closed'));
  b.textContent=any?'Tout replier':'Tout déplier';}
 if($('#fexp')){$('#fexp').onclick=()=>{const open=!$$('.fold').some(s=>!s.classList.contains('closed'));$$('.fold').forEach(s=>setFold(s,open));paintExp();};paintExp();}
-function apply(){const q=($('#fq')?.value||'').toLowerCase().trim();let shown=0;
+const plain=v=>v.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'');
+const searches=new WeakMap();
+function apply(){const q=plain($('#fq')?.value||'').trim(),words=q.split(/ +/);let shown=0;
  $$('.fold').forEach(sec=>{let n=0;sec.querySelectorAll('.frow[data-name]').forEach(r=>{
-  const ok=(tab==='all'||(tab==='on')===(r.dataset.active==='1'))&&(!q||r.dataset.search.includes(q));
+  if(!searches.has(r))searches.set(r,plain(r.dataset.search));
+  const ok=(tab==='all'||(tab==='on')===(r.dataset.active==='1'))&&(!q||words.every(word=>searches.get(r).includes(word)));
   r.hidden=!ok;if(ok)n++;});sec.hidden=!n;shown+=n;
   if(q&&n)sec.classList.remove('closed');});
+ const all=$$('.frow[data-name]').length,on=$$('.frow[data-name][data-active="1"]').length;
+ $$('[data-tab] span').forEach(el=>{el.textContent=({on,off:all-on,all})[el.parentElement.dataset.tab];});
+ paintExp();
  const none=$('#fnone');if(none)none.hidden=!!shown||!$$('.frow[data-name]').length;}
 function sort(){const k=$('#fsort').value;$$('.fold-b').forEach(b=>{const rows=[...b.querySelectorAll('.frow[data-name]')];
  rows.sort((a,c)=>k==='name'?a.dataset.name.localeCompare(c.dataset.name,'fr'):k==='updated'?c.dataset.updated.localeCompare(a.dataset.updated):(+c.dataset.fallen)-(+a.dataset.fallen));
  rows.forEach(r=>b.appendChild(r));});}
 $$('[data-tab]').forEach(t=>t.onclick=()=>{tab=t.dataset.tab;$$('[data-tab]').forEach(x=>x.setAttribute('aria-selected',x===t));apply();});
 if($('#fq'))$('#fq').oninput=apply;if($('#fsort'))$('#fsort').onchange=sort;
-$$('[data-toggle]').forEach(i=>i.onchange=async()=>{const row=i.closest('.frow');
+$$('[data-toggle]').forEach(i=>i.onchange=async()=>{const row=i.closest('.frow');i.disabled=true;
  try{const r=await fetch('/filters/toggle',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
   body:new URLSearchParams({name:row.dataset.name,field:i.dataset.toggle})});
   if(!r.ok)throw 0;const j=await r.json();row.dataset.active=j.active?'1':'0';row.classList.toggle('inactive',!j.active);i.checked=!!j.active;apply();}
- catch(_){i.checked=!i.checked;alert('Modification impossible, réessaie.');}});
+ catch(_){i.checked=!i.checked;alert('Modification impossible, réessaie.');}finally{i.disabled=false;}});
 $$('[data-copy]').forEach(b=>b.onclick=async()=>{try{await navigator.clipboard.writeText(b.dataset.copy);b.textContent='Copié ✓';}
  catch(_){prompt('Copie :',b.dataset.copy);}});
 $$('form[data-confirm]').forEach(f=>f.onsubmit=()=>confirm(f.dataset.confirm));
@@ -479,7 +485,13 @@ $$('.tagbox').forEach(box=>{const inp=box.querySelector('input');sync(box);
   if(ev.key==='Backspace'&&!inp.value){const l=box.querySelectorAll('.tag');if(l.length){l[l.length-1].remove();sync(box);}}});
  inp.addEventListener('change',()=>{if(/#\d+$/.test(inp.value)){addTag(box,inp.value);inp.value='';}});
  inp.addEventListener('blur',()=>{if(inp.value.trim()){addTag(box,inp.value);inp.value='';}});});
-async function preview(){try{const r=await(await fetch('/api/filters/preview',{method:'POST',body:new URLSearchParams(new FormData(f))})).json();
+let previewRequest;
+async function preview(){
+ previewRequest?.abort();
+ const request=previewRequest=new AbortController();
+ try{const response=await fetch('/api/filters/preview',{method:'POST',body:new URLSearchParams(new FormData(f)),signal:request.signal});
+ if(!response.ok)throw Error();
+ const r=await response.json();if(request.signal.aborted)return;
  const n=r.niche||{};
  pv.innerHTML=(r.pills.length?'<div class="filter-criteria">'+r.pills.map(p=>`<span>${e(p)}</span>`).join('')+'</div>':'')
  +(r.errors.length?'<ul class="perr">'+r.errors.map(x=>`<li>${e(x)}</li>`).join('')+'</ul>':'<p class="pok">Prêt à être enregistré.</p>')
@@ -496,7 +508,7 @@ async function preview(){try{const r=await(await fetch('/api/filters/preview',{m
   now.innerHTML=`<h3 class="pvh">Ce filtre en ce moment</h3><div class="niche"><div><b>${a.per_day<10?a.per_day.toFixed(1).replace('.',','):Math.round(a.per_day)}</b><span>annonces/jour</span></div>
   <div><b>${a.n7}</b><span>sur 7 jours</span></div></div><span class="alert ${lv[0]}">${lv[1]}</span>
   <p class="h2s">Estimé à partir des annonces déjà collectées par tous tes trackers.</p>`;}
- resale=n.median_sold??null;objDraw();}catch(_){}}
+ resale=n.median_sold??null;objDraw();}catch(_){if(!request.signal.aborted){pv.textContent='Aperçu indisponible. Modifie un critère pour réessayer.';$('#pvnow').hidden=true;resale=null;objDraw();}}}
 let resale=null;const fees=JSON.parse($('#fees').textContent),ls=parseFloat(localStorage.getItem('vt-objectif'));
 if(ls>=1.5&&ls<=4)$('#objc').value=ls;
 function objBuy(){const k=parseFloat($('#objc').value);if(!resale)return null;const p=Math.floor((resale/k-fees.fix)/(1+fees.pct/100));return p>0?p:null;}
@@ -506,7 +518,7 @@ function objDraw(){const k=parseFloat($('#objc').value);$('#objv').textContent='
 $('#objc').addEventListener('input',()=>{localStorage.setItem('vt-objectif',$('#objc').value);objDraw();});
 $('#objapply').onclick=()=>{const p=objBuy();if(p!=null){$('#fmax').value=p;const mn=document.querySelector('[name=price_from]');
  if(mn&&parseFloat(mn.value)>p)mn.value='';schedule();}};
-function schedule(){clearTimeout(t);t=setTimeout(preview,250);}
+function schedule(){previewRequest?.abort();clearTimeout(t);t=setTimeout(preview,250);}
 f.addEventListener('input',schedule);f.addEventListener('change',schedule);
 $('#impbtn').onclick=async()=>{const u=$('#impurl').value.trim();if(!u)return;
  const r=await(await fetch('/api/filters/parse',{method:'POST',body:new URLSearchParams({url:u})})).json();
