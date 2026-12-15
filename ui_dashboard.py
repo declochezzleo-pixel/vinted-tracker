@@ -2,6 +2,7 @@
 import datetime as dt
 import html
 import json
+import unicodedata
 
 import carnet as C
 import orders as O
@@ -70,7 +71,12 @@ def _chart(rows):
       <div class="op-legend"><span class="lg dv">Ventes</span><span class="lg da">Bénéfice à coût connu</span></div>"""
 
 
-def _item_row(i):
+def _item_row(i, today=None):
+    age = _stock_age(i, today) if today else None
+    badge = ""
+    if age is not None:
+        cls = "stock-old" if age >= 30 else "mute"
+        badge = f'<small class="{cls}">{age} j en stock</small>'
     p = C.profit(i)
     pcls = "" if p is None else ("pos" if p >= 0 else "neg")
     st = {"a_publier": "", "en_ligne": "observation", "vendu": "collecte"}[i["status"]]
@@ -78,7 +84,7 @@ def _item_row(i):
     data = esc(json.dumps({k: i.get(k) for k in C.FIELDS}, ensure_ascii=False))
     src = (" <span class='osrc signal' title='Repris de ton compte Vinted'>Vinted</span>"
            if (i.get("vinted_sale_id") or i.get("vinted_buy_id")) else "")
-    return f"""<tr><td><b>{esc(i['name'])}</b>{src}<small class="mute">{esc(i['note'] or '')}</small></td>
+    return f"""<tr><td><b>{esc(i['name'])}</b>{src}{badge}<small class="mute">{esc(i['note'] or '')}</small></td>
       <td><span class="osrc {st}">{esc(C.STATUSES[i['status']])}</span></td>
       <td class="n">{buy}</td><td class="n">{eur(i['sale_price'], 2)}</td><td class="n">{eur(C.boost_cost(i), 2)}</td>
       <td class="n {pcls}">{'—' if p is None else eur(p, 2)}</td>
@@ -86,12 +92,12 @@ def _item_row(i):
       <td class="n"><button class="btn sm" type="button" data-edit="{data}">Modifier</button></td></tr>"""
 
 
-def _items_table(its, empty):
+def _items_table(its, empty, today=None):
     if not its:
         return f"<div class='empty'>{empty}</div>"
     return f"""<div class="table-scroll"><table class="ctab"><thead><tr><th>Article</th><th>Statut</th><th class="n">Achat</th>
       <th class="n">Vente</th><th class="n">Boost</th><th class="n">Bénéfice</th><th class="n">Date</th><th></th></tr></thead>
-      <tbody>{''.join(_item_row(i) for i in its)}</tbody></table></div>"""
+      <tbody>{''.join(_item_row(i, today) for i in its)}</tbody></table></div>"""
 
 
 def _item_dialog():
@@ -138,18 +144,87 @@ def tab_apercu(con, q):
       <p class="foot"><a class="lk" href="/dashboard?tab=stock">Tout le stock</a> · <a class="lk" href="/dashboard?tab=ventes">Toutes les ventes</a></p></div>"""
 
 
+def _stock_age(item, today):
+    if item["status"] == "vendu":
+        return None
+    try:
+        days = (today - dt.date.fromisoformat(item["added_at"])).days
+    except (ValueError, TypeError):
+        return None
+    return days if days >= 0 else None
+
+
+def _stock_text(value):
+    return "".join(c for c in unicodedata.normalize("NFD", value.casefold()) if not unicodedata.combining(c))
+
+
+def _missing_cost(item):
+    return item["buy_unknown"] or item["buy_price"] is None
+
+
 def tab_stock(con, q):
-    f = q.get("statut", "tout")
-    its = C.items(con)
-    its = [i for i in its if i["status"] != "vendu"] if f == "tout" else [i for i in its if i["status"] == f]
-    search = q.get("q", "").strip().lower()
-    if search:
-        its = [i for i in its if search in i["name"].lower()]
-    chips = "".join(f"<a class='chipf {'on' if f == k else ''}' href='/dashboard?tab=stock&statut={k}'>{v}</a>"
-                    for k, v in (("tout", "Tout le stock"), ("a_publier", "À publier"), ("en_ligne", "En ligne"), ("vendu", "Vendu")))
-    return f"""<form class="ftools" method="get"><input type="hidden" name="tab" value="stock"><input type="hidden" name="statut" value="{esc(f)}">
-      <div class="chips">{chips}</div><input type="search" name="q" value="{esc(q.get('q', ''))}" placeholder="Rechercher un article…"></form>
-      {_items_table(its, 'Rien ici pour l’instant.')}"""
+    today = dt.date.today()
+    statuses = {"tout": "Tout le stock", **C.STATUSES}
+    status = q.get("statut", "tout")
+    if status not in statuses:
+        status = "tout"
+    sold = status == "vendu"
+    search = q.get("q", "").strip()
+    terms = _stock_text(search).split()
+    rows = []
+    for item in C.items(con):
+        if status == "tout" and item["status"] == "vendu":
+            continue
+        if status != "tout" and item["status"] != status:
+            continue
+        haystack = _stock_text(item["name"] + " " + (item["note"] or ""))
+        if all(word in haystack for word in terms):
+            rows.append(item)
+
+    def cost(items):
+        known = [i["buy_price"] for i in items if not _missing_cost(i)]
+        return eur(sum(known), 2) if known or not items else "—"
+
+    old = [i for i in rows if (_stock_age(i, today) or 0) >= 30]
+    missing = [i for i in rows if _missing_cost(i)]
+    groups = {"tous": (rows, "Achats connus" if sold else "Capital en stock", cost(rows))}
+    if not sold:
+        groups["ancien"] = (old, "En stock depuis 30 j ou plus", cost(old))
+    groups["inconnu"] = (missing, "Prix d’achat à compléter", str(len(missing)))
+    view = q.get("vue", "tous")
+    if view not in groups:
+        view = "tous"
+    selected = groups[view][0]
+    sorts = {"recent": "Plus récents", "ancien": "Plus anciens", "achat": "Prix d’achat décroissant", "nom": "Nom A → Z"}
+    order = q.get("tri", "recent")
+    if order == "ancien":
+        selected.sort(key=lambda i: i["sold_at"] if sold and i["sold_at"] else i["added_at"])
+    elif order == "achat":
+        selected.sort(key=lambda i: -1 if _missing_cost(i) else i["buy_price"], reverse=True)
+    elif order == "nom":
+        selected.sort(key=lambda i: _stock_text(i["name"]))
+
+    options = "".join(f'<option value="{k}" {"selected" if k == order else ""}>{v}</option>' for k, v in sorts.items())
+    chips = "".join(f'<button class="chipf {"on" if k == status else ""}" type="submit" name="statut" '
+                    f'value="{k}" aria-pressed="{str(k == status).lower()}">{v}</button>' for k, v in statuses.items())
+    cards = "".join(f'<button type="submit" name="vue" value="{k}" aria-pressed="{str(k == view).lower()}">'
+                    f'<span>{label}</span><strong>{value}</strong>'
+                    f'<span>{len(items)} article{"s" if len(items) != 1 else ""}</span></button>'
+                    for k, (items, label, value) in groups.items())
+    # Each submitter replaces one filter. Keep the others without duplicate query parameters.
+    fields = f'<input type="hidden" name="tab" value="stock">'
+    current = f'<input type="hidden" name="statut" value="{status}">'
+    active = f'<input type="hidden" name="vue" value="{view}">'
+    query = f'<input type="hidden" name="q" value="{esc(search)}"><input type="hidden" name="tri" value="{esc(order)}">'
+    table = _items_table(selected, "Aucun article pour cette sélection.", today)
+    return f"""<form class="stock-tools" method="get">{fields}{current}{active}
+      <input type="search" name="q" value="{esc(search)}" aria-label="Article ou note" placeholder="Rechercher un article ou une note…">
+      <select name="tri" aria-label="Tri" onchange="this.form.submit()">{options}</select>
+      <button class="btn" type="submit">Rechercher</button><a class="mute" href="/dashboard?tab=stock">Réinitialiser</a></form>
+      <form class="stock-tools" method="get">{fields}{query}{active}{chips}</form>
+      <form class="stock-cards" method="get">{fields}{query}{current}{cards}</form>
+      <p class="hint">Montants calculés sur les prix d’achat connus, hors frais et boosts. L’ancienneté part de la date d’entrée au carnet.</p>
+      {table}"""
 
 
 def tab_ventes(con, q):
@@ -296,6 +371,18 @@ if(s.disabled)setTimeout(poll,3000);}})();
 
 
 CSS = """
+.stock-tools,.stock-cards{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:0 0 14px}
+.stock-tools input,.stock-tools select{width:auto;min-width:0;max-width:100%;margin:0}
+.stock-tools input[type=search]{flex:1 1 270px}
+.stock-cards{align-items:stretch}
+.stock-cards button{flex:1 1 190px;background:#171b23;color:var(--mute);border:1px solid var(--line);border-radius:14px;padding:14px;text-align:left;font:inherit;cursor:pointer}
+.stock-cards button:hover,.stock-cards button[aria-pressed=true]{border-color:var(--acc)}
+.stock-cards button[aria-pressed=true]{background:#222833;box-shadow:inset 4px 0 var(--acc)}
+.stock-cards strong{display:block;color:white;font-size:22px;margin:5px 0;font-variant-numeric:tabular-nums}
+.stock-cards span{font-size:13px}
+.stock-old{color:#ffc579;font-weight:600}
+@media(max-width:540px){.stock-cards button{display:grid;grid-template-columns:1fr auto;align-items:center;flex-basis:100%;padding:10px 14px}.stock-cards strong{grid-column:2;grid-row:1/3;font-size:18px}}
+
 /* --- Tableau de bord / carnet --- */
 .kpi b.pos,td.pos{color:var(--gok)}.kpi b.neg,td.neg{color:var(--red)}
 .dtabs{display:flex;gap:4px;overflow-x:auto;border-bottom:1px solid var(--line);margin:0 0 18px}
