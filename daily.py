@@ -17,8 +17,12 @@ def money(items):
     return eur(sum(values), 2) if values or not items else "—"
 
 
-def link(path, title, detail, external=False):
+def link(path, title, detail, external=False, photo=None, highlight=""):
     target = ' target="_blank" rel="noopener noreferrer"' if external else ""
+    if photo or highlight:
+        img = (f'<img src="{esc(photo)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">' if photo else "")
+        return (f'<a class="day-photo" href="{esc(path)}"{target}>{img}<div><b>{esc(title)}</b>'
+                f'<strong>{esc(highlight)}</strong><span>{esc(detail)}</span></div></a>')
     return (f'<a href="{esc(path)}"{target}><b>{esc(title)}</b>'
             f'<span>{esc(detail)}</span></a>')
 
@@ -88,11 +92,11 @@ def deals(rows, now, preferred=()):
         action = "Dans ton budget" if fits else "Négocier à "+eur(a["cap"],2)+" max."
         minutes = int((now-stamp)//60)
         age = f"{minutes} min" if minutes < 60 else f"{minutes//60} h"
-        detail = (f"{action} · prix {eur(row['price'],2)} · marge prudente {eur(a['downside'],2)} "
+        detail = (f"Marge prudente {eur(a['downside'],2)} "
                   f"· {row['n']} ventes comparables · vu il y a {age}")
         if familiar:
             detail += " · marque rentable dans ton carnet"
-        result.append(link(url, row["title"] or row["brand"] or "Voir l’annonce",detail,True))
+        result.append(link(url, row["title"] or row["brand"] or "Voir l’annonce",detail,True, row.get("photo"), eur(row["price"],2)+" · "+action))
     return ''.join(result) or '<span>Aucune annonce récente ne réunit tes critères et assez de ventes comparables.</span>'
 
 
@@ -114,9 +118,10 @@ def discoveries(rows):
     for r in rows:
         if not r["recent"]:
             continue
-        label = f"{r['sold']} ventes · {r['sellers']} vendeurs · médiane {eur(r['price'],2)}"
-        label += (" · simulation d’achat à " + eur(r["buy"],2)) if r["buy"] else " · à observer"
-        picks.append(link(url(r["brand"]), r["name"], label))
+        label = f"{r['sold']} ventes · {r['sellers']} vendeurs"
+        photo = next((x["photo"] for x in r.get("examples",[]) if x.get("photo")),None)
+        picks.append(link(url(r["brand"]), r["name"], label, photo=photo,
+                          highlight="Médiane "+eur(r["price"],2)+(" · achat simulé "+eur(r["buy"],2) if r["buy"] else " · à observer")))
         if len(picks) == 3:
             break
     return "".join(picks)

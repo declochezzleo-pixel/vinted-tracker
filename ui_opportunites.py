@@ -181,12 +181,15 @@ function proof(r){
    (r.via.length?' · Repérée via '+esc(r.via.join(', ')):'')+'</div><div class="nf-examples">'+items+'</div>'+
    '<a target="_blank" rel="noopener" href="'+esc(r.vinted)+'">Voir la recherche sur Vinted ↗</a></div>';
 }
-function metric(value,title){return '<div><b>'+value+'</b><small>'+title+'</small></div>'}
+function metric(value,title,ratio){
+ const meter=ratio==null?'':'<div class="nf-meter" aria-hidden="true"><i style="width:'+Math.min(100,ratio*100)+'%"></i></div>';
+ return '<div><b>'+value+'</b><small>'+title+'</small>'+meter+'</div>';
+}
 function card(indices,i){
  const r=rows[i], active=r.stage==='interest', pin=saved.has(key(r));
  const metrics=active?
    metric(fmt.format(r.favs),'Favoris en médiane')+metric(eur(r.price),'Prix affiché médian')+metric(r.sellers,'Vendeurs'):
-   metric(r.sold+' sur '+r.closed,r.buy?'Vendues en 48 h · '+Math.round(r.rate*100)+' %':'Annonces vendues')+
+   metric(r.sold+' sur '+r.closed,r.buy?'Vendues en 48 h · '+Math.round(r.rate*100)+' %':'Annonces vendues',r.closed?r.sold/r.closed:null)+
    metric(eur(r.price),'Prix médian avant vente')+(r.buy?metric(eur(r.buy),'Achat maximum'):metric(duration(r.days*24),'Délai médian'));
  const categories=indices.length<2?'<div class="nf-what">'+esc(label(r))+'</div>':
    '<select class="nf-category" aria-label="Autres pièces de '+esc(r.brand)+'">'+indices.map(k=>'<option value="'+k+'" '+(k===i?'selected':'')+'>'+esc(label(rows[k]))+'</option>').join('')+'</select>';

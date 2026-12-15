@@ -1332,13 +1332,17 @@ th.n,td.n{text-align:right}
 @media(max-width:1100px){.two,.home-panels{grid-template-columns:1fr}}
 @media(max-width:900px){
   .app{display:block}
-  body>.app>aside.masthead{position:sticky;top:0;z-index:30;height:auto;flex-direction:row;align-items:center;gap:4px;
-    overflow-x:auto;padding:8px 10px}
-  .masthead .logo{padding:0 6px 0 0;min-height:0;border:0;font-size:0;gap:0}
-  .masthead .navg,.masthead .side-foot{display:none}
-  .masthead .primary-nav{flex-direction:row;gap:2px}
-  .masthead .nav{white-space:nowrap;flex:none;padding:7px 10px}
-  .workspace-head{position:static;min-height:46px;padding:6px 14px}
+  body>.app>aside.masthead{position:sticky;top:0;z-index:30;height:56px;flex-direction:row;align-items:center;
+    justify-content:space-between;overflow:visible;padding:8px 14px;border-bottom:1px solid var(--line)}
+  .masthead .logo{padding:0;min-height:0;border:0}
+  .masthead .side-foot,.workspace-head{display:none}
+  .masthead .primary-nav{display:none;position:absolute;top:100%;left:0;right:0;background:#fff;
+    padding:0 12px 16px;max-height:calc(100dvh - 60px);overflow:auto;border-bottom:1px solid var(--line);box-shadow:0 12px 24px #1918331a}
+  #menu-mobile[aria-expanded=true]+.primary-nav{display:flex}
+  .masthead .nav{padding:10px;font-size:15px}
+  .masthead .quick-add{margin-left:auto;margin-right:6px}
+  main .otabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin}
+  main .otabs a{white-space:nowrap;margin:0;padding:9px 10px;font-size:13px}
   main{padding:20px 14px 48px}
 }
 @media(max-width:640px){
@@ -1353,6 +1357,47 @@ th.n,td.n{text-align:right}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 """
 CSS += UX.CSS
+CSS += """
+@media(min-width:901px){#menu-mobile,.masthead .quick-add{display:none}}
+.masthead .navg{text-transform:uppercase;letter-spacing:.1em;font-size:10px}
+.masthead .nav .t{display:flex;align-items:center;gap:9px;padding-left:4px}
+.masthead .nav .t .t{border:0;padding:0}
+.masthead .nav .t svg{width:17px;height:17px;flex:none}
+.masthead .nav:not(.sub){min-height:40px}
+main .btn.pri{background:#5546bb;border-color:#5546bb}
+main .btn.pri:hover{background:#403590}
+main .briefing .kpi.hl{background:#47399c;border-color:#47399c}
+main .briefing .kpi.hl>*{color:white}
+main .briefing .kpi.hl small{color:#eeedff}
+main .briefing .kpi{padding:18px 14px}
+main .briefing .kpi:last-child{background:#fff7ec;border-color:#f1ddbd}
+main .briefing .kpi:last-child b{color:#965016}
+main .daily-links .day-photo{display:flex;gap:12px;align-items:center;padding:10px;background:white}
+main .daily-links .day-photo:hover{background:var(--bs)}
+.day-photo img{width:76px;height:94px;object-fit:cover;border-radius:6px;flex:none}
+#daily-rising>span{grid-column:1/-1}
+main .daily-links .day-photo b{font-size:15px;line-height:1.25;color:var(--ink)}
+main .daily-links .day-photo span{display:block}
+main .daily-links .day-photo strong{color:var(--acc2);display:block}
+#finder .nf-metrics>div:first-child b{color:#166849}
+#finder .nf-meter{height:5px;width:86%;background:#e8ebee;margin-top:8px;border-radius:3px;overflow:hidden}
+#finder .nf-meter i{display:block;background:#249872;height:100%}
+@media(max-width:640px){main .briefing .kpi{padding:10px}main .briefing .kpi b{font-size:20px}}
+"""
+
+
+def nav_icon(key):
+    paths = {
+        "Accueil":"M3 10 12 3l9 7v11h-7v-7h-4v7H3Z",
+        "Flux direct":"M2 12h5l3-9 4 18 3-9h5",
+        "Filtres":"M3 5h18l-7 8v6l-4 2v-8Z",
+        "Marques de niche":"M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3Z",
+        "Opportunités":"M3 20V4m0 16h18M6 15l5-6 4 3 6-8m-6 0h6v6",
+        "Carnet de revente":"M5 3h15v18H5zM9 3v18M3 8h4m-4 8h4",
+        "Achat automatique":"M14 2 4 14h7l-1 8 10-12h-7Z",
+        "Réglages":"M3 7h3m4 0h11M3 17h11m4 0h3M6 5h4v4H6zm8 10h4v4h-4z"}
+    return f'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true"><path d="{paths[key]}"/></svg>'
+
 
 
 
@@ -1379,18 +1424,20 @@ def layout(con, active, title, body, msg="", kind="ok"):
 <style>{CSS}</style></head><body><div class="app">
 <aside class="masthead">
   <a class="logo" href="/"><img class="mark" src="/assets/logo-tracker.webp" width="34" height="34" alt="">Vinted Tracker</a>
-  <nav class="primary-nav" aria-label="Navigation principale">
+  <a class="btn pri quick-add" href="/filters/new">+ Filtre</a>
+  <button type="button" class="btn" aria-controls="primary" aria-expanded="false" id="menu-mobile">Menu ☰</button>
+  <nav id="primary" class="primary-nav" aria-label="Navigation principale">
   <div class="navg">Surveiller</div>
-  <a class="nav {'on' if active == '__home' or active in tnames else ''}" href="/"><span class="t">Accueil</span></a>
-  <a class="nav {'on' if active == '__feed' else ''}" href="/feed"><span class="t">Flux direct</span><span class="hdot {L.health()[0]}" id="hdot" title="{esc(L.health()[1])}"></span></a>
-  <a class="nav {'on' if active in ('__filters', '__new') else ''}" href="/filters"><span class="t">Filtres</span><span class="n">{len(trackers)}</span></a>
+  <a class="nav {'on' if active == '__home' or active in tnames else ''}" href="/"><span class="t">{nav_icon('Accueil')}Accueil</span></a>
+  <a class="nav {'on' if active == '__feed' else ''}" href="/feed"><span class="t">{nav_icon('Flux direct')}Flux direct</span><span class="hdot {L.health()[0]}" id="hdot" title="{esc(L.health()[1])}"></span></a>
+  <a class="nav {'on' if active in ('__filters', '__new') else ''}" href="/filters"><span class="t">{nav_icon('Filtres')}Filtres</span><span class="n">{len(trackers)}</span></a>
   <div class="navg">Trouver</div>
-  <a class="nav {'on' if active == '__niches' else ''}" href="/opportunities/niches"><span class="t">Marques de niche</span></a>
+  <a class="nav {'on' if active == '__niches' else ''}" href="/opportunities/niches"><span class="t">{nav_icon('Marques de niche')}<span class="t">Marques de niche</span></span></a>
   {opp_nav(active)}
   <div class="navg">Acheter et revendre</div>
-  <a class="nav {'on' if active == '__dashboard' else ''}" href="/dashboard"><span class="t">Carnet de revente</span></a>
-  <a class="nav {'on' if active == '__purchase' else ''}" href="/purchase"><span class="t">Achat automatique</span></a>
-  <a class="nav {'on' if active == '__settings' else ''}" href="/settings"><span class="t">Réglages</span></a>
+  <a class="nav {'on' if active == '__dashboard' else ''}" href="/dashboard"><span class="t">{nav_icon('Carnet de revente')}Carnet de revente</span></a>
+  <a class="nav {'on' if active == '__purchase' else ''}" href="/purchase"><span class="t">{nav_icon('Achat automatique')}Achat automatique</span></a>
+  <a class="nav {'on' if active == '__settings' else ''}" href="/settings"><span class="t">{nav_icon('Réglages')}Réglages</span></a>
   </nav>
   <div class="side-foot">
     <div class="st"><span class="dot {'on' if running else ''}" id="dot"></span><span id="stxt">{esc(stxt)}</span></div>
@@ -1403,6 +1450,13 @@ def layout(con, active, title, body, msg="", kind="ok"):
   <main>{banner}{body}</main>
 </div></div>
 <script>
+const mobileMenu=document.getElementById('menu-mobile');
+function showMenu(open){{mobileMenu.setAttribute('aria-expanded',String(open));mobileMenu.textContent=open?'Fermer ×':'Menu ☰'}}
+mobileMenu.onclick=()=>showMenu(mobileMenu.getAttribute('aria-expanded')!=='true');
+document.addEventListener('keydown',ev=>{{if(ev.key==='Escape'&&mobileMenu.getAttribute('aria-expanded')==='true'){{showMenu(false);mobileMenu.focus()}}}});
+document.addEventListener('click',ev=>{{if(!ev.target.closest('.masthead'))showMenu(false)}});
+const selectedTab=document.querySelector('.otabs a.on');
+if(selectedTab)selectedTab.parentElement.scrollLeft=Math.max(0,selectedTab.offsetLeft-selectedTab.parentElement.offsetWidth/2);
 let wasRunning={str(running).lower()};
 let stateBusy=false;
 async function poll(){{if(stateBusy||document.hidden)return;
@@ -1431,7 +1485,7 @@ def opp_nav(active):
     links = "".join(f'<a class="nav sub {"on" if k == cur else ""}" href="{h}" {"aria-current=page" if k == cur else ""}>'
                     f'<span class="t">{esc(t)}</span></a>' for k, t, h in UX.SUBPAGES)
     return (f'<details class="navgrp" id="navopp" {"open" if cur else ""}><summary class="nav {"on" if cur else ""}">'
-            f'<span class="t">Opportunités</span></summary>{links}</details>'
+            f'<span class="t">{nav_icon("Opportunités")}Opportunités</span></summary>{links}</details>'
             '<script>(()=>{const d=document.getElementById("navopp");if(!d.open&&localStorage.getItem("vt-navopp")==="1")d.open=true;'
             'd.addEventListener("toggle",()=>localStorage.setItem("vt-navopp",d.open?"1":"0"));})();</script>')
 
