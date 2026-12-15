@@ -81,7 +81,7 @@ def _records(con, cfg, mine, big, now):
     records = {}
     monitored = set()
     for r in con.execute("""SELECT p.id,b.name AS brand,b.brand_id,p.catalog_id,p.title,p.price,
-                p.first_seen,p.status,p.sold_at,p.checked_at,p.seller_id,p.photo,p.favs,p.url
+                p.first_seen,p.status,p.sold_at,p.checked_at,p.seller_id,p.photo,p.favs,p.url,p.size,p.condition,p.shade
             FROM pep_items p JOIN pep_brands b ON b.key=p.brand_key
             WHERE p.first_seen>=? AND b.status IN ('observation','reference','candidat','grand_public')
             AND p.currency='EUR'""", (since,)):
@@ -99,7 +99,7 @@ def _records(con, cfg, mine, big, now):
         chunk = names[start:start+900]
         for r in con.execute(f"""SELECT id,brand,brand_id,catalog_id,title,price,first_seen,
                 status,sold_at,max(coalesce(last_checked,''),coalesce(last_seen,'')) AS checked_at,
-                seller_id,photo,favs,url FROM items
+                seller_id,photo,favs,url,size,condition,shade FROM items
                 WHERE brand COLLATE NOCASE IN ({','.join('?'*len(chunk))}) AND currency='EUR'""", chunk):
             prev = records.get(r["id"])
             if prev is None:
@@ -139,6 +139,28 @@ def links(n):
     if n["buy"]:
         vt["price_to"] = form["niche_max"] = n["buy"]
     return "/filters/new?" + urlencode(form), "https://www.vinted.fr/catalog?" + urlencode(vt)
+
+
+def signals(complete, priced, now):
+    # Two equal cohorts. Each listing had its entire 48h observation window.
+    rates = []
+    for offset in (0, 7):
+        end = now - WINDOW - timedelta(days=offset)
+        cohort = [r for r in complete if end - timedelta(days=7) < r["start"] <= end]
+        if len(cohort) >= 10 and sum(r["covered"] for r in cohort) >= .7 * len(cohort):
+            rates.append(sum(r["hours"] is not None for r in cohort) / len(cohort))
+    trend = round(100 * (rates[0] - rates[1])) if len(rates) == 2 else None
+    dimensions = []
+    for field, label in (("size","Taille"), ("condition","État"), ("shade","Couleur")):
+        groups = defaultdict(list)
+        for r in priced:
+            value = r.get(field)
+            if value:
+                groups[value].append(r["price"])
+        for value, prices in sorted(groups.items(), key=lambda pair:-len(pair[1]))[:3]:
+            if len(prices) >= 3:
+                dimensions.append([label, value, len(prices), median(prices)])
+    return dict(trend=trend, dimensions=dimensions)
 
 
 def _group(rs, now, cfg, measured):
@@ -200,7 +222,7 @@ def _group(rs, now, cfg, measured):
     return dict(stage=stage, sold=len(sold) if stage != "interest" else 0, closed=len(sample),
                 rate=fast_rate if confident else None, days=days if stage != "interest" else None,
                 resale=typical if stage != "interest" else None, price=typical, prudent=prudent, buy=buy,
-                score=score, checked=checked, mature=n, sellers=len(sellers), favs=favs,
+                score=score, signals=signals(complete, priced, now), checked=checked, mature=n, sellers=len(sellers), favs=favs,
                 photo=next((r["photo"] for r in evidence if r["photo"]), None),
                 examples=[{k: r[k] for k in ("id","title","price","photo","hours","sold_at","favs")} for r in evidence[:6]])
 
@@ -222,6 +244,10 @@ def rank(con, cfg, mine, big, now=None):
         sig = signature(r)
         if not sig:
             continue
+        if not r.get("shade"):
+            color = re.search(r"\b(noir|bleu|blanc|beige|gris|vert|rouge|marron|kaki|rose|violet|bordeaux|camel|orange|écru)\b", (r["title"] or "").casefold())
+            if color:
+                r["shade"] = color.group(1) + " (titre)"
         r["start"] = start
         r["hours"] = (sold - start).total_seconds() / 3600 if sold and sold - start <= WINDOW else None
         r["covered"] = bool(sold or r["status"] == "gone" or (r["checked_at"] or "") >= T.iso(start + WINDOW))

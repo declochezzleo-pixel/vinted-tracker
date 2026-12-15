@@ -50,6 +50,14 @@ BOOST_BASE = 55.0
 
 def ensure(con):
     con.executescript(SCHEMA)
+    columns = {r[1] for r in con.execute("PRAGMA table_info(carnet_items)")}
+    for field in ("brand", "category"):
+        if field not in columns:
+            try:
+                con.execute(f"ALTER TABLE carnet_items ADD COLUMN {field} TEXT")
+            except Exception:
+                if field not in {r[1] for r in con.execute("PRAGMA table_info(carnet_items)")}:
+                    raise
 
 
 def today():
@@ -134,6 +142,9 @@ def save_item(con, data, item_id=None):
            "boost_mode": data.get("boost_mode") if data.get("boost_mode") in ("estime", "reel", "aucun") else "estime",
            "boost_paid": num(data.get("boost_paid")), "note": (data.get("note") or "").strip()[:500] or None,
            "updated_at": T.iso(T.now())}
+    for field in ("brand", "category"):
+        if field in data:
+            row[field] = (data.get(field) or "").strip()[:80] or None
     if item_id:
         sets = ", ".join(f"{k}=?" for k in row)
         con.execute(f"UPDATE carnet_items SET {sets} WHERE id=?", (*row.values(), item_id))
@@ -255,7 +266,7 @@ def months(con, n=12):
 # ---------------------------------------------------------------- sauvegardes
 
 FIELDS = ["id", "name", "buy_price", "buy_unknown", "sale_price", "status", "added_at", "sold_at", "fees",
-          "boost_mode", "boost_paid", "note"]
+          "boost_mode", "boost_paid", "note", "brand", "category"]
 
 
 def export_json(con):
@@ -267,12 +278,12 @@ def export_csv(con):
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
     w.writerow(["Article", "Prix d'achat", "Prix d'achat inconnu", "Prix de vente", "Statut", "Date d'entrée",
-                "Date de vente", "Frais", "Boost", "Bénéfice"])
+                "Date de vente", "Frais", "Boost", "Bénéfice", "Marque", "Catégorie"])
     for i in items(con):
         p = profit(i)
         w.writerow([i["name"], i["buy_price"] if i["buy_price"] is not None else "", "oui" if i["buy_unknown"] else "",
                     i["sale_price"] if i["sale_price"] is not None else "", STATUSES[i["status"]], i["added_at"],
-                    i["sold_at"] or "", i["fees"], boost_cost(i), "" if p is None else p])
+                    i["sold_at"] or "", i["fees"], boost_cost(i), "" if p is None else p, i["brand"], i["category"]])
     return ("﻿" + buf.getvalue()).encode("utf-8")   # BOM : accents corrects dans Excel
 
 
@@ -301,7 +312,7 @@ def _import_row(con, d):
         "added_at": _pick(d, "added_at", "date_entree", "dateEntree", "createdAt", "Date d'entrée", "date"),
         "sold_at": _pick(d, "sold_at", "date_vente", "dateVente", "soldAt", "Date de vente"),
         "fees": _pick(d, "fees", "frais"), "boost_mode": _pick(d, "boost_mode", "boostMode"),
-        "boost_paid": _pick(d, "boost_paid", "boostPaid", "boostCost", "boost"), "note": _pick(d, "note", "notes")})
+        "boost_paid": _pick(d, "boost_paid", "boostPaid", "boostCost", "boost"), "brand": _pick(d, "brand", "marque"), "category": _pick(d, "category", "catégorie"), "note": _pick(d, "note", "notes")})
     return True
 
 

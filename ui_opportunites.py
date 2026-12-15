@@ -168,7 +168,12 @@ function proof(r){
    'Les montants correspondent au dernier prix affiché avant détection de la vente.';
  const items=r.examples.map(x=>'<a target="_blank" rel="noopener" href="https://www.vinted.fr/items/'+Number(x.id)+'">'+image(x.photo)+
    '<span>'+esc(x.title)+'<small>'+eur(x.price)+' · '+(active?fmt.format(x.favs||0)+' favoris':'vente détectée en '+duration(x.hours)+' · '+esc(x.sold_at.slice(0,10).split('-').reverse().join('/')) )+'</small></span></a>').join('');
- return '<div class="nf-proof" hidden><p>'+text+'</p>'+
+ const dims=(r.signals?.dimensions||[]).map(([field,value,n,p])=>esc(field)+' '+esc(value)+' · '+n+' ventes à '+eur(p)+' en médiane').join('<br>');
+ const trend=r.signals?.trend;
+ const change=trend==null?'Tendance indisponible faute de recul.':'Ventes en 48 h · '+(trend>0?'+':'')+trend+' points sur deux semaines successives (au moins 10 annonces et 70 % de suivi par semaine).';
+ return '<div class="nf-proof" hidden><p>'+text+'</p><p>'+change+'</p>'+
+   (dims?'<p>'+dims+'</p>':'')+
+   (r.buy?'<p>Score de rotation sur 100 fondé sur la borne basse du taux de vente, la vitesse et la dispersion des prix. Ce score ne représente pas une probabilité.</p>':'')+
    '<div class="nf-small">'+r.sellers+' vendeurs dans l’échantillon'+(r.supply?' · '+fmt.format(r.supply)+' annonces de la marque au dernier relevé':'')+
    (r.via.length?' · Repérée via '+esc(r.via.join(', ')):'')+'</div><div class="nf-examples">'+items+'</div>'+
    '<a target="_blank" rel="noopener" href="'+esc(r.vinted)+'">Voir la recherche sur Vinted ↗</a></div>';
@@ -184,7 +189,7 @@ function card(indices,i){
    '<select class="nf-category" aria-label="Autres pièces de '+esc(r.brand)+'">'+indices.map(k=>'<option value="'+k+'" '+(k===i?'selected':'')+'>'+esc(label(rows[k]))+'</option>').join('')+'</select>';
  return '<article class="nf-line" data-id="'+i+'"><div class="nf-main">'+image(r.photo,'nf-photo')+
   '<div><div class="nf-name"><h3>'+esc(r.brand)+'</h3><button class="nf-save" aria-label="Favori '+esc(r.name)+'" aria-pressed="'+pin+'">'+(pin?'★':'☆')+'</button></div>'+
-  categories+'<div class="nf-small">'+(active?r.closed+' annonces actives':r.buy?'Délai médian de '+duration(r.days*24):r.sellers+' vendeurs observés')+'</div></div>'+
+  categories+'<div class="nf-small">'+(r.buy?'Score '+Math.round(r.score*100)+'/100 · '+(r.mature>=50&&r.checked>=.85*r.mature&&r.sold>=10?'Suivi étendu':'Suivi initial')+' · ':'')+(r.signals?.trend>=10?'En hausse +'+r.signals.trend+' pts · ':'')+(active?r.closed+' annonces actives':r.buy?'Délai médian de '+duration(r.days*24):r.sellers+' vendeurs observés')+'</div></div>'+
   '<div class="nf-metrics">'+metrics+'</div><div class="nf-actions"><a class="btn pri" href="'+esc(r.create)+'">Préparer un filtre</a>'+
   '<a class="btn nf-cat" href="/opportunities/categories?kind='+encodeURIComponent(r.type)+'" title="Comment se vend cette catégorie, et ses autres marques">Catégorie '+esc(r.type)+'</a>'+
   '<button class="btn nf-show" aria-expanded="false">'+(active?'Voir les pièces':'Voir les ventes')+'</button></div></div>'+proof(r)+'</article>';

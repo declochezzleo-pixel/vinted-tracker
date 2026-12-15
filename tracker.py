@@ -209,6 +209,7 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE INDEX IF NOT EXISTS idx_items_status ON items(status, last_checked);
 CREATE INDEX IF NOT EXISTS idx_items_sold_tracker ON items(tracker) WHERE status='sold';
 CREATE INDEX IF NOT EXISTS idx_items_tracker ON items(tracker);
+CREATE INDEX IF NOT EXISTS idx_repost_seller ON items(seller_id,first_seen) WHERE status IN ('gone','hidden','unsold');
 """
 
 
@@ -287,7 +288,7 @@ CREATE TABLE IF NOT EXISTS ref_labels (        -- identifiants Vinted ↔ libell
 
 def migrate_filters(con, cols, tcols):
     """Colonnes « filtres d'achat » : ajoutées sans toucher aux données existantes (valeurs par défaut neutres)."""
-    for col, typ in (("brand_id", "INTEGER"), ("size_id", "INTEGER"), ("catalog_id", "INTEGER")):
+    for col, typ in (("brand_id", "INTEGER"), ("size_id", "INTEGER"), ("catalog_id", "INTEGER"), ("published_epoch", "REAL"), ("shade", "TEXT")):
         if col not in cols:
             try:
                 con.execute(f"ALTER TABLE items ADD COLUMN {col} {typ}")
@@ -532,6 +533,28 @@ def retry_after(r, now=None):
 CONDITIONS = ("neuf", "très bon", "tres bon", "bon état", "satisfaisant", "new", "very good", "good", "satisfactory")
 
 
+def publication_epoch(it):
+    for field in ("published_at", "created_at_ts", "created_at"):
+        raw = it.get(field)
+        if not raw:
+            continue
+        try:
+            if isinstance(raw, str) and "T" in raw:
+                stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                if not stamp.tzinfo:
+                    continue
+                value = stamp.timestamp()
+            else:
+                value = float(raw)
+                if value > 1e12:
+                    value /= 1000
+            if 1e9 < value <= time.time():
+                return value
+        except (ValueError, TypeError, OverflowError, OSError):
+            continue
+    return None
+
+
 def parse_item(it, base):
     price = it.get("price")
     currency = it.get("currency")
@@ -597,6 +620,8 @@ def parse_item(it, base):
         "seller_login": user.get("login"),
         "business": (1 if (user.get("business") or it.get("is_business_user")) else 0) if user or "is_business_user" in it else None,
         "brand_id": brand_id, "size_id": size_id, "catalog_id": catalog_id,
+        "published_epoch": publication_epoch(it),
+        "shade": next((it[k][:60] for k in ("color", "colour", "color_title") if isinstance(it.get(k), str)), None),
     }
 
 
@@ -616,6 +641,9 @@ def insert_item(con, tracker, domain, d, stamp, live=False):
         con.execute("UPDATE items SET brand_id=?, size_id=?, catalog_id=? WHERE id=? AND tracker=?",
                     (d.get("brand_id"), d.get("size_id"), d.get("catalog_id"), d["id"], tracker))
         learn_labels(con, d)
+    if cur.rowcount == 1 and (d.get("published_epoch") or d.get("shade")):
+        con.execute("UPDATE items SET published_epoch=?,shade=? WHERE id=? AND tracker=?",
+                    (d.get("published_epoch"), d.get("shade"), d["id"], tracker))
     if live and cur.rowcount == 1:
         mark_live(con, d["id"], tracker)
     return cur.rowcount == 1

@@ -145,7 +145,8 @@ CREATE INDEX IF NOT EXISTS idx_pep_items_check ON pep_items(status, checked_at);
 CREATE INDEX IF NOT EXISTS idx_seller_brands_brand ON seller_brands(brand_key);
 """
 
-COLONNES = (("pep_brands", "source_query", "TEXT"), ("pep_items", "catalog_id", "INTEGER"),
+COLONNES = (("pep_items", "size", "TEXT"), ("pep_items", "condition", "TEXT"), ("pep_items", "shade", "TEXT"),
+            ("pep_brands", "source_query", "TEXT"), ("pep_items", "catalog_id", "INTEGER"),
             ("pep_brands", "reason", "TEXT"),              # raison d'une exclusion, affichée
             ("pep_brands", "lookup_at", "TEXT"),           # vérification dans le catalogue officiel
             ("pep_brands", "favourites", "INTEGER"),       # favoris de la marque sur Vinted
@@ -600,9 +601,10 @@ def _parse(items, v):
 
 def _track(con, key, d, stamp):
     cur = con.execute("""INSERT OR IGNORE INTO pep_items (id, brand_key, title, price, favs, url, first_seen, catalog_id,
-                         seller_id, nwt, photo, currency) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                         seller_id, nwt, photo, currency, size, condition, shade) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                       (d["id"], key, d["title"], d["price"], d["favs"], d["url"], stamp, d.get("catalog_id"),
-                       d.get("seller_id"), 1 if d.get("nwt") else 0, d.get("photo"), d.get("currency") or "EUR"))
+                       d.get("seller_id"), 1 if d.get("nwt") else 0, d.get("photo"), d.get("currency") or "EUR",
+                       d.get("size"), d.get("condition"), d.get("shade")))
     if not cur.rowcount and d.get("favs") is not None:
         con.execute("UPDATE pep_items SET favs=? WHERE id=?", (d["favs"], d["id"]))
     return cur.rowcount

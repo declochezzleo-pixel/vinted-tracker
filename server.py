@@ -1564,6 +1564,57 @@ M.style.display=L.length>lim?'':'none';}}
 M.onclick=()=>{{lim+=24;draw();}};draw();}})();</script>"""
 
 
+def market_advice(cfg, item, sales):
+    # Use the same price basis as niches. Never turn a listing into a purchase.
+    if len(sales) < 3 or item.get("currency") != "EUR" or not item.get("price"):
+        return {}
+    prices = sorted(s["price"] for s in sales)
+    resale = statistics.median(prices)
+    lower = prices[(len(prices)-1)//4]
+    upper = prices[3*(len(prices)-1)//4]
+    shipping = max(0, float(cfg.get("niche_livraison_eur", 0)))
+    price = item["price"]
+    paid = item.get("total") or price * (1 + cfg.get("frais_protection_pct", 5)/100) + cfg.get("frais_protection_fixe", .7)
+    paid = max(price, paid) + shipping
+    cap = min(price, N.buy_limit(lower, cfg))
+    spread = (upper-lower)/resale
+    quality = "limité" if len(prices)<5 or spread>.6 else "étendu" if len(prices)>=10 and spread<=.3 else "intermédiaire"
+    return dict(cap=cap, downside=round(lower-paid,2), resale=resale, gain=round(resale-paid,2), quality=quality, shipping=shipping,
+                roi=round(100*(resale-paid)/paid,1), floor=lower, estimated=not item.get("total"))
+
+
+def listing_insight(con, cfg, item_id):
+    rows = con.execute("""SELECT * FROM items WHERE id=? ORDER BY first_seen DESC""", (item_id,))
+    best = None
+    for row in rows:
+        item = dict(row)
+        sales = L.comparable_sales(con, row["tracker"], row["brand"], row["title"], item_id)
+        if best is None or len(sales) > best["count"]:
+            best = dict(title=row["title"], brand=row["brand"], category=L.product(row["title"],row["brand"]),
+                        price=row["price"], currency=row["currency"], status=row["status"], count=len(sales),
+                        advice=market_advice(cfg,item,sales),
+                        examples=[{k:s.get(k) for k in ("title","price","sold_at","size","condition")} for s in sales[:5]])
+    return best or {}
+
+
+def repost_ids(con, rows):
+    # Only flag an earlier, unavailable listing by the same seller, never two active sizes.
+    sellers = {r["seller_id"] for r in rows if r["seller_id"]}
+    if not sellers:
+        return set()
+    marks = ",".join("?" for _ in sellers)
+    older = con.execute(f"""SELECT id,seller_id,title,size,first_seen FROM items
+        WHERE seller_id IN ({marks}) AND status IN ('gone','hidden','unsold')
+        AND first_seen>=?""", (*sellers, T.iso(T.now()-timedelta(days=60))))
+    def key(r):
+        return r["seller_id"], " ".join((r["title"] or "").casefold().split()), r["size"]
+    groups = collections.defaultdict(list)
+    for old in older:
+        groups[key(old)].append(old)
+    return {r["id"] for r in rows if r["title"] and r["size"] and any(
+        o["id"] != r["id"] and o["first_seen"] < r["first_seen"] for o in groups[key(r)])}
+
+
 def feed_rows(con, cfg, after=0, limit=80):
     # Historique récent en tête au chargement ; nouveautés dans l'ordre au polling.
     order = "ASC" if after else "DESC"
@@ -1572,6 +1623,7 @@ def feed_rows(con, cfg, after=0, limit=80):
            WHERE i.live_seen=1 AND i.live_seq>? ORDER BY i.live_seq """ + order + " LIMIT ?", (after, limit)).fetchall()
     seen_ids = set()
     out = []
+    repeats = repost_ids(con, rows)
     for r in rows:
         if r["id"] in seen_ids:  # anciennes bases : une même annonce publiée par deux filtres
             continue
@@ -1591,6 +1643,8 @@ def feed_rows(con, cfg, after=0, limit=80):
                     "url": r["url"], "photo": (photos[0] if photos else r["photo"]), "favs": r["favs"],
                     "seen": T.parse_iso(r["live_at"] or r["first_seen"]).timestamp(), "status": r["status"],
                     "est": est, "n": n, "scope": scope, "margin": margin, "deal": deal,
+                    "advice": market_advice(cfg,dict(r),sales), "repeat": r["id"] in repeats,
+                    "published": dict(r).get("published_epoch"),
                     "currency": r["currency"] or "EUR", "examples": sales[:5] if n else []})
     return out
 
@@ -1624,6 +1678,15 @@ def page_feed(con, cfg):
       <button class="btn" id="notifToggle" type="button" aria-pressed="true">Notifications : activées</button>
       <form method="post" action="/purchase/toggle" style="display:inline"><button class="btn" type="submit">Achat auto : {'activé' if cfg.get('purchase_enabled') else 'désactivé'}</button></form>
     </div>
+    <details class="card"><summary>Tri et alertes de marge</summary>
+      <div class="stock-tools">
+        <select id="vt-order" aria-label="Ordre du flux"><option value="recent">Plus récentes</option><option value="gain">Marge la plus élevée</option><option value="roi">Rendement le plus élevé</option></select>
+        <label>Marge mini (€) <input style="width:90px" type="number" step="0.01" min="0" id="vt-min"></label>
+        <label>Rendement mini (%) <input style="width:90px" type="number" min="0" id="vt-roi"></label>
+        <label class="chk"><input type="checkbox" id="vt-hide"> Masquer les republications possibles</label>
+      </div>
+      <p class="hint">Ces seuils filtrent la grille, le son et les notifications du navigateur sur cet onglet. Ils ne modifient ni les alertes macOS natives ni l’achat automatique. Vide les seuils pour revoir les annonces sans estimation.</p>
+    </details>
     <div class="dpills" id="dpills" hidden></div>
     <p class="hint" id="nhint"></p>
     <button class="btn pri" type="button" id="latest" hidden></button>
@@ -1664,6 +1727,16 @@ const eur=x=>x==null?'—':(Math.round(x*100)/100).toFixed(2).replace('.',',')+'
 const ago=t=>{{const s=Math.max(0,Date.now()/1000-t);if(s<60)return'il y a '+Math.round(s)+' s';if(s<3600)return'il y a '+Math.round(s/60)+' min';
 if(s<86400)return'il y a '+Math.round(s/3600)+' h';return'il y a '+Math.round(s/86400)+' j';}};
 try{{OD.checked=localStorage.getItem('od')==='1';}}catch(_){{}}
+const order=$('vt-order'),minGain=$('vt-min'),minRoi=$('vt-roi'),hideRepeat=$('vt-hide');
+const controls=[order,minGain,minRoi,hideRepeat];
+for(const el of controls){{
+ try{{const v=sessionStorage.getItem(el.id);if(v!==null){{if(el===hideRepeat)el.checked=v==='1';else el.value=v;}}}}catch{{}}
+ el.onchange=()=>{{try{{sessionStorage.setItem(el.id,el===hideRepeat?Number(el.checked):el.value)}}catch{{}}draw()}};
+}}
+function eligible(c){{
+ return !(hideRepeat.checked&&c.repeat)&&[minGain,minRoi].every((el,i)=>el.value===''||
+ (c.status==='active'&&c.advice?.gain!=null&&c.advice[i?'roi':'gain']>=el.valueAsNumber));
+}}
 function comparison(c){{
  if(c.currency!=='EUR')return '<div class="est">Estimation en euros indisponible</div>';
  const count=c.n===1?'1 vente comparable':c.n+' ventes comparables';
@@ -1672,12 +1745,15 @@ function comparison(c){{
    const info=[sale.size,sale.condition,sale.sold_at?.slice(0,10).split('-').reverse().join('/')].filter(Boolean).join(' · ');
    return `<li><div>${{e(sale.title)}}<small>${{e(info)}}</small></div><b>${{eur(sale.price)}}</b></li>`;
  }}).join('');
- const numbers=c.est==null?'<span>Estimation dès 3 ventes</span>':
+ const a=c.advice||{{}};
+ const numbers=a.gain==null?'<span>Estimation dès 3 ventes</span>':
    `<div>Revente <b>~${{eur(c.est)}}</b></div>
-    <div>Marge estimée <strong class="${{c.margin>=0?'pos':'neg'}}">${{c.margin>=0?'+':''}}${{eur(c.margin)}}</strong></div>`;
+    <div>Marge brute <strong class="${{a.gain>=0?'pos':'neg'}}">${{eur(a.gain)}} · ${{a.roi}} %</strong></div>
+    <div>${{a.cap<=0?'Objectif non atteint':a.cap>=c.price?'Dans le budget':'Négocier à '+eur(a.cap)+' max.'}} · suivi ${{e(a.quality)}}</div>`;
  return `<div class="est">${{numbers}}<details>
    <summary>${{count}}</summary>
-   <p>${{c.n>5?'5 dernières ventes. ':''}}Prix affichés avant la vente, dans ce filtre. Médiane sur 30 ventes maximum. Marge hors livraison.</p>
+   ${{a.gain!=null?'<p>Scénario prudent · revente à '+eur(a.floor)+' → marge brute '+eur(a.downside)+'. Offre maximale '+eur(a.cap)+'.</p>':''}}
+   <p>${{c.n>5?'5 dernières ventes. ':''}}Prix affichés avant la vente, dans ce filtre. Médiane sur 30 ventes maximum. Protection incluse, livraison ${{a.shipping?eur(a.shipping):'non déduite'}}, hors boost et autres frais. Plafond prudent calculé sur le quart inférieur des prix et limité au prix demandé.</p>
    <ul>${{rows}}</ul></details></div>`;
 }}
 function card(c){{
@@ -1692,14 +1768,14 @@ function card(c){{
  ${{c.deal?'<span class="chip d">Bonne affaire</span>':''}}</a>
  <div class="fb"><div class="ft" title="${{e(c.title)}}">${{e(c.title)}}</div>
  <div class="fp"><b>${{price}}</b>${{c.total&&c.currency==='EUR'?`<span>~${{eur(c.total)}} avec protection</span>`:''}}</div>
- <div class="tags">${{tags}}${{status?`<span style="color:var(--red)">${{status}}</span>`:''}}</div>
+ <div class="tags">${{tags}}${{c.repeat?'<span>Republication possible</span>':''}}${{c.published&&c.seen>=c.published?'<span title="Entre publication déclarée et détection">Détection '+Math.round(c.seen-c.published)+' s</span>':''}}${{status?`<span style="color:var(--red)">${{status}}</span>`:''}}</div>
  ${{comparison(c)}}</div><a class="buy" href="${{e(c.url)}}" target="_blank" rel="noopener">Voir sur Vinted ↗</a></article>`;
 }}
 const normalize=value=>value.toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g,'');
 const searchCache=new WeakMap();
 let words=[];
 function matches(c){{
- if(OD.checked&&!c.deal)return false;
+ if(!eligible(c)||(OD.checked&&!c.deal))return false;
  if(maxPrice.value!==''&&(c.price==null||c.currency!=='EUR'||c.price>maxPrice.valueAsNumber))return false;
  if(!words.length)return true;
  if(!searchCache.has(c))searchCache.set(c,normalize([c.title,c.brand,c.tracker,c.size,c.cond].join(' ')));
@@ -1713,7 +1789,9 @@ function updatePending(){{
 function draw(){{
  words=normalize(search.value).trim().split(/\\s+/).filter(Boolean);
  const visible=[];
- for(const item of D){{if(matches(item))visible.push(item);if(visible.length===150)break;}}
+ const priority=c=>c.status==='active'?(c.advice?.[order.value]??-Infinity):-Infinity;
+ const source=order.value==='recent'?D:D.slice().sort((a,b)=>priority(b)-priority(a)||b.rid-a.rid);
+ for(const item of source){{if(matches(item))visible.push(item);if(visible.length===150)break;}}
  F.innerHTML=visible.map(card).join('');
  E.style.display=visible.length?'none':'';
  E.textContent=D.length?'Aucune annonce ne correspond à cette sélection.':'En attente des premières annonces.';
@@ -1727,6 +1805,7 @@ function insertCard(c){{
    updatePending();
    return;
  }}
+ if(order.value!=='recent'){{draw();return;}}
  F.insertAdjacentHTML('afterbegin',card(c));
  if(F.childElementCount>150)F.lastElementChild.remove();
  E.style.display='none';
@@ -1759,7 +1838,7 @@ function sharedSeen(id){{try{{const a=JSON.parse(localStorage.getItem(SHARED)||'
  a.push(id);localStorage.setItem(SHARED,JSON.stringify(a.slice(-500)));}}catch(_){{}}return false;}}
 const exactUrl=u=>{{try{{const x=new URL(u);return x.protocol==='https:'&&/^(www\\.)?vinted\\.[a-z.]{{2,6}}$/.test(x.hostname)&&/^\\/items\\/\\d+/.test(x.pathname)?x.href:null;}}catch(_){{return null;}}}};
 function browserNotify(c){{try{{
- if(!browserReady()||notified.has(c.id))return;
+ if(!eligible(c)||!browserReady()||notified.has(c.id))return;
  if(!(MODE==='toutes'||(MODE==='affaires'&&c.deal)))return;
  notified.add(c.id);
  if(notified.size>500)notified.delete(notified.values().next().value);
@@ -1777,7 +1856,7 @@ function drain(){{if(draining||!Q.length)return;draining=true;const c=Q.shift();
  try{{
   D.unshift(c);
   if(D.length>500)seenIds.delete(D.pop().id);
-  if(!OD.checked||c.deal){{insertCard(c);beep(c.deal);}}
+  if(eligible(c)&&(!OD.checked||c.deal)){{insertCard(c);beep(c.deal);}}
  }}
  finally{{
   if(Q.length)setTimeout(()=>{{draining=false;drain();}},document.hidden?0:Math.min(90,Math.floor(350/Q.length)));
@@ -2334,6 +2413,11 @@ class Handler(BaseHTTPRequestHandler):
                 rows = F.export_all(con, names)["filters"]
                 data = ("".join(f"# {r['name']}{' · ' + r['folder'] if r['folder'] else ''}\n{r['url']}\n" for r in rows)).encode("utf-8")
                 return self.send_download(data, "text/plain; charset=utf-8", "filtres_vinted.txt")
+            if u.path == "/api/listing-insight":
+                raw = q.get("id","")
+                if not re.fullmatch(r"[1-9][0-9]{0,17}", raw):
+                    return self.send_json({"error":"Annonce invalide"}, 400)
+                return self.send_json(listing_insight(con,cfg,int(raw)))
             if u.path == "/api/feed":
                 try:
                     after = int(q.get("after", "0"))

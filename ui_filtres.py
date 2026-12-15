@@ -1,6 +1,7 @@
 """Pages « Filtres d'achat » : liste par dossiers, formulaire de création/modification, import."""
 import html
 import json
+from urllib.parse import parse_qsl, urlsplit
 from datetime import timedelta
 from urllib.parse import quote
 
@@ -34,7 +35,7 @@ def row_data(con, cfg, r, statuses, now):
     sync = {k: a.sync_state(con, r, statuses[k]) for k, a in B.ADAPTERS.items()}
     return {"name": r["name"], "folder": r["folder"] or "", "active": bool(r["active"] if r["active"] is not None else 1),
             "live": bool(r["live"] if r["live"] is not None else 1), "url": r["url"], "c": c, "meta": meta,
-            "new": (now - created) < timedelta(hours=F.NEW_BADGE_HOURS), "fallen": fallen, "resale": res, "reco": reco,
+            "week_old": (now-created) >= timedelta(days=7), "new": (now - created) < timedelta(hours=F.NEW_BADGE_HOURS), "fallen": fallen, "resale": res, "reco": reco,
             "sync": sync, "updated": r["updated_at"] or r["created_at"] or ""}
 
 
@@ -160,6 +161,27 @@ def import_dialog(con):
     </dialog>"""
 
 
+def filter_hints(datas):
+    signatures = {}
+    hints = []
+    for d in datas:
+        url = urlsplit(d["url"])
+        pairs = sorted((k,v) for k,v in parse_qsl(url.query) if k not in ("page","order","time","search_id","per_page"))
+        signature = (url.hostname, url.path.rstrip("/"), tuple(pairs))
+        name = esc(d["name"])
+        if signature in signatures:
+            hints.append(f"{name} · mêmes critères que {esc(signatures[signature])}. Vérifie les deux avant de les regrouper.")
+        else:
+            signatures[signature] = d["name"]
+        if d["active"] and d["live"] and d["week_old"] and not d["fallen"]["total"]:
+            hints.append(f"{name} · aucune nouveauté détectée sur 7 jours. Vérifie la collecte puis essaie d’élargir un critère.")
+        elif d["active"] and d["fallen"]["total"] > 350:
+            hints.append(f"{name} · plus de 50 annonces par jour en moyenne sur 7 jours. Précise le modèle ou le prix.")
+    if not hints:
+        return ""
+    return '<details class="card"><summary>Filtres à vérifier · '+str(len(hints))+'</summary>'+''.join('<p>'+h+'</p>' for h in hints)+'</details>'
+
+
 def page_list(con, cfg):
     now = T.now()
     statuses = B.statuses(con)
@@ -219,6 +241,7 @@ def page_list(con, cfg):
         <a href="/filters/export.json" download>Tous les filtres (JSON)</a>
         <a href="/filters/export.txt" download>Toutes les URL Vinted (.txt)</a></div></details>
     </div>
+    {filter_hints(datas)}
     <div id="folders">{''.join(sections) if datas else empty}</div>
     <p class="empty" id="fnone" hidden>Aucun filtre ne correspond.</p>
     <p class="foot">« 7 jours » = annonces nouvelles détectées par la collecte locale (hors premier relevé du filtre)

@@ -146,6 +146,7 @@ def _item_dialog():
   <div class="prices"><div><label>Boost international 7 jours</label><select name="boost_mode">
   <option value="estime">Coût estimé</option><option value="reel">Total réellement payé</option><option value="aucun">Aucun boost</option></select></div>
   <div><label>Total payé (€) <em>après −10 %</em></label><input name="boost_paid" inputmode="decimal"></div></div>
+  <div class="prices"><label>Marque<input name="brand" maxlength="80"></label><label>Catégorie<input name="category" maxlength="80"></label></div>
   <label>Note</label><input name="note" maxlength="500">
   <div class="formact"><button class="btn pri" type="submit">Enregistrer l’article</button>
   <button class="btn dan" type="submit" formaction="/carnet/item/delete" id="itemdel" hidden formnovalidate
@@ -177,6 +178,72 @@ def _priorities(items, summary, period):
     return f'<section class="card"><h2>À traiter</h2><div class="db-actions">{links}</div></section>'
 
 
+def _performance(items, start, end, today=None):
+    import calendar
+    today = today or dt.date.today()
+    sales = [i for i in items if i["status"] == "vendu" and i["sold_at"] and
+             (not start or i["sold_at"] >= start) and (not end or i["sold_at"] <= end)]
+    known = [i for i in sales if C.profit(i) is not None]
+    durations = []
+    for i in sales:
+        try:
+            days = (dt.date.fromisoformat(i["sold_at"]) - dt.date.fromisoformat(i["added_at"])).days
+            if days >= 0:
+                durations.append(days)
+        except (ValueError, TypeError):
+            pass
+    def cost(i):
+        return i["buy_price"] + i["fees"] + C.boost_cost(i)
+    def roi(group):
+        paid = sum(map(cost, group))
+        return f"{sum(map(C.profit, group))/paid:.1%}".replace(".", ",") if paid else "—"
+    delay = f"{sum(durations)/len(durations):.1f} j".replace(".", ",") if durations else "—"
+    month = [C.profit(i) for i in items if i["status"] == "vendu" and
+             today.replace(day=1).isoformat() <= (i["sold_at"] or "") <= today.isoformat()]
+    complete = [p for p in month if p is not None]
+    total = round(sum(complete), 2)
+    projection = "—"
+    if today.day >= 7 and len(complete) >= 3 and len(complete) == len(month):
+        projection = eur(total * calendar.monthrange(today.year, today.month)[1] / today.day)
+    groups = []
+    personal = ""
+    for field, title in (("brand", "Marques"), ("category", "Catégories")):
+        buckets = {}
+        for item in known:
+            name = (item.get(field) or "").strip() or "Non renseigné"
+            buckets.setdefault(name.casefold(), []).append(item)
+        rows = ""
+        for name, group in sorted(buckets.items(), key=lambda b: -sum(map(C.profit,b[1]))):
+            label = group[0].get(field) or "Non renseigné"
+            if field == "brand" and group[0].get(field) and len(group) >= 3 and not personal:
+                gain = sum(map(C.profit, group))
+                positive = sum(C.profit(i) > 0 for i in group)
+                if gain > 0 and positive * 3 >= 2 * len(group):
+                    from urllib.parse import quote
+                    personal = (f'<p><b>{esc(label)}</b> · {eur(gain,2)} de bénéfice sur la période, '
+                                f'{positive} ventes bénéficiaires sur {len(group)} à coût connu. '
+                                f'<a class="lk" href="/opportunities/niches?marque={quote(label,safe="")}">Rechercher cette marque</a></p>')
+            rows += f'<tr><td>{esc(label)}</td><td>{len(group)}</td><td>{eur(sum(map(C.profit,group)),2)}</td><td>{roi(group)}</td></tr>'
+        if rows:
+            groups.append(f'<details><summary>{title} · {len(buckets)}</summary><div class="table-scroll"><table><thead><tr><th>{title}</th><th>Ventes</th><th>Bénéfice</th><th>Rendement</th></tr></thead><tbody>{rows}</tbody></table></div></details>')
+    old = [i for i in items if (_stock_age(i,today) or 0) >= 30 and not _missing_cost(i)]
+    advice = ""
+    if old:
+        lead = max(old, key=lambda i:i["buy_price"])
+        locked = eur(sum(i["buy_price"] for i in old),2)
+        advice = f'<p><a class="lk" href="/dashboard?tab=stock&amp;vue=ancien&amp;tri=achat">{locked} en stock depuis au moins 30 jours</a> · Vérifie en priorité {esc(lead["name"])} ({eur(lead["buy_price"],2)}).</p>'
+    actual = eur(total, 2) if complete or not month else "—"
+    return f"""<div class="card"><h2>Mon objectif · {esc(mlabel(today.isoformat()[:7]))}</h2>
+      <div class="dbmini"><div><b>{actual}</b><span>Bénéfice connu · {len(complete)}/{len(month)} ventes</span></div>
+      <div><b>{projection}</b><span>Projection à rythme constant</span></div></div>
+      <p class="hint">Projection dès 7 jours et 3 ventes, si tous les coûts du mois sont renseignés.</p>
+      <div class="stock-tools"><label for="vt-goal">Objectif mensuel (€)</label><input id="vt-goal" type="number" min="1" step="1" placeholder="Montant" data-total="{total}" data-known="{int(bool(complete) or not month)}">
+      <progress id="vt-progress" max="100" value="0" style="accent-color:var(--acc)" hidden></progress><span id="vt-result" role="status"></span></div>
+      {advice}<h2>Rentabilité de la période sélectionnée</h2>
+      {personal}<p>Rendement sur coûts connus · <b>{roi(known)}</b> ({len(known)} ventes) · Détention moyenne · <b>{delay}</b> ({len(durations)} ventes datées)</p>
+      <p class="hint">Bénéfice rapporté aux achats, frais et boosts des ventes renseignées. Les boosts peuvent être estimés.</p>{''.join(groups)}</div>"""
+
+
 def tab_apercu(con, q):
     per = q.get("periode", "mois")
     if per not in dict(PERIODS):
@@ -190,6 +257,7 @@ def tab_apercu(con, q):
       <select name="periode" onchange="this.form.submit()" aria-label="Période">{sel}</select></form>
     {_kpis(s)}
     {_priorities(items, s, per)}
+    {_performance(items,start,end)}
     <div class="two">
       <div class="card"><h2>Ventes et bénéfice par mois</h2><p class="h2s">Bénéfice : ventes à coût connu − achat − frais − boosts.</p>{_chart(items)}</div>
       <div class="card"><h2>Sur Vinted en ce moment</h2><p class="h2s">D’après la dernière synchronisation.</p>
@@ -235,7 +303,7 @@ def tab_stock(con, q):
             continue
         if status != "tout" and item["status"] != status:
             continue
-        haystack = _stock_text(item["name"] + " " + (item["note"] or ""))
+        haystack = _stock_text(" ".join(item.get(k) or "" for k in ("name","note","brand","category")))
         if all(word in haystack for word in terms):
             rows.append(item)
 
@@ -430,6 +498,26 @@ const open=data=>{{f.reset();f.elements.id.value='';document.getElementById('ite
   if(el.type==='checkbox')el.checked=!!v;else el.value=v;}}
  d.showModal();}};
 document.getElementById('additem').onclick=()=>open(null);
+const goal=document.getElementById('vt-goal');
+if(goal){{
+ const bar=document.getElementById('vt-progress'),label=document.getElementById('vt-result');
+ try{{goal.value=localStorage.getItem('vt-month-goal')||''}}catch{{}}
+ goal.oninput=()=>{{
+  const v=goal.valueAsNumber,percent=100*Number(goal.dataset.total)/v;
+  bar.hidden=!(v>0&&goal.dataset.known==='1');
+  if(!bar.hidden)bar.value=Math.max(0,Math.min(100,percent));
+  label.textContent=bar.hidden?'':percent.toLocaleString('fr-FR',{{maximumFractionDigits:1}})+' % de l’objectif';
+  try{{localStorage.setItem('vt-month-goal',goal.value)}}catch{{}}
+ }};goal.oninput();
+}}
+const draft=new URLSearchParams(location.hash.slice(1));
+if(draft.get('stock')==='1'&&draft.get('name')){{
+ open(null);
+ for(const k of ['name','brand','category','note'])f.elements[k].value=(draft.get(k)||'').slice(0,f.elements[k].maxLength);
+ f.elements.buy_unknown.checked=true;
+ f.elements.buy_price.oninput=()=>{{if(f.elements.buy_price.value)f.elements.buy_unknown.checked=false}};
+ history.replaceState(null,'',location.pathname+location.search);
+}}
 document.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>open(JSON.parse(b.dataset.edit)));
 const s=document.getElementById('dbsync'),m=document.getElementById('dbmsg');
 const syncFailed=()=>{{s.disabled=false;s.textContent='Synchroniser Vinted';m.textContent='Synchronisation non confirmée. Vérifie la connexion locale puis réessaie.';}};
