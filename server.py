@@ -1370,8 +1370,22 @@ main .briefing .kpi.hl{background:#47399c;border-color:#47399c}
 main .briefing .kpi.hl>*{color:white}
 main .briefing .kpi.hl small{color:#eeedff}
 main .briefing .kpi{padding:18px 14px}
-main .briefing .kpi:last-child{background:#fff7ec;border-color:#f1ddbd}
-main .briefing .kpi:last-child b{color:#965016}
+@media(min-width:901px){
+ body>.app>aside.masthead{background:#191930;color:#f6f5ff;border:0;padding-inline:14px}
+ .masthead .logo{color:white;border-color:#33334a;font-size:16px;min-height:66px}
+ .masthead .navg{color:#a7a7c3;padding-top:23px}
+ .masthead .nav,.masthead .nav .n{color:#d8d8e9}
+ .masthead .nav .t svg{color:#bbb8dd}
+ .masthead .nav:hover,.masthead .navgrp[open]>summary{background:#25253f;color:white}
+ .masthead .nav.on{background:#393561;color:white}
+ .masthead .nav.on .t{border-left-color:transparent}
+ .masthead .nav.on svg{color:#c6bbff}
+ .masthead .side-foot{border-color:#35364e;color:#bebed6}
+ .masthead .side-foot .btn{background:#282941;border-color:#41425b;color:#f2f1ff}
+ .workspace-head{min-height:66px}
+ main>div.top h1{font-size:32px;letter-spacing:-.045em}
+}
+main .briefing .kpi:last-child{background:var(--card2)}
 main .daily-links .day-photo{display:flex;gap:12px;align-items:center;padding:10px;background:white}
 main .daily-links .day-photo:hover{background:var(--bs)}
 .day-photo img{width:76px;height:94px;object-fit:cover;border-radius:6px;flex:none}

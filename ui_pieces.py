@@ -37,13 +37,18 @@ def card(r):
         title="{esc(x['title'])} · {eur(x['price'],2)}"><img loading="lazy" decoding="async" referrerpolicy="no-referrer"
         src="{esc(x['photo'])}" alt="{esc(x['title'])}" onerror="this.parentNode.remove()"></a>""" for x in pictures)
     model = " · ".join(x for x in (r["type"],r["detail"],r["sex"] if r["sex"]!="public non précisé" else "") if x)
+    lo, hi = r["floor"], r["high"]
+    marker = min(100,max(0,100*(r["price"]-lo)/(hi-lo))) if hi>lo else 50
+    spread = f"""<div class="pc-range" title="Du premier au troisième quartile · repère à la médiane">
+        <span>{eur(lo,2)}</span><i><em style="left:{marker:.1f}%"></em></i><span>{eur(hi,2)}</span></div>""" if r["sold"]>=5 and hi>lo else f'<div class="pc-range">{reason if not r["buy"] else "Prix de vente regroupés"}</div>'
     return f"""<article class="card pc-card">
       <div class="pc-photos"><span>{esc(r['brand'])}</span>{gallery}</div>
       <div class="pc-body">
        <div class="pc-title"><div><h2>{esc(r['brand'])}</h2><span>{esc(model)}</span></div>
-        <span class="pc-status {'has-price' if r['buy'] else ''}">{'Prix simulé' if r['buy'] else 'À observer'}</span></div>
-       <div class="pc-data"><div><small>Revente médiane</small><b>{eur(r["price"],2)}</b></div>
-        <div><small>Achat max. simulé</small><b>{cap if r['buy'] else '—'}</b></div></div>
+        <span class="pc-status {'has-price' if r['buy'] else ''}">{'Simulation' if r['buy'] else 'À observer'}</span></div>
+       <div class="pc-data"><div><small>Prix médian avant vente</small><b>{eur(r["price"],2)}</b></div>
+        <div><small>Plafond simulé</small><b>{cap if r['buy'] else '—'}</b></div></div>
+       {spread}
        <details><summary>{r['sold']} ventes · {r['sellers']} vendeurs{own}</summary>
        <p class="foot">{reason}. {r['recent']} vente(s) sur 7 jours. Dernière détection le {date(r['latest'])}.</p>
        <p class="foot">Quart inférieur {eur(r['floor'],2)} · quart supérieur {eur(r['high'],2)}. Jusqu’à 6 ventes récentes.</p>
@@ -57,7 +62,7 @@ def card(r):
 STYLE = """<style>
 .pc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(315px,100%),1fr));gap:20px;align-items:start}
 .pc-grid .pc-card{margin:0;min-width:0;overflow-wrap:anywhere;padding:0;overflow:hidden;box-shadow:0 2px 6px #19183306}
-.pc-photos{display:grid;height:clamp(196px,16vw,266px);grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:3px;position:relative;background:var(--card)}
+.pc-photos{display:grid;height:clamp(214px,17vw,282px);grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:2px;position:relative;background:var(--card)}
 .pc-photos>span{display:grid;place-items:center;position:absolute;inset:0;background:var(--bs);color:var(--acc)}
 .pc-photos a{position:relative;overflow:hidden;min-height:0;min-width:0;background:var(--card2)}
 .pc-photos a:first-of-type,.pc-photos a:nth-of-type(2):last-child{grid-row:span 2}
@@ -65,15 +70,15 @@ STYLE = """<style>
 .pc-photos:has(a:nth-of-type(3)){grid-template-columns:2fr 1fr}
 .pc-photos img{display:block;width:100%;height:100%;object-fit:cover;transition:transform .28s}
 .pc-photos a:hover img{transform:scale(1.05)}
-.pc-body{padding:17px 18px}
+.pc-body{padding:18px 20px}
 .pc-title,.pc-actions,.pc-sale,.pc-controls,.pc-desc,.pc-card summary{display:flex;align-items:center;gap:10px;justify-content:space-between}
-.pc-title h2{margin:0;font-size:19px;letter-spacing:-.03em}
+.pc-title h2{margin:0;font-size:21px;letter-spacing:-.04em}
 .pc-title span,.pc-card small{display:block;color:var(--mute);font-size:13px}
 .pc-title span:first-letter{text-transform:uppercase}
-.pc-title .pc-status{white-space:nowrap;align-self:start;padding:4px 8px;border-radius:5px;font-weight:600;background:#fff3dd;color:#85511a;font-size:12px}
+.pc-title .pc-status{white-space:nowrap;align-self:start;padding:4px 8px;border-radius:5px;font-weight:600;background:#f2f3f6;color:#535869;font-size:12px}
 .pc-title .has-price{color:#10694e;background:#def6ec}
-.pc-data{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px;padding:12px 0;border-block:1px solid var(--line)}
-.pc-data b{font-size:22px;letter-spacing:-.035em;font-variant-numeric:tabular-nums}
+.pc-data{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px;padding:12px 0;border-top:1px solid var(--line)}
+.pc-data b{font-size:24px;letter-spacing:-.035em;font-variant-numeric:tabular-nums}
 .pc-data div+div{padding-left:12px;border-left:1px solid var(--line)}
 .pc-data div+div b,.pc-card details a{color:var(--acc)}
 .pc-card summary{cursor:pointer;font-size:13px;font-weight:550;padding:12px 0;color:var(--ink2);list-style:none}
@@ -83,6 +88,17 @@ STYLE = """<style>
 .pc-sale{padding:9px 0;border-bottom:1px solid var(--line);font-size:13px;text-decoration:none}
 .pc-sale b{white-space:nowrap;color:var(--ink)}
 .pc-actions a:first-child{flex:1}
+.pc-range{display:flex;align-items:center;gap:12px;color:var(--mute);font-size:12px;min-height:32px;padding-bottom:12px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+.pc-range i{flex:1;height:4px;background:#d9d5fa;position:relative}
+.pc-range em{position:absolute;background:var(--acc);height:12px;width:3px;top:-4px;transform:translateX(-50%)}
+.pc-grid .pc-card{transition:border-color .15s,box-shadow .15s}
+.pc-grid .pc-card:hover{border-color:#c5c3de;box-shadow:0 6px 20px #27254b0d}
+.pc-card .pc-data small{font-size:12px}
+.pc-card .pc-actions a:last-child{border-color:transparent;color:var(--mute)}
+.pc-card .pc-actions a:last-child:hover{background:var(--card2)}
+.pc-card .pc-actions .btn{min-height:40px}
+.pc-controls .btn:not(.pri){background:transparent;border-color:transparent;color:var(--mute)}
+.pc-title .pc-status:before{content:"";display:inline-block;background:currentColor;width:6px;height:6px;vertical-align:2px;border-radius:50%;margin-right:6px}
 .pc-controls>*{min-width:0;max-width:100%}.pc-controls input[type=search]{flex:1}
 .pc-controls .chk{font-size:13px;white-space:nowrap}
 .pc-desc{font-size:13px;color:var(--mute);margin:14px 0}
