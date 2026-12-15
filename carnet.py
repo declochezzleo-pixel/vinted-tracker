@@ -10,6 +10,8 @@ Mêmes règles que le « Studio Revente » de Léo :
 Les ventes et achats synchronisés depuis Vinted (orders.py) alimentent le carnet automatiquement.
 """
 import csv
+import math
+from datetime import date
 import io
 import json
 import re
@@ -68,7 +70,8 @@ def num(v):
     if v in (None, ""):
         return None
     try:
-        return round(float(str(v).replace(" ", "").replace(" ", "").replace("€", "").replace(",", ".")), 2)
+        value = float(str(v).replace(" ", "").replace(" ", "").replace(" ", "").replace("€", "").replace(",", "."))
+        return round(value, 2) if math.isfinite(value) else None
     except ValueError:
         return None
 
@@ -118,7 +121,34 @@ def profit(item):
 
 def items(con):
     ensure(con)
-    return [dict(r) for r in con.execute("SELECT * FROM carnet_items ORDER BY COALESCE(sold_at, added_at) DESC, updated_at DESC")]
+    # Keep the original row for reversals. Manual entries have no order to exclude.
+    sql = "SELECT c.* FROM carnet_items c"
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vt_orders'").fetchone():
+        sql += """ WHERE NOT EXISTS (
+            SELECT 1 FROM vt_orders o WHERE o.id=c.vinted_sale_id AND o.kind='sold'
+            AND (o.state='annulee' OR upper(coalesce(o.currency,'EUR'))!='EUR'))
+            AND NOT EXISTS (
+            SELECT 1 FROM vt_orders o WHERE o.id=c.vinted_buy_id AND o.kind='purchased'
+            AND (o.state='annulee' OR upper(coalesce(o.currency,'EUR'))!='EUR'))"""
+    return [dict(r) for r in con.execute(sql+" ORDER BY COALESCE(c.sold_at, c.added_at) DESC, c.updated_at DESC")]
+
+
+def validate_entry(data):
+    for field, label in (("buy_price","achat"),("sale_price","vente"),("boost_paid","boost"),("fees","frais")):
+        raw = data.get(field)
+        if raw in (None, "") or (field=="buy_price" and data.get("buy_unknown")=="1"):
+            continue
+        value = num(raw)
+        if value is None or value < 0:
+            raise ValueError(f"Montant invalide ({label}). Indique un montant positif ou nul.")
+    for field in ("added_at","sold_at"):
+        if data.get(field):
+            try:
+                date.fromisoformat(data[field])
+            except (TypeError, ValueError):
+                raise ValueError("Date invalide. Vérifie la date d’entrée et celle de vente.") from None
+    if data.get("sale_price") and data.get("added_at") and data.get("sold_at") and data["sold_at"] < data["added_at"]:
+        raise ValueError("La vente ne peut pas précéder l’entrée en stock.")
 
 
 def save_item(con, data, item_id=None):
@@ -191,27 +221,30 @@ def from_vinted(con):
     """Ventes Vinted finalisées ou en cours → articles vendus (prix d'achat à compléter) ;
     achats Vinted → articles en stock « à publier » avec leur prix d'achat. Sans doublon."""
     ensure(con)
-    try:
-        rows = [dict(r) for r in con.execute("SELECT * FROM vt_orders WHERE state != 'annulee'")]
-    except Exception:
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vt_orders'").fetchone():
         return 0
+    rows = con.execute("""SELECT * FROM vt_orders WHERE state != 'annulee'
+                          AND upper(coalesce(currency,'EUR'))='EUR' AND kind IN ('sold','purchased')""")
     added = 0
     stamp = T.iso(T.now())
     for o in rows:
         name = (o["title"] or "Article Vinted")[:200]
         d = day(o["date"]) or today()
+        brand = (o["brand"] or "").strip()[:80] or None
+        field = "vinted_sale_id" if o["kind"] == "sold" else "vinted_buy_id"
+        if con.execute(f"SELECT 1 FROM carnet_items WHERE {field}=?", (o["id"],)).fetchone():
+            if brand:
+                con.execute(f"UPDATE carnet_items SET brand=? WHERE {field}=? AND (brand IS NULL OR brand='')",
+                            (brand, o["id"]))
+            continue
         if o["kind"] == "sold":
-            if con.execute("SELECT 1 FROM carnet_items WHERE vinted_sale_id=?", (o["id"],)).fetchone():
-                continue
             con.execute("""INSERT INTO carnet_items (id, name, buy_price, buy_unknown, sale_price, status, added_at, sold_at,
-                           fees, boost_mode, vinted_sale_id, updated_at) VALUES (?,?,NULL,1,?, 'vendu', ?, ?, 0, 'estime', ?, ?)""",
-                        ("it_" + uuid.uuid4().hex[:12], name, o["price"], d, d, o["id"], stamp))
+                           fees, boost_mode, vinted_sale_id, updated_at, brand) VALUES (?,?,NULL,1,?, 'vendu', ?, ?, 0, 'estime', ?, ?, ?)""",
+                        ("it_" + uuid.uuid4().hex[:12], name, o["price"], d, d, o["id"], stamp, brand))
         else:
-            if con.execute("SELECT 1 FROM carnet_items WHERE vinted_buy_id=?", (o["id"],)).fetchone():
-                continue
             con.execute("""INSERT INTO carnet_items (id, name, buy_price, buy_unknown, status, added_at, fees, boost_mode,
-                           vinted_buy_id, updated_at) VALUES (?,?,?,?, 'a_publier', ?, 0, 'estime', ?, ?)""",
-                        ("it_" + uuid.uuid4().hex[:12], name, o["price"], 0 if o["price"] is not None else 1, d, o["id"], stamp))
+                           vinted_buy_id, updated_at, brand) VALUES (?,?,?,?, 'a_publier', ?, 0, 'estime', ?, ?, ?)""",
+                        ("it_" + uuid.uuid4().hex[:12], name, o["price"], 0 if o["price"] is not None else 1, d, o["id"], stamp, brand))
         added += 1
     con.commit()
     return added

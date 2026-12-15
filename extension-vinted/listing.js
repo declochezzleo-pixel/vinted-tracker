@@ -44,7 +44,10 @@
         out.replaceChildren();
         const a=data.advice;
         if(data.status && data.status!=="active")add("p","Cette annonce n’était plus active au dernier relevé.");
-        if(a?.gain!=null){
+        if(data.warning){
+          add("strong","Catégorie à vérifier");
+          add("p",data.warning+". Estimation suspendue. Vérifie la photo avant de faire une offre.");
+        } else if(a?.gain!=null){
           add("strong","Revente estimée "+money(a.resale));
           add("p","Marge brute "+money(a.gain)+" · "+a.roi+" %");
           add("strong",a.cap>0?"Offre max. "+money(a.cap):"Objectif non atteint");

@@ -21,16 +21,7 @@ WOMEN = re.compile(r"\b(femmes?|women|womens|woman|donna|damen|mujer|dames|mulhe
 BUNDLES = re.compile(r"\b(lot de|lots?|bundle|pack of|set of|lotto di|lote de)\s*\d*\b")
 # Un modèle doit être identifiable et recherchable. Les mentions de couleur et taille
 # ne sont jamais utilisées. Les variantes sont spécifiques à la marque.
-MODELS = {
-    "satisfy": ("mothtech", "justice", "rippy"),
-    "moncler": ("maya", "bady", "badia", "grenoble"),
-    "barbour": ("beaufort", "bedale", "ashby", "beadnell"),
-    "carhartt": ("detroit", "santa fe", "chore"),
-    "carhartt wip": ("detroit", "santa fe", "chore"),
-    "porter - yoshida & co.": ("tanker",),
-    "paraboot": ("michael", "chambord", "avignon"),
-    "red wing": ("iron ranger", "moc toe"),
-}
+MODELS = L.MODELS
 
 
 def signature(r):
@@ -38,7 +29,9 @@ def signature(r):
     if BUNDLES.search(text) or P.TITRES_SUSPECTS.search(text):
         return None
     path = CATALOG.get(str(r["catalog_id"])) or []
-    kind = L.product(text, r["brand"])
+    kind, conflict = L.classify(text, r["brand"], r["catalog_id"])
+    if conflict:
+        return None
     sex = ROOTS.get(path[0]) if path else None
     if not sex:
         if L._KIDS.search(text):

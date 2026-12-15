@@ -186,6 +186,9 @@ def _performance(items, start, end, today=None):
     known = [i for i in sales if C.profit(i) is not None]
     durations = []
     for i in sales:
+        # Imported sales have the sale date as placeholder until the seller enters the purchase date.
+        if i.get("vinted_sale_id") and not i.get("vinted_buy_id") and i["sold_at"] == i["added_at"]:
+            continue
         try:
             days = (dt.date.fromisoformat(i["sold_at"]) - dt.date.fromisoformat(i["added_at"])).days
             if days >= 0:
@@ -240,8 +243,8 @@ def _performance(items, start, end, today=None):
       <div class="stock-tools"><label for="vt-goal">Objectif mensuel (€)</label><input id="vt-goal" type="number" min="1" step="1" placeholder="Montant" data-total="{total}" data-known="{int(bool(complete) or not month)}">
       <progress id="vt-progress" max="100" value="0" style="accent-color:var(--acc)" hidden></progress><span id="vt-result" role="status"></span></div>
       {advice}<h2>Rentabilité de la période sélectionnée</h2>
-      {personal}<p>Rendement sur coûts connus · <b>{roi(known)}</b> ({len(known)} ventes) · Détention moyenne · <b>{delay}</b> ({len(durations)} ventes datées)</p>
-      <p class="hint">Bénéfice rapporté aux achats, frais et boosts des ventes renseignées. Les boosts peuvent être estimés.</p>{''.join(groups)}</div>"""
+      {personal}<p>Rendement sur coûts connus · <b>{roi(known)}</b> ({len(known)} ventes) · Détention moyenne · <b>{delay}</b> ({len(durations)} dates exploitables)</p>
+      <p class="hint">Bénéfice rapporté aux achats, frais et boosts des ventes renseignées. Les boosts peuvent être estimés. Les ventes importées sans date d’entrée distincte sont exclues de la durée moyenne.</p>{''.join(groups)}</div>"""
 
 
 def tab_apercu(con, q):

@@ -15,6 +15,8 @@ Flux direct : les nouvelles annonces de chaque filtre, dès leur mise en ligne.
   Vinted après 3 échecs d'affilée. État de santé : `health()` et `/api/health`.
 """
 import collections
+import math
+from decimal import Decimal, ROUND_HALF_UP
 import re
 import threading
 import os
@@ -113,47 +115,164 @@ def product(title, brand):
     return kind
 
 
+MODELS = {
+    "satisfy": ("mothtech", "justice", "rippy"),
+    "moncler": ("maya", "bady", "badia", "grenoble"),
+    "barbour": ("beaufort", "bedale", "ashby", "beadnell"),
+    "carhartt": ("detroit", "santa fe", "chore"),
+    "carhartt wip": ("detroit", "santa fe", "chore"),
+    "porter - yoshida & co.": ("tanker",),
+    "paraboot": ("michael", "chambord", "avignon"),
+    "red wing": ("iron ranger", "moc toe"),
+}
+
+
+def model_name(title, brand):
+    text = (title or "").casefold().replace("moth tech", "mothtech")
+    return next((name for name in MODELS.get((brand or "").strip().casefold(), ())
+                 if re.search(r"\b" + re.escape(name) + r"\b", text)), "")
+
+
+# Cross-check explicit garment families without assigning a precise product from a broad category.
+_FAMILY = {
+    "maille": {"pull","sweat","cardigan"},
+    "extérieur": {"veste","manteau","parka","doudoune","trench","blazer","surchemise"},
+    "bas": {"pantalon","jean","short","jupe"},
+    "chaussures": {"chaussures","mocassins","derbies","baskets","bottes"},
+    "sac": {"sac","sac à dos"},
+    "haut": {"chemise","t-shirt","polo"},
+    "robe": {"robe"},
+}
+_KINDS = sorted(_PRODUCT_NAMES,key=len,reverse=True)
+_CATEGORY_PATHS = None
+
+
+def classify(title, brand, catalog_id=None):
+    """Return a type and an optional warning. A conflict is never a pricing reference."""
+    global _CATEGORY_PATHS
+    kind = product(title, brand)
+    text = (title or "").casefold().replace("polo ralph lauren", "")
+    if brand:
+        text = re.sub(r"\b" + re.escape(brand.casefold()) + r"\b", " ", text)
+    words = {_TYPES[m.group(1)] for m in _PRODUCT.finditer(text)}
+    if words & {"veste","manteau","blouson"} and words & {"pull","sweat"}:
+        return None, "Titre ambigu entre veste et maille"
+    if not catalog_id:
+        return kind, ""
+    if _CATEGORY_PATHS is None:
+        from filtres import CATALOGUE
+        _CATEGORY_PATHS = dict(CATALOGUE)
+    path = _CATEGORY_PATHS.get(str(catalog_id))
+    if not path or len(path) < 3:
+        return kind, ""
+    leaf = path[-1].casefold()
+    if "accessoire" in leaf or "autre" in leaf:
+        return kind, ""
+    types = {_TYPES[m.group(1)] for m in _PRODUCT.finditer(leaf)}
+    # "Vestes en jean" is not a pair of jeans.
+    if "veste" in types or "manteau" in types:
+        types.discard("jean")
+    if "surchemise" in types or "veste" in types:
+        types.discard("chemise")
+    families = {label for label, kinds in _FAMILY.items() if kinds & types}
+    root = next((name for name in _KINDS
+                 if kind and (kind == name or kind.startswith(name+" "))),None)
+    family = next((label for label,kinds in _FAMILY.items() if root in kinds),None)
+    if family and families and family not in families:
+        if root == "surchemise" and "chemise" in types:
+            return kind, ""
+        return None, f"Titre « {kind} » · catégorie « {path[-1]} »"
+    if not kind and len(types)==1 and " et " not in leaf and " & " not in leaf:
+        kind = product(leaf, "")
+        if kind and (path[0]=="Enfants" or _KIDS.search(text)):
+            kind += " enfant"
+    return kind, ""
+
+
 def estimates(con, tracker):
-    cached = _est_cache.get(tracker)
+    # A cached estimate must never come from another database or a rolled back transaction.
+    path = con.execute("PRAGMA database_list").fetchone()[2]
+    cacheable = bool(path) and not con.in_transaction
+    cache_key = (path, tracker)
+    cached = _est_cache.get(cache_key) if cacheable else None
     if cached and time.monotonic() - cached[0] < 30:
         return cached[1]
-    rows = con.execute("""SELECT id, title, brand, price, sold_at, size, condition FROM items
+    rows = con.execute("""SELECT id, title, brand, price, sold_at, size, condition, catalog_id FROM items
                           WHERE tracker=? AND status='sold' AND price>0
                           AND COALESCE(currency,'EUR')='EUR'
                           ORDER BY sold_at DESC, id DESC""", (tracker,))
     groups = collections.defaultdict(list)
     for row in rows:
-        kind = product(row["title"], row["brand"])
-        if kind and row["brand"]:
-            group = groups[row["brand"].casefold(), kind]
+        kind, _ = classify(row["title"], row["brand"], row["catalog_id"])
+        if kind and row["brand"] and valid_price(row["price"]):
+            model = model_name(row["title"], row["brand"])
+            group = groups[row["brand"].strip().casefold(), kind, model]
             if len(group) < 31:
                 group.append(dict(row))
-    _est_cache[tracker] = (time.monotonic(), groups)
+    if cacheable:
+        if len(_est_cache) >= 128:
+            _est_cache.clear()
+        _est_cache[cache_key] = (time.monotonic(), groups)
     return groups
 
 
-def comparable_sales(con, tracker, brand, title, item_id):
-    kind = product(title, brand)
-    if not kind or not brand or brand.casefold() == "sans marque":
+def comparable_sales(con, tracker, brand, title, item_id, catalog_id=None):
+    kind, _ = classify(title, brand, catalog_id)
+    if not kind or not brand or brand.strip().casefold() == "sans marque":
         return []
-    group = estimates(con, tracker).get((brand.casefold(), kind), ())
-    # Éviter qu'une annonce déjà vendue serve de référence à sa propre estimation.
+    key = (brand.strip().casefold(), kind, model_name(title, brand))
+    group = estimates(con, tracker).get(key, ())
     return [sale for sale in group if sale["id"] != item_id][:30]
 
 
-def appraise(con, cfg, tracker, brand, price, total, title="", currency="EUR", item_id=None, *, sales=None):
-    if price is None or price <= 0 or currency not in (None, "EUR"):
+def valid_price(value):
+    return isinstance(value, (int,float)) and math.isfinite(value) and value > 0
+
+
+def valuation(cfg, price, total, currency, sales):
+    """Single euro basis for the feed, local alerts, daily ranking and extension."""
+    if not valid_price(price) or currency not in (None, "EUR"):
+        return None
+    prices = sorted(s["price"] for s in sales if valid_price(s.get("price")))
+    count = len(prices)
+    if count < 3:
+        return None
+    def cents(v):
+        return Decimal(str(v)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    estimated = not valid_price(total) or total < price
+    if estimated:
+        rate = max(Decimal(0), Decimal(str(cfg.get("frais_protection_pct", 5))))
+        fixed = max(Decimal(0), Decimal(str(cfg.get("frais_protection_fixe", .7))))
+        total = cents(price) * (1 + rate/100) + fixed
+    shipping = max(Decimal(0), cents(cfg.get("niche_livraison_eur", 0)))
+    paid = cents(total) + shipping
+    if paid <= 0:
+        return None
+    resale = cents(statistics.median(prices))
+    if resale <= 0:
+        return None
+    lower = cents(prices[(count-1)//4])
+    upper = cents(prices[3*(count-1)//4])
+    gain = resale-paid
+    spread = (upper-lower)/resale
+    quality = ("limité" if count < 5 or spread > Decimal(".6") else
+               "étendu" if count >= 10 and spread <= Decimal(".3") else "intermédiaire")
+    deal = (gain > 0 and gain >= cents(cfg.get("alerte_marge_min_eur",15)) and
+            gain*100 >= paid*Decimal(str(cfg.get("alerte_marge_min_pct",25))))
+    return dict(resale=float(resale), gain=float(gain), downside=float(lower-paid),
+                floor=float(lower), roi=float((gain*100/paid).quantize(Decimal(".1"),rounding=ROUND_HALF_UP)),
+                quality=quality, shipping=float(shipping), estimated=estimated, paid=float(paid), deal=deal)
+
+
+def appraise(con, cfg, tracker, brand, price, total, title="", currency="EUR", item_id=None, *, sales=None, catalog_id=None):
+    if not valid_price(price) or currency not in (None, "EUR"):
         return None, 0, None, None, False
     if sales is None:
-        sales = comparable_sales(con, tracker, brand, title, item_id)
-    count = len(sales)
-    if count < 3:
-        return None, count, None, None, False
-    median = statistics.median(sale["price"] for sale in sales)
-    paid = total or price
-    margin = median - paid
-    deal = margin >= cfg["alerte_marge_min_eur"] and margin >= paid * cfg["alerte_marge_min_pct"] / 100
-    return median, count, "ventes comparables", margin, deal
+        sales = comparable_sales(con, tracker, brand, title, item_id, catalog_id)
+    result = valuation(cfg, price, total, currency, sales)
+    if not result:
+        return None, len(sales), None, None, False
+    return result["resale"], len(sales), "ventes comparables", result["gain"], result["deal"]
 
 
 # ---------------------------------------------------------------- notifications macOS
@@ -535,7 +654,7 @@ class Feed:
         for d in fresh:
             est, _, _, margin, deal = appraise(
                 self.con, self.cfg, w.name, d["brand"], d["price"], d.get("total"),
-                d.get("title"), d.get("currency"), d["id"])
+                d.get("title"), d.get("currency"), d["id"], catalog_id=d.get("catalog_id"))
             try:
                 purchase_on_new_item(self.con, self.log, {
                     "id": d.get("id"), "title": d.get("title"), "brand": d.get("brand"),

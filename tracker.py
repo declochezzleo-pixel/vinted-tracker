@@ -601,7 +601,9 @@ def parse_item(it, base):
         return None
     brand_id = _id(it.get("brand_id"), (it.get("brand") or {}).get("id") if isinstance(it.get("brand"), dict) else None)
     size_id = _id(it.get("size_id"), (it.get("size") or {}).get("id") if isinstance(it.get("size"), dict) else None)
-    catalog_id = _id(it.get("catalog_id"))
+    catalog = it.get("catalog") or it.get("category") or {}
+    catalog_id = _id(it.get("catalog_id"), it.get("category_id"),
+                     catalog.get("id") if isinstance(catalog,dict) else None)
     url = item_url(base, it["id"], it.get("url") or it.get("path"))
     return {
         "id": int(it["id"]),

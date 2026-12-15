@@ -1569,22 +1569,11 @@ M.onclick=()=>{{lim+=24;draw();}};draw();}})();</script>"""
 
 
 def market_advice(cfg, item, sales):
-    # Use the same price basis as niches. Never turn a listing into a purchase.
-    if len(sales) < 3 or item.get("currency") != "EUR" or not item.get("price"):
+    result = L.valuation(cfg, item.get("price"), item.get("total"), item.get("currency"), sales)
+    if not result:
         return {}
-    prices = sorted(s["price"] for s in sales)
-    resale = statistics.median(prices)
-    lower = prices[(len(prices)-1)//4]
-    upper = prices[3*(len(prices)-1)//4]
-    shipping = max(0, float(cfg.get("niche_livraison_eur", 0)))
-    price = item["price"]
-    paid = item.get("total") or price * (1 + cfg.get("frais_protection_pct", 5)/100) + cfg.get("frais_protection_fixe", .7)
-    paid = max(price, paid) + shipping
-    cap = min(price, N.buy_limit(lower, cfg))
-    spread = (upper-lower)/resale
-    quality = "limité" if len(prices)<5 or spread>.6 else "étendu" if len(prices)>=10 and spread<=.3 else "intermédiaire"
-    return dict(cap=cap, downside=round(lower-paid,2), resale=resale, gain=round(resale-paid,2), quality=quality, shipping=shipping,
-                roi=round(100*(resale-paid)/paid,1), floor=lower, estimated=not item.get("total"))
+    result["cap"] = min(item["price"], N.buy_limit(result["floor"], cfg))
+    return result
 
 
 def listing_insight(con, cfg, item_id):
@@ -1592,9 +1581,10 @@ def listing_insight(con, cfg, item_id):
     best = None
     for row in rows:
         item = dict(row)
-        sales = L.comparable_sales(con, row["tracker"], row["brand"], row["title"], item_id)
+        sales = L.comparable_sales(con, row["tracker"], row["brand"], row["title"], item_id, row["catalog_id"])
         if best is None or len(sales) > best["count"]:
-            best = dict(title=row["title"], brand=row["brand"], category=L.product(row["title"],row["brand"]),
+            kind, warning = L.classify(row["title"],row["brand"],row["catalog_id"])
+            best = dict(title=row["title"], brand=row["brand"], category=kind, warning=warning,
                         price=row["price"], currency=row["currency"], status=row["status"], count=len(sales),
                         advice=market_advice(cfg,item,sales),
                         examples=[{k:s.get(k) for k in ("title","price","sold_at","size","condition")} for s in sales[:5]])
@@ -1636,18 +1626,19 @@ def feed_rows(con, cfg, after=0, limit=80):
             photos = json.loads(r["photos"] or "[]")
         except ValueError:
             photos = []
-        sales = L.comparable_sales(con, r["tracker"], r["brand"], r["title"], r["id"])
-        est, n, scope, margin, deal = L.appraise(
-            con, cfg, r["tracker"], r["brand"], r["price"], r["total"],
-            r["title"], r["currency"], r["id"], sales=sales)
-        if r["status"] != "active":
-            deal = False
+        sales = L.comparable_sales(con, r["tracker"], r["brand"], r["title"], r["id"], r["catalog_id"])
+        _, warning = L.classify(r["title"],r["brand"],r["catalog_id"])
+        advice = market_advice(cfg, dict(r), sales)
+        est, margin = advice.get("resale"), advice.get("gain")
+        n = len(sales) if r["currency"] in (None,"EUR") and L.valid_price(r["price"]) else 0
+        scope = "ventes comparables" if advice else None
+        deal = bool(advice.get("deal")) and r["status"] == "active"
         out.append({"id": r["id"], "rid": r["rid"], "tracker": r["tracker"], "title": r["title"], "brand": r["brand"],
                     "size": r["size"], "cond": r["condition"], "price": r["price"], "total": r["total"],
                     "url": r["url"], "photo": (photos[0] if photos else r["photo"]), "favs": r["favs"],
                     "seen": T.parse_iso(r["live_at"] or r["first_seen"]).timestamp(), "status": r["status"],
                     "est": est, "n": n, "scope": scope, "margin": margin, "deal": deal,
-                    "advice": market_advice(cfg,dict(r),sales), "repeat": r["id"] in repeats,
+                    "advice": advice, "warning": warning, "repeat": r["id"] in repeats,
                     "published": dict(r).get("published_epoch"),
                     "currency": r["currency"] or "EUR", "examples": sales[:5] if n else []})
     return out
@@ -1742,6 +1733,7 @@ function eligible(c){{
  (c.status==='active'&&c.advice?.gain!=null&&c.advice[i?'roi':'gain']>=el.valueAsNumber));
 }}
 function comparison(c){{
+ if(c.warning)return `<div class="est"><b>Catégorie à vérifier</b><p>${{e(c.warning)}}. Estimation suspendue.</p></div>`;
  if(c.currency!=='EUR')return '<div class="est">Estimation en euros indisponible</div>';
  const count=c.n===1?'1 vente comparable':c.n+' ventes comparables';
  if(!c.n)return '<div class="est">Pas de vente comparable identifiée</div>';
@@ -1757,7 +1749,7 @@ function comparison(c){{
  return `<div class="est">${{numbers}}<details>
    <summary>${{count}}</summary>
    ${{a.gain!=null?'<p>Scénario prudent · revente à '+eur(a.floor)+' → marge brute '+eur(a.downside)+'. Offre maximale '+eur(a.cap)+'.</p>':''}}
-   <p>${{c.n>5?'5 dernières ventes. ':''}}Prix affichés avant la vente, dans ce filtre. Médiane sur 30 ventes maximum. Protection incluse, livraison ${{a.shipping?eur(a.shipping):'non déduite'}}, hors boost et autres frais. Plafond prudent calculé sur le quart inférieur des prix et limité au prix demandé.</p>
+   <p>${{c.n>5?'5 dernières ventes. ':''}}Prix affichés avant la vente, dans ce filtre. Médiane sur 30 ventes maximum. Protection ${{a.estimated?'estimée':'incluse'}}, livraison ${{a.shipping?eur(a.shipping):'non déduite'}}, hors boost et autres frais. Plafond prudent calculé sur le quart inférieur des prix et limité au prix demandé.</p>
    <ul>${{rows}}</ul></details></div>`;
 }}
 function card(c){{
@@ -1860,7 +1852,7 @@ function drain(){{if(draining||!Q.length)return;draining=true;const c=Q.shift();
  try{{
   D.unshift(c);
   if(D.length>500)seenIds.delete(D.pop().id);
-  if(eligible(c)&&(!OD.checked||c.deal)){{insertCard(c);beep(c.deal);}}
+  if(!OD.checked||c.deal){{if(eligible(c)){{insertCard(c);beep(c.deal);}}}}
  }}
  finally{{
   if(Q.length)setTimeout(()=>{{draining=false;drain();}},document.hidden?0:Math.min(90,Math.floor(350/Q.length)));
@@ -2564,6 +2556,7 @@ class Handler(BaseHTTPRequestHandler):
             con = T.db()
             try:
                 if self.path == "/carnet/item":
+                    CN.validate_entry(f)
                     CN.save_item(con, f, f.get("id") or None)
                     msg = "Article enregistré."
                 elif self.path == "/carnet/item/delete":

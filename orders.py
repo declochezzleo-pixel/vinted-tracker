@@ -111,10 +111,12 @@ def parse(js, kind):
                 date = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(date))
             price = _num(_first(o, "price", "total_price", "item_price", "price_numeric", "amount", "items.price",
                                 "item.price"))
+            brand = _first(o,"brand_title","brand.title","brand.name","items.brand_title","item.brand_title",
+                           "items.brand.title","item.brand.title","brand")
             out.append({
                 "id": str(oid), "kind": kind,
                 "title": _first(o, "title", "item_title", "items.title", "item.title"),
-                "brand": _first(o, "brand_title", "brand", "items.brand_title", "item.brand_title"),
+                "brand": brand.strip() if isinstance(brand,str) else None,
                 "photo": _first(o, "photo.url", "photo.thumbnails.url", "items.photo.url", "item.photo.url", "image.url"),
                 "url": _first(o, "url", "item.url", "items.url"),
                 "price": price,
@@ -296,7 +298,7 @@ def month_of(date):
 
 def stats(con):
     ensure(con)
-    rows = [dict(r) for r in con.execute("SELECT * FROM vt_orders ORDER BY COALESCE(date, updated_at) DESC")]
+    rows = [dict(r) for r in con.execute("SELECT * FROM vt_orders WHERE upper(coalesce(currency,'EUR'))='EUR' ORDER BY COALESCE(date, updated_at) DESC")]
     sold = [r for r in rows if r["kind"] == "sold"]
     bought = [r for r in rows if r["kind"] == "purchased"]
 
