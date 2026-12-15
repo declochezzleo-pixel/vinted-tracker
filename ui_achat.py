@@ -205,13 +205,15 @@ async function connectVinted() {{
   try {{
     await post('/api/purchase/connect/start', {{client_id:id}});
     out.textContent='Connecte-toi dans la fenêtre Vinted…';
-    const poll=async()=>{{
-      const s=await (await fetch('/api/purchase/connect/status?client_id='+encodeURIComponent(id)+'&_='+Date.now())).json();
+    const poll=async()=>{{try{{
+      const response=await fetch('/api/purchase/connect/status?client_id='+encodeURIComponent(id)+'&_='+Date.now(),{{signal:AbortSignal.timeout(15000)}});
+      if(!response.ok)throw Error('Connexion non confirmée');
+      const s=await response.json();
       out.textContent=s.message||s.status;
       if(s.status==='ready'){{ await post('/api/purchase/connect/finish', {{client_id:id}}); out.textContent='Vinted connecté et session chiffrée.'; setTimeout(()=>location.reload(),600); }}
       else if(['error','timeout'].includes(s.status)) throw new Error(s.message||'Connexion échouée');
-      else setTimeout(poll,1500);
-    }}; poll();
+      else if(s.status==='linked')location.reload();else setTimeout(poll,1500);
+    }}catch(e){{out.textContent='Erreur : '+e.message;}}}}; poll();
   }} catch(e) {{ out.textContent='Erreur : '+e.message; }}
 }}
 async function createRule() {{
