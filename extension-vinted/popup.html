@@ -1,13 +1,58 @@
-<!doctype html><html lang="fr"><head><meta charset="utf-8"><style>
-body{width:300px;margin:0;padding:16px;background:#0b0d12;color:#e8eaf0;font:13px -apple-system,system-ui,sans-serif}
-h1{font-size:15px;margin:0 0 4px}p{color:#9aa1ad;margin:0 0 12px;line-height:1.4}
-input{width:100%;box-sizing:border-box;padding:9px 10px;border-radius:9px;border:1px solid #303642;background:#13161d;color:#fff;font:12px ui-monospace,Menlo,monospace}
-button{margin-top:10px;width:100%;padding:10px;border:0;border-radius:9px;background:#d7ff38;color:#11140a;font-weight:700;cursor:pointer}
-#out{margin-top:10px;min-height:18px}.ok{color:#9ef01a}.err{color:#ff7a7a}
-</style></head><body>
-<h1>Relier Vinted au tracker</h1>
-<p>Connecte-toi à vinted.fr dans ce Chrome : la liaison se fait toute seule. Le bouton la relance au besoin.</p>
-<button id="go">Relier mon compte Vinted</button>
-<div id="out"></div>
-<script src="link.js"></script><script src="popup.js"></script>
-</body></html>
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Vinted Tracker · Liaison</title>
+<style>
+:root{color-scheme:light;--accent:#4e46a3;--hover:#3d3584;--soft:#eeecfa;--ink:#182132;--mute:#536078;--line:#e1e5eb}
+*{box-sizing:border-box}
+body{width:356px;margin:0;background:#fff;color:var(--ink);font:14px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+header,footer,.row,button,a{display:flex;align-items:center}
+header{padding:16px 20px;gap:10px;border-bottom:1px solid var(--line);font-size:16px;font-weight:700;letter-spacing:-.35px}
+svg{display:block;flex:none;width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.mark{width:32px;height:32px;padding:5px;border-radius:9px;color:white;background:var(--accent)}
+main{padding:20px}
+h1{font-size:19px;line-height:1.3;letter-spacing:-.45px;margin:0 0 12px}
+#panel{background:#f7f8fa;border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+.row{gap:8px;color:var(--accent);font-weight:620}
+.dot{width:8px;height:8px;background:currentColor;border-radius:50%;flex:none}
+#out{color:var(--mute);margin:6px 0 0;font-size:13px;overflow-wrap:anywhere;white-space:pre-line}
+#panel[data-state="ok"]{background:#f6f5ff;border-color:#dedbf6}
+#panel[data-state="error"] .row{color:#a8392c}
+#panel[data-state="pending"] .dot{animation:pulse 1s ease-in-out infinite alternate}
+@keyframes pulse{to{opacity:.3}}
+@media(prefers-reduced-motion:reduce){.dot{animation:none!important}}
+button{width:100%;justify-content:center;gap:8px;min-height:42px;border:0;border-radius:8px;background:var(--accent);color:white;cursor:pointer;font:inherit;font-weight:600}
+button:hover{background:var(--hover)}
+button:disabled{opacity:.72;cursor:progress}
+:focus-visible{outline:3px solid #938bde;outline-offset:3px}
+footer{justify-content:space-between;padding:13px 20px;border-top:1px solid var(--line);font-size:12px}
+a{gap:5px;color:var(--accent);text-decoration:none;font-weight:600}
+a:hover{text-decoration:underline;color:var(--hover)}
+a svg{width:14px;height:14px}
+</style>
+</head>
+<body>
+<header>
+  <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h9l9 9-8 8-10-10Z"/><circle cx="7.5" cy="8" r="1"/><path d="m9 14 2-2 2 2 3-3"/></svg>
+  Vinted Tracker
+</header>
+<main>
+  <h1>Compte Vinted</h1>
+  <div id="panel" role="status" aria-live="polite" aria-atomic="true">
+    <div class="row"><span class="dot"></span><span id="state">Liaison automatique</span></div>
+    <p id="out">Ouvre Vinted dans ce navigateur et connecte-toi. Garde le tracker ouvert sur ton Mac.</p>
+  </div>
+  <button id="go" type="button">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 13 4-4m-6 2-2 2a4 4 0 0 0 6 6l3-3m1-3 2-2a4 4 0 0 0-6-6L9 8"/></svg>
+    <span id="action">Relier mon compte Vinted</span>
+  </button>
+</main>
+<footer>
+  <a href="https://www.vinted.fr/" target="_blank" rel="noopener noreferrer">Ouvrir Vinted <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+  <a href="http://localhost:8765/settings" target="_blank" rel="noopener noreferrer">Réglages du tracker <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+</footer>
+<script src="link.js"></script>
+<script src="popup.js"></script>
+</body>
+</html>
