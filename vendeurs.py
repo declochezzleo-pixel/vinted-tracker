@@ -17,7 +17,7 @@ import tracker as T
 import filtres as F
 import scans as S
 
-PERIODS = OrderedDict((("7", ("7 jours", 7)), ("30", ("30 jours", 30)), ("90", ("3 mois", 90)),
+PERIODS = OrderedDict((("7", ("7 jours", 7)), ("14", ("14 jours", 14)), ("30", ("30 jours", 30)), ("90", ("3 mois", 90)),
                        ("180", ("6 mois", 180)), ("365", ("1 an", 365))))
 GAMMES = (("petit", "Petit prix", 0, 30), ("milieu", "Milieu de gamme", 30, 100), ("premium", "Premium", 100, 300),
           ("luxe", "Luxe", 300, None))
@@ -50,7 +50,7 @@ def sales(con, since=None, seller_id=None):
         where.append("seller_id=?")
         args.append(int(seller_id))
     out = {}
-    for r in con.execute(f"""SELECT id, seller_id, seller_login, seller_pro, brand, catalog_id, price, sold_at, first_seen,
+    for r in con.execute(f"""SELECT id, seller_id, seller_login, seller_pro, brand, catalog_id, price, currency, sold_at, first_seen,
                                     photos, photo, domain, title, url, size, condition, favs, status
                              FROM items WHERE {' AND '.join(where)} ORDER BY sold_at""", args):
         if r["id"] not in out:
@@ -65,7 +65,7 @@ def sales(con, since=None, seller_id=None):
             pw.append("p.seller_id=?")
             pa.append(int(seller_id))
         for r in con.execute(f"""SELECT p.id, p.seller_id, s.login AS seller_login, s.business AS seller_pro,
-                                        b.name AS brand, p.catalog_id, p.price, p.sold_at, p.first_seen, NULL AS photos,
+                                        b.name AS brand, p.catalog_id, p.price, p.currency, p.sold_at, p.first_seen, NULL AS photos,
                                         p.photo, 'www.vinted.fr' AS domain, p.title, p.url, NULL AS size,
                                         NULL AS condition, p.favs, p.status
                                  FROM pep_items p LEFT JOIN pep_brands b ON b.key=p.brand_key
@@ -97,6 +97,8 @@ def ranking(con, period="30", categories=(), brands=(), countries=(), gamme_key=
     cat_ids = {str(c) for c in categories if c}
     rows = []
     for r in sales(con, since):
+        if r["currency"] not in (None, "EUR") or not r["seller_id"]:
+            continue
         if brand_keys and S.norm(r["brand"]) not in brand_keys:
             continue
         if cat_ids and str(r["catalog_id"] or "") not in cat_ids and not any(

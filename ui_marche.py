@@ -1,10 +1,12 @@
 """Pages Top Vendeurs (rythme réel des vendeurs) et Catégories (ce qui se vend le mieux). Thème clair de l'outil."""
+import time
 from urllib.parse import urlencode
 
 import live as L
 import marche as MK
+import tracker as T
 import modeles as MO
-from ui_scan import esc, eur, head
+from ui_scan import esc, eur, head, seller_tabs
 
 CSS = """<style>
 .mk-rate{display:flex;align-items:center;gap:8px;min-width:150px}.mk-rate .pbar{flex:1}
@@ -65,13 +67,19 @@ def _opt(val, lab, cur):
 
 def page_sellers(con, cfg, rows, total, q, counts):
     form = f"""<form class="card tbar sfilters" method="get" action="/opportunities/sellers">
+  <input type="hidden" name="vue" value="rythme">
   <select name="kind" aria-label="Type de pièce"><option value="">Toutes les pièces</option>{''.join(_opt(k, k, q.get('kind', '')) for k in KINDS)}</select>
   <input name="brand" value="{esc(q.get('brand', ''))}" placeholder="Marque" aria-label="Marque">
   <select name="gamme" aria-label="Gamme de prix"><option value="">Toutes gammes</option>{''.join(_opt(k, lab, q.get('gamme', '')) for k, lab, _, _ in MK.GAMMES)}</select>
   <select name="pro" aria-label="Pro ou particulier"><option value="">Pro et particuliers</option>{_opt('particulier', 'Particuliers', q.get('pro', ''))}{_opt('pro', 'Pro', q.get('pro', ''))}</select>
   <select name="sort" aria-label="Tri">{_opt('rythme', 'Tri : ventes par jour', q.get('sort', 'rythme'))}{_opt('ca', 'Tri : CA estimé par mois', q.get('sort', 'rythme'))}{_opt('total', 'Tri : ventes au total', q.get('sort', 'rythme'))}{_opt('prix', 'Tri : prix médian', q.get('sort', 'rythme'))}</select>
-  <button class="btn pri" type="submit">Appliquer</button><a class="btn" href="/opportunities/sellers">Effacer</a>
-  <a class="btn" href="/opportunities/sellers/export">Exporter CSV</a></form>"""
+  <button class="btn pri" type="submit">Appliquer</button><a class="btn" href="/opportunities/sellers?vue=rythme">Effacer</a>
+  <a class="btn" href="/opportunities/sellers/export?{esc(urlencode(dict(q, vue='rythme')))}">Exporter CSV</a></form>"""
+    pause = ""
+    if MK.STATE["next_at"] > time.time() and MK.STATE["last_error"]:
+        resume = time.strftime("%H h %M", time.localtime(MK.STATE["next_at"]))
+        why = "Vinted limite les relevés" if "429" in MK.STATE["last_error"] else "Relevés en pause"
+        pause = f'<p class="warn">{why}. Prochain essai vers {resume}. Les ventes observées restent accessibles.</p>'
     kpis = f"""<div class="kpis">
   <div class="kpi hl"><span>Vendeurs mesurés</span><b>{counts['measured']}</b><small>rythme connu (au moins 2 relevés)</small></div>
   <div class="kpi"><span>Vendeurs suivis</span><b>{counts['tracked']}</b><small>{counts['profiles']} profils lus au total</small></div>
@@ -100,7 +108,7 @@ def page_sellers(con, cfg, rows, total, q, counts):
     else:
         table = (f'<div class="empty">Mesure en cours : {counts["profiles"]} vendeur(s) relevé(s) une première fois. '
                  "Le rythme de vente s'affiche après un second relevé, environ 24 h plus tard.</div>")
-    return CSS + head("Top Vendeurs", "Les vendeurs qui vendent le plus vite, d'après leur vrai compteur de ventes Vinted.") + kpis + form + f"""
+    return CSS + head("Top Vendeurs", "Les vendeurs qui vendent le plus vite, d'après leur vrai compteur de ventes Vinted.") + seller_tabs("rythme") + pause + kpis + form + f"""
 <section class="card">{table}
 <p class="foot">Chaque vendeur repéré par l'outil (ventes vues par tes filtres, exploration, annonces vendues vite) a son compteur
 public « articles vendus » relevé environ une fois par jour. Ventes / jour = écart entre deux relevés, sur 8 jours au plus :
@@ -212,3 +220,86 @@ l'analyse des niches.</p>{other_rows}</section></div>
 <script>document.querySelectorAll('.mk-an').forEach(b=>b.onclick=async()=>{{b.disabled=true;
 try{{const r=await fetch('/opportunities/niches/analyze',{{method:'POST',body:new URLSearchParams({{key:b.dataset.key}})}});
 b.textContent=r.ok?'Analyse programmée':'Indisponible';}}catch(e){{b.disabled=false;b.textContent='Réessayer';}}}});</script>"""
+
+
+def discovery_sellers(rows, total, q, counts):
+    """Le compteur est celui du profil entier. Les marques viennent des pièces observées."""
+    brand = q.get("brand", "").strip()
+    url = "/opportunities/sellers/export?" + urlencode(dict(q, vue="selection"))
+    body = CSS + head("Top Vendeurs", "Découvre des dressings actifs parmi les profils suivis par ton tracker.")
+    body += seller_tabs("selection") + coverage_panel(counts)
+    body += f"""<form class="card tbar sfilters" method="get" action="/opportunities/sellers">
+      <input type="hidden" name="vue" value="selection">
+      <input name="brand" value="{esc(brand)}" placeholder="Rechercher une marque" aria-label="Marque">
+      <select name="gamme" aria-label="Gamme de prix"><option value="">Tous les prix médians</option>
+      {''.join(_opt(k, lab, q.get('gamme')) for k, lab, _, _ in MK.GAMMES)}</select>
+      <select name="pro" aria-label="Type de vendeur"><option value="">Tous les vendeurs</option>
+      {_opt('particulier','Particuliers',q.get('pro'))}{_opt('pro','Professionnels',q.get('pro'))}</select>
+      <button class="btn pri">Appliquer</button><a class="btn" href="/opportunities/sellers">Effacer</a>
+      <a class="btn" href="{esc(url)}">Exporter CSV</a></form>"""
+    explanation = ("Recherche par marque, sans limite par famille." if brand else
+                   "Trois profils maximum par famille de marque principale pour varier les résultats.")
+    body += f"""<section class="card"><h2>{len(rows)} profils sélectionnés parmi les compteurs relevés</h2>
+      <p class="h2s">Tri par compteur de ventes cumulées sur Vinted. Au moins une annonce en ligne lors du dernier relevé effectué dans les 14 derniers jours. {explanation} La sélection dépend des profils découverts par le tracker.</p>"""
+    if not rows:
+        return body + '<div class="empty">Aucun profil actif pour cette sélection. <a href="/opportunities/sellers?vue=ventes">Voir les ventes observées</a></div></section>'
+    lines = []
+    for r in rows:
+        sid = r["id"]
+        rhythm = num(r["rate"]) + " / j" if r["rate"] is not None else "En attente"
+        lines.append(f"""<tr><td class="n rank">{r['rank']}</td>
+          <td><a class="sv" href="/opportunities/seller?id={sid}"><span><b>{esc(r['login'])}</b>
+          <br><small class="mk-sub">{esc(r['country'])} {'Pro' if r['pro'] else ''}</small></span></a></td>
+          <td class="n"><b>{format(r['given'], ',').replace(',', ' ')}</b></td><td class="n">{rhythm}</td>
+          <td class="n">{r['listed']}</td><td>{tags(r['brands']) or '—'}<div class="mk-sub">{esc(', '.join(r['kinds']))}</div></td>
+          <td>{photos(r['photos'][:3])}</td><td class="n">{eur(r['price'])}</td>
+          <td><a class="btn" target="_blank" rel="noopener" href="https://www.vinted.fr/member/{sid}">Dressing ↗</a></td></tr>""")
+    return body + """<div class="table-scroll"><table class="otable"><thead><tr><th>Rang</th><th>Vendeur</th>
+        <th class="n">Ventes cumulées</th><th class="n">Rythme</th><th class="n">En ligne</th>
+        <th>Marques et pièces vues</th><th>Annonces</th><th class="n">Prix médian</th><th></th>
+        </tr></thead><tbody>""" + "".join(lines) + """</tbody></table></div>
+        <p class="foot">Le rythme nécessite deux relevés du compteur. Les marques et le prix médian décrivent
+        les annonces vues. Les ventes cumulées couvrent tout le profil, toutes marques confondues.</p></section>"""
+
+
+def coverage_panel(counts):
+    data = counts.get("coverage")
+    if not data:
+        return '<p class="note">Première analyse des vendeurs en cours.</p>'
+    when = T.parse_iso(data["updated"]).astimezone()
+    age = (T.now() - when).total_seconds()
+    label = "Dernière analyse" if age < 600 else "Dernière analyse · actualisation en retard"
+    def fmt(n):
+        return f"{n:,}".replace(",", " ")
+    return f"""<div class="kpis">
+      <div class="kpi hl"><span>Vendeurs repérés · 14 j</span><b>{fmt(data['sellers'])}</b>
+      <small>{fmt(data['listings'])} annonces explorées</small></div>
+      <div class="kpi"><span>Avec vente observée</span><b>{fmt(data['selling'])}</b>
+      <small>Dans l’exploration hors filtres personnels</small></div>
+      <div class="kpi"><span>Compteurs Vinted relevés</span><b>{fmt(counts['profiles'])}</b>
+      <small>{fmt(counts['measured'])} rythmes mesurés · tous profils suivis</small></div>
+      </div><p class="h2s">{label} le {when:%d/%m à %H:%M} · Analyse locale toutes les 3 min.
+      Les compteurs sont vérifiés séparément.</p>"""
+
+
+def pool_page(rows, counts):
+    body = CSS + head("Top Vendeurs", "Les prochains profils à vérifier dans le catalogue exploré.")
+    body += seller_tabs("catalogue") + coverage_panel(counts)
+    if MK.STATE["next_at"] > time.time() and MK.STATE["last_error"]:
+        resume = time.strftime("%H h %M", time.localtime(MK.STATE["next_at"]))
+        body += f'<p class="warn">Relevés Vinted en pause. Prochain essai vers {resume}. L’analyse locale continue.</p>'
+    lines = []
+    for r in rows:
+        sid = r["seller_id"]
+        name = esc(r["login"] or f"#{sid}")
+        reason = "Vente détectée" if r["sales"] else "Publications régulières"
+        lines.append(f"""<tr><td><a href="/opportunities/seller?id={sid}&amp;period=14"><b>{name}</b></a></td>
+          <td>{reason}</td><td class="n">{r['sales'] or '—'}</td><td class="n">{r['listings']}</td>
+          <td class="n">{r['days']}</td><td><a class="btn" target="_blank" rel="noopener"
+          href="https://www.vinted.fr/member/{sid}">Dressing ↗</a></td></tr>""")
+    return body + """<section class="card"><h2>File de vérification</h2>
+      <p class="h2s">Sur 14 jours, la file alterne ventes observées et publications régulières.
+      Un tiret indique qu’aucune vente indépendante n’a été observée. Le volume d’annonces seul ne prouve aucune vente.</p>
+      <div class="table-scroll"><table class="otable"><thead><tr><th>Vendeur</th><th>Motif</th>
+      <th class="n">Ventes vues</th><th class="n">Annonces vues</th><th class="n">Jours de détection</th><th></th></tr></thead>
+      <tbody>""" + ("".join(lines) or '<tr><td colspan="6">Aucun profil en attente.</td></tr>') + "</tbody></table></div></section>"

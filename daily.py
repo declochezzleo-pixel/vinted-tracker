@@ -108,6 +108,20 @@ def profitable(items, today):
     return {k for k,v in groups.items() if len(v)>=3 and sum(v)>0 and sum(p>0 for p in v)*3>=2*len(v)}
 
 
+def discoveries(rows):
+    from ui_pieces import url
+    picks = []
+    for r in rows:
+        if not r["recent"]:
+            continue
+        label = f"{r['sold']} ventes · {r['sellers']} vendeurs · médiane {eur(r['price'],2)}"
+        label += (" · simulation d’achat à " + eur(r["buy"],2)) if r["buy"] else " · à observer"
+        picks.append(link(url(r["brand"]), r["name"], label))
+        if len(picks) == 3:
+            break
+    return "".join(picks)
+
+
 def rising(rows):
     picks = {}
     for row in rows:
@@ -140,10 +154,10 @@ MARKET = """
 <p class="foot"><a href="/feed" class="lk">Ouvrir le flux direct →</a> · Priorité aux prix sous le plafond, puis aux marques rentables sur 90 jours. Vérifie la disponibilité.</p>
 </section>
 <section class="card">
-<h2>Niches en progression</h2>
-<p class="h2s">Évolution du taux de vente en 48 h entre deux semaines de suivi. Au moins 10 annonces et 70 % de suivi par semaine.</p>
+<h2>À découvrir hors de tes filtres</h2>
+<p class="h2s">Pièces vendues chez plusieurs vendeurs sur 30 jours, dont une vente ces 7 derniers jours. Prix affichés avant vente. Les hausses de rotation comparent deux semaines de suivi.</p>
 <div id="daily-rising" class="daily-links" aria-live="polite">Comparaison des deux semaines…</div>
-<p class="foot"><a href="/opportunities/niches" class="lk">Explorer les marques de niche →</a></p>
+<p class="foot"><a href="/opportunities/sellers?vue=pieces" class="lk">Toutes les pièces vendues →</a> · <a href="/opportunities/niches" class="lk">Explorer les marques de niche →</a></p>
 </section>
 <script>
 (()=>{
@@ -176,6 +190,7 @@ MARKET = """
  }
  refresh("deals");refresh("rising");
  setInterval(()=>{if(!document.hidden)refresh("deals")},60000);
+ setInterval(()=>{if(!document.hidden)refresh("rising")},300000);
  document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh("deals")});
 })();
 </script>"""

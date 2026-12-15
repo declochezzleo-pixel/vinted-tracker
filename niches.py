@@ -217,7 +217,7 @@ def _group(rs, now, cfg, measured):
                 resale=typical if stage != "interest" else None, price=typical, prudent=prudent, buy=buy,
                 score=score, signals=signals(complete, priced, now), checked=checked, mature=n, sellers=len(sellers), favs=favs,
                 photo=next((r["photo"] for r in evidence if r["photo"]), None),
-                examples=[{k: r[k] for k in ("id","title","price","photo","hours","sold_at","favs")} for r in evidence[:6]])
+                examples=[{k: r[k] for k in ("id","title","price","photo","hours","sold_at","favs","seller_id")} for r in evidence[:6]])
 
 
 def rank(con, cfg, mine, big, now=None):

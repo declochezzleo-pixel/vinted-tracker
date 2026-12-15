@@ -189,40 +189,9 @@ def classify(title, brand, catalog_id=None):
     return kind, ""
 
 
-def estimates(con, tracker):
-    # A cached estimate must never come from another database or a rolled back transaction.
-    path = con.execute("PRAGMA database_list").fetchone()[2]
-    cacheable = bool(path) and not con.in_transaction
-    cache_key = (path, tracker)
-    cached = _est_cache.get(cache_key) if cacheable else None
-    if cached and time.monotonic() - cached[0] < 30:
-        return cached[1]
-    rows = con.execute("""SELECT id, title, brand, price, sold_at, size, condition, catalog_id FROM items
-                          WHERE tracker=? AND status='sold' AND price>0
-                          AND COALESCE(currency,'EUR')='EUR'
-                          ORDER BY sold_at DESC, id DESC""", (tracker,))
-    groups = collections.defaultdict(list)
-    for row in rows:
-        kind, _ = classify(row["title"], row["brand"], row["catalog_id"])
-        if kind and row["brand"] and valid_price(row["price"]):
-            model = model_name(row["title"], row["brand"])
-            group = groups[row["brand"].strip().casefold(), kind, model]
-            if len(group) < 31:
-                group.append(dict(row))
-    if cacheable:
-        if len(_est_cache) >= 128:
-            _est_cache.clear()
-        _est_cache[cache_key] = (time.monotonic(), groups)
-    return groups
-
-
-def comparable_sales(con, tracker, brand, title, item_id, catalog_id=None):
-    kind, _ = classify(title, brand, catalog_id)
-    if not kind or not brand or brand.strip().casefold() == "sans marque":
-        return []
-    key = (brand.strip().casefold(), kind, model_name(title, brand))
-    group = estimates(con, tracker).get(key, ())
-    return [sale for sale in group if sale["id"] != item_id][:30]
+def comparable_sales(con, tracker, brand, title, item_id, catalog_id=None, **options):
+    from market_sales import comparable
+    return comparable(con, tracker, brand, title, item_id, catalog_id, **options)
 
 
 def valid_price(value):
@@ -259,16 +228,23 @@ def valuation(cfg, price, total, currency, sales):
                "étendu" if count >= 10 and spread <= Decimal(".3") else "intermédiaire")
     deal = (gain > 0 and gain >= cents(cfg.get("alerte_marge_min_eur",15)) and
             gain*100 >= paid*Decimal(str(cfg.get("alerte_marge_min_pct",25))))
-    return dict(resale=float(resale), gain=float(gain), downside=float(lower-paid),
+    # Un seul dressing ou des prix très dispersés ne suffisent pas à déclencher
+    # une alerte sur un ensemble de ventes importé d'autres recherches.
+    from market_sales import support
+    evidence = support(sales)
+    if evidence["outside"] and (not evidence["diverse"] or quality == "limité" or lower <= paid):
+        deal = False
+        quality = "limité"
+    return dict(**evidence, resale=float(resale), gain=float(gain), downside=float(lower-paid),
                 floor=float(lower), roi=float((gain*100/paid).quantize(Decimal(".1"),rounding=ROUND_HALF_UP)),
                 quality=quality, shipping=float(shipping), estimated=estimated, paid=float(paid), deal=deal)
 
 
-def appraise(con, cfg, tracker, brand, price, total, title="", currency="EUR", item_id=None, *, sales=None, catalog_id=None):
+def appraise(con, cfg, tracker, brand, price, total, title="", currency="EUR", item_id=None, *, sales=None, catalog_id=None, brand_id=None, condition=None):
     if not valid_price(price) or currency not in (None, "EUR"):
         return None, 0, None, None, False
     if sales is None:
-        sales = comparable_sales(con, tracker, brand, title, item_id, catalog_id)
+        sales = comparable_sales(con, tracker, brand, title, item_id, catalog_id, brand_id=brand_id, condition=condition)
     result = valuation(cfg, price, total, currency, sales)
     if not result:
         return None, len(sales), None, None, False
@@ -654,7 +630,8 @@ class Feed:
         for d in fresh:
             est, _, _, margin, deal = appraise(
                 self.con, self.cfg, w.name, d["brand"], d["price"], d.get("total"),
-                d.get("title"), d.get("currency"), d["id"], catalog_id=d.get("catalog_id"))
+                d.get("title"), d.get("currency"), d["id"], catalog_id=d.get("catalog_id"),
+                brand_id=d.get("brand_id"), condition=d.get("condition"))
             try:
                 purchase_on_new_item(self.con, self.log, {
                     "id": d.get("id"), "title": d.get("title"), "brand": d.get("brand"),

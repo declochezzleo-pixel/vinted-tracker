@@ -452,7 +452,7 @@ def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None, hea
 
 FORM_JS = r"""(()=>{
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
-const f=$('#ff'),pv=$('#pv');let t;
+const f=$('#ff'),pv=$('#pv');let t,previewRequest;
 const e=s=>(s??'').toString().replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const eur=x=>x==null?'—':Math.round(x).toLocaleString('fr-FR')+' €';
 const catalog=JSON.parse($('#cat-tree').textContent);
@@ -508,7 +508,6 @@ $$('.tagbox').forEach(box=>{const inp=box.querySelector('input');sync(box);
   if(ev.key==='Backspace'&&!inp.value){const l=box.querySelectorAll('.tag');if(l.length){l[l.length-1].remove();sync(box);}}});
  inp.addEventListener('change',()=>{if(/#\d+$/.test(inp.value)){addTag(box,inp.value);inp.value='';}});
  inp.addEventListener('blur',()=>{if(inp.value.trim()){addTag(box,inp.value);inp.value='';}});});
-let previewRequest;
 async function preview(){
  previewRequest?.abort();
  const request=previewRequest=new AbortController();
@@ -555,7 +554,7 @@ $('#impbtn').onclick=async()=>{const u=$('#impurl').value.trim();if(!u)return;
   c[k].forEach(v=>addTag(box,(r.labels[k][v]?r.labels[k][v]+' #':'#')+v));}
  if(!$('#fn').value&&r.name)$('#fn').value=r.name;
  $('#impmsg').textContent='URL importée : vérifie les champs puis enregistre.'+(c.extra.length?` (${c.extra.length} critère(s) avancé(s) conservé(s))`:'');schedule();};
-preview();})();"""
+clearTimeout(t);preview();})();"""
 
 
 def page_import_report(rep):

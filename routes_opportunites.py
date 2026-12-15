@@ -15,7 +15,9 @@ import scans as S
 import modeles as MO
 import vendeurs as V
 import marche as MK
+import seller_pool
 import ui_marche as UM
+import ui_pieces as UP
 import ui_scan as UX
 
 OLD_PATHS = {"/opportunites": "/opportunities/niches", "/scan": "/opportunities/niches"}
@@ -71,7 +73,7 @@ def get(h, con, cfg, path, q, SV):
         h.send_json(SV.niche_data(con, cfg))
         return True
     if path == "/opportunities/scan":
-        body = UX.page_scan_list(con, cfg, history(con, cfg), S.fav_keys(con, "scan"))
+        body = UX.page_scan_list(con, cfg, SV.scan_history.get(con, cfg), S.fav_keys(con, "scan"))
         return _send(h, lay(con, "__opp_scan", "Scan", body), q)
     if path in ("/opportunities/scan/view", "/opportunities/scan/edit"):
         row = S.get(con, q.get("name", ""))
@@ -138,24 +140,63 @@ def get(h, con, cfg, path, q, SV):
         sel = S.flux_rows(rows, q.get("brand") or None, int(cat) if cat and cat.isdigit() else None, ids)
         h.send_json({"cards": S.cards(sel)})
         return True
-    if path == "/opportunities/sellers":
-        rows, total = MK.seller_ranking(con, cfg, q.get("kind", ""), q.get("brand", "").strip(), q.get("gamme", ""),
-                                        q.get("pro", ""), q.get("sort", "rythme"))
-        body = UM.page_sellers(con, cfg, rows, total, q, MK.seller_counts(con, cfg))
+    if path in ("/opportunities/sellers", "/opportunities/sellers/export"):
+        export = path.endswith("/export")
+        measured = q.get("vue") == "rythme" or "kind" in q or (export and not q)
+        limit = 5000 if export else 100
+        brand = q.get("brand", "").strip()
+        if q.get("vue") == "pieces" and not export:
+            sid = _int(q.get("vendeur"), 0)
+            seller = sid if 0 < sid < 2**63 else None
+            days = _int(q.get("jours"), 30)
+            days = days if days in (7,14,30) else 30
+            rows = SV.pieces(con, cfg, seller=seller, brand=brand, days=days)
+            body = UP.page(rows, cfg, seller, brand, days, q.get("prix") == "1")
+        elif q.get("vue") == "catalogue" and not export:
+            body = UM.pool_page(seller_pool.shortlist(con), MK.seller_counts(con, cfg))
+        elif not measured and q.get("vue", "selection") == "selection":
+            rows, total = MK.seller_ranking(con, cfg, brand=brand, pro=q.get("pro", ""),
+                                            gamme_key=q.get("gamme", ""), discover=True, limit=limit)
+            if export:
+                h.send_download(S.csv_bytes(["Rang", "Vendeur", "Compteur de ventes", "En vente", "Marques", "Profil"],
+                    [[r["rank"], r["login"], r["given"], r["listed"], ", ".join(r["brands"]),
+                      f"https://www.vinted.fr/member/{r['id']}"] for r in rows]),
+                    "text/csv; charset=utf-8", "decouverte_vendeurs.csv")
+                return True
+            body = UM.discovery_sellers(rows, total, q, MK.seller_counts(con, cfg))
+        elif measured:
+            rows, total = MK.seller_ranking(con, cfg, q.get("kind", ""), brand, q.get("gamme", ""),
+                                            q.get("pro", ""), q.get("sort", "rythme"), limit=limit)
+            if export:
+                h.send_download(S.csv_bytes(["Rang", "Vendeur", "Pro", "Ventes par jour", "Ventes au total", "En vente",
+                                             "Prix médian (€)", "CA estimé par mois (€)", "Pièces", "Marques", "Profil"],
+                                            [[r["rank"], r["login"], "oui" if r["pro"] else "non", round(r["rate"], 2), r["given"],
+                                              r["listed"], r["price"], round(r["ca"]) if r["ca"] else "", ", ".join(r["kinds"]),
+                                              ", ".join(r["brands"]), f"https://www.vinted.fr/member/{r['id']}"] for r in rows]),
+                                "text/csv; charset=utf-8", "top_vendeurs.csv")
+                return True
+            body = UM.page_sellers(con, cfg, rows, total, q, MK.seller_counts(con, cfg))
+        else:
+            q = {"sort": "ventes", **q, "vue": "ventes"}
+            q["period"] = q.get("period") if q.get("period") in V.PERIODS else "14"
+            q["min"] = max(1, _int(q.get("min"), 2))
+            rows, total = V.ranking(con, q["period"], [q.get("cat")], [brand],
+                                    [q["country"]] if q.get("country") else [], q.get("gamme", ""),
+                                    q.get("pro", ""), q["min"], q["sort"], limit=limit)
+            if export:
+                h.send_download(S.csv_bytes(["Rang", "Vendeur", "Ventes observées", "CA estimé (€)", "Prix moyen (€)", "Profil"],
+                                            [[r["rank"], r["login"], r["sales"], r["ca"], r["avg"],
+                                              f"https://www.vinted.fr/member/{r['id']}"] for r in rows]),
+                                "text/csv; charset=utf-8", "ventes_observees.csv")
+                return True
+            traced = {S.meta(r).get("seller_id") for r in S.list_traces(con)}
+            body = UX.page_sellers(con, cfg, rows, total, q, F.labels(con, "catalog").items(),
+                                   [name for _, name in F.suggestions(con, "brand", limit=400)], traced)
         return _send(h, lay(con, "__opp_sellers", "Top Vendeurs", body), q)
-    if path == "/opportunities/sellers/export":
-        rows, _ = MK.seller_ranking(con, cfg, limit=5000)
-        h.send_download(S.csv_bytes(["Rang", "Vendeur", "Pro", "Ventes par jour", "Ventes au total", "En vente",
-                                     "Prix médian (€)", "CA estimé par mois (€)", "Pièces", "Marques", "Profil"],
-                                    [[r["rank"], r["login"], "oui" if r["pro"] else "", round(r["rate"], 2), r["given"],
-                                      r["listed"], r["price"], round(r["ca"]) if r["ca"] else "", ", ".join(r["kinds"]),
-                                      ", ".join(r["brands"]), f"https://www.vinted.fr/member/{r['id']}"] for r in rows]),
-                        "text/csv; charset=utf-8", "top_vendeurs.csv")
-        return True
     if path == "/opportunities/categories":
         days = _int(q.get("jours"), 14)
         days = days if days in (7, 14, 30) else 14
-        rows = MK.categories(con, cfg, days)
+        rows = SV.category_stats.get(con, cfg) if days == 14 else MK.categories(con, cfg, days)
         niches = niche_links(con, cfg, SV)
         if q.get("kind"):
             row = next((r for r in rows if r["kind"] == q["kind"]), None) or MK.empty_category(q["kind"][:60])
@@ -284,6 +325,7 @@ def post(h, path, f, multi, SV):
         S.ensure(con)
         if path == "/opportunities/niches/analyze":
             if P.request_analysis(con, f.get("key", "")):
+                SV.discovery_lists.invalidate()
                 h.send_json({"queued": True})
             else:
                 h.send_json({"error": "Cette marque n’est plus candidate. Actualise les résultats."}, 409)

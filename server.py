@@ -25,7 +25,9 @@ import live as L  # noqa: E402
 import discovery as D  # noqa: E402
 import pepites as P  # noqa: E402
 import niches as N  # noqa: E402
+import market_sales as MS
 import marche as MK  # noqa: E402
+import seller_pool  # noqa: E402
 import filtres as F  # noqa: E402
 import bots as B  # noqa: E402
 import ui_filtres as UF  # noqa: E402
@@ -264,7 +266,8 @@ class Background:
                         "pepites": lambda: pepite_worker(self.stop_event),
                         "purchase": lambda: purchase_worker_loop(log, self.stop_event),
                         "scans": lambda: scan_worker(self.stop_event),
-                        "marche": lambda: marche_worker(self.stop_event)}
+                        "marche": lambda: marche_worker(self.stop_event),
+                        "seller_pool": lambda: seller_pool.worker(self.stop_event, log)}
         # Un compteur par fil : un fil ajouté plus tard ne doit jamais faire planter le superviseur.
         self.restarts = {name: 0 for name in self.targets}
 
@@ -320,7 +323,7 @@ class Background:
                      "restarts": self.restarts["live"], "last_beat": live_beat,
                      "stalled": bool(live_beat and now - live_beat > live_stall)},
             **{name: {"alive": self.threads.get(name) is not None and self.threads[name].is_alive(),
-                      "restarts": self.restarts.get(name, 0)} for name in ("exploration", "pepites", "purchase", "scans", "marche")},
+                      "restarts": self.restarts.get(name, 0)} for name in ("exploration", "pepites", "purchase", "scans", "marche", "seller_pool")},
         }
 
 
@@ -495,21 +498,111 @@ def opportunity_rows(con, limit=30, cfg=None, include_big=False):
 NICHE_WINDOW_DAYS = N.WINDOW.days
 
 
+# Les pages partagent les mêmes calculs. Une seule reconstruction par tableau,
+# et l'ancienne version reste consultable pendant son actualisation.
+class Summary:
+    def __init__(self, build, kind):
+        self.build, self.kind = build, kind
+        self.lock = threading.Lock()
+        self.current = None
+        self.used = 0
+
+    def invalidate(self):
+        with self.lock:
+            self.current = None
+
+    def get(self, con, cfg, warm=False):
+        if not summaries_enabled:
+            return self.build(con, cfg)
+        now = time.monotonic()
+        if not warm:
+            self.used = now
+        trackers = tuple(tuple(r) for r in con.execute(
+            "SELECT name,url,created_at,meta,active FROM trackers WHERE coalesce(kind,'filter')=? ORDER BY name",
+            (self.kind,)))
+        key = (T.DB_PATH, datetime.now().date(), trackers, cfg)
+        def valid():
+            cached = self.current
+            if cached and cached[0] == key and time.monotonic()-cached[1] < (35 if warm else 75):
+                return cached
+        cached = valid()
+        if cached:
+            return cached[2]
+        with self.lock:
+            cached = valid()
+            if cached:
+                return cached[2]
+            value = self.build(con, cfg)
+            self.current = (key, time.monotonic(), value)
+            return value
+
+
+summaries_enabled = False
+
+
+def _ranking(con, cfg):
+    return N.rank(con, cfg, FilterBrands(con), big_brands(con, cfg))
+
+
+def _overview(con, cfg):
+    return {n: tracker_data(con, n, cfg, overview=True)
+            for (n,) in con.execute(f"SELECT name FROM trackers WHERE {T.FILTER_SQL} ORDER BY name")}
+
+
+def _discovery(con, cfg):
+    mine, big = FilterBrands(con), big_brands(con, cfg)
+    return N.related(con, cfg, mine, big), N.outside(con, mine)
+
+
+discovery_lists = Summary(_discovery, "filter")
+ranking = Summary(_ranking, "filter")
+overview_stats = Summary(_overview, "filter")
+scan_history = Summary(RO.history, "scan")
+category_stats = Summary(lambda con, cfg: MK.categories(con, cfg, 14), "filter")
+
+
+def warm_summaries(stop):
+    first = True
+    while not stop.is_set():
+        for summary in (ranking, discovery_lists, overview_stats, category_stats, scan_history):
+            if stop.is_set():
+                return
+            if not first and summary is scan_history and time.monotonic() - summary.used > 300:
+                continue
+            try:
+                con = T.db()
+                try:
+                    if summary is ranking:
+                        MS.index(con, warm=True)
+                    summary.get(con, T.load_config(), warm=True)
+                finally:
+                    con.close()
+            except Exception as exc:
+                log(f"Préparation des statistiques : {exc}")
+        first = False
+        stop.wait(40)
+
+
 def niche_results(con, cfg, include_big=False):
-    P.ensure(con)
-    mine = FilterBrands(con)
-    big = set() if include_big else big_brands(con, cfg)
-    return N.rank(con, cfg, mine, big)
+    if include_big:
+        P.ensure(con)
+        return N.rank(con, cfg, FilterBrands(con), set())
+    return ranking.get(con, cfg)
+
+
+def pieces(con, cfg, *, seller=None, brand="", days=30):
+    if seller or brand:
+        return MS.pieces(con, cfg, (), (), seller=seller, brand=brand, days=days)
+    return MS.pieces(con, cfg, FilterBrands(con), big_brands(con, cfg), days=days)
 
 
 def niche_data(con, cfg):
-    mine, big = FilterBrands(con), big_brands(con, cfg)
-    rows = N.rank(con, cfg, mine, big)
-    sources = N.related(con, cfg, mine, big)
+    rows = niche_results(con, cfg)
+    sources, outside = discovery_lists.get(con, cfg)
     requests = [dict(r) for r in con.execute("""SELECT name, status FROM pep_brands
                 WHERE requested_at IS NOT NULL ORDER BY requested_at DESC LIMIT 20""")]
     return dict(rows=rows, sources=sources, favorites=sorted(SC.fav_keys(con, "niche")),
-                outside=N.outside(con, mine), requests=requests,
+                outside=outside, requests=requests,
                 updated=P._meta(con, "outside_at"), last=P.STATE.get("last_at"),
                 paused=P.STATE["next_at"] if str(P.STATE.get("last_error") or "").startswith("HTTP")
                 and P.STATE["next_at"] > time.time() else None, running=bool(BACKGROUND[0] and
@@ -1392,7 +1485,9 @@ def page_home(con, cfg):
         <li>Après quelques jours, tu vois les marques qui partent, à quel prix et en combien de temps.</li></ol>
         <a class="btn pri" href="/filters/new">Créer mon premier filtre</a></div>"""
         return layout(con, "__home", "Accueil", brief + body + DAILY.MARKET + logs_card())
-    datas = {n: tracker_data(con, n, cfg, overview=True) for n in trackers}
+    datas = overview_stats.get(con, cfg)
+    if not datas:
+        return layout(con, "__home", "Accueil", brief + DAILY.MARKET + logs_card())
     tot = sum(d["total"] for d in datas.values())
     sold = sum(d["sold"] for d in datas.values())
     per_day = collections.OrderedDict.fromkeys(next(iter(datas.values()))["per_day"], 0)
@@ -1581,7 +1676,8 @@ def listing_insight(con, cfg, item_id):
     best = None
     for row in rows:
         item = dict(row)
-        sales = L.comparable_sales(con, row["tracker"], row["brand"], row["title"], item_id, row["catalog_id"])
+        sales = L.comparable_sales(con, row["tracker"], row["brand"], row["title"], item_id, row["catalog_id"],
+                                   brand_id=row["brand_id"], condition=row["condition"])
         if best is None or len(sales) > best["count"]:
             kind, warning = L.classify(row["title"],row["brand"],row["catalog_id"])
             best = dict(title=row["title"], brand=row["brand"], category=kind, warning=warning,
@@ -1618,6 +1714,7 @@ def feed_rows(con, cfg, after=0, limit=80):
     seen_ids = set()
     out = []
     repeats = repost_ids(con, rows)
+    groups = MS.index(con) if rows else {}
     for r in rows:
         if r["id"] in seen_ids:  # anciennes bases : une même annonce publiée par deux filtres
             continue
@@ -1626,7 +1723,8 @@ def feed_rows(con, cfg, after=0, limit=80):
             photos = json.loads(r["photos"] or "[]")
         except ValueError:
             photos = []
-        sales = L.comparable_sales(con, r["tracker"], r["brand"], r["title"], r["id"], r["catalog_id"])
+        sales = L.comparable_sales(con, r["tracker"], r["brand"], r["title"], r["id"], r["catalog_id"],
+                                   brand_id=r["brand_id"], condition=r["condition"], groups=groups)
         _, warning = L.classify(r["title"],r["brand"],r["catalog_id"])
         advice = market_advice(cfg, dict(r), sales)
         est, margin = advice.get("resale"), advice.get("gain")
@@ -1678,6 +1776,7 @@ def page_feed(con, cfg):
         <select id="vt-order" aria-label="Ordre du flux"><option value="recent">Plus récentes</option><option value="gain">Marge la plus élevée</option><option value="roi">Rendement le plus élevé</option></select>
         <label>Marge mini (€) <input style="width:90px" type="number" step="0.01" min="0" id="vt-min"></label>
         <label>Rendement mini (%) <input style="width:90px" type="number" min="0" id="vt-roi"></label>
+        <label class="chk"><input type="checkbox" id="vt-safe"> Marge prudente positive · 5 ventes et 3 vendeurs minimum</label>
         <label class="chk"><input type="checkbox" id="vt-hide"> Masquer les republications possibles</label>
       </div>
       <p class="hint">Ces seuils filtrent la grille, le son et les notifications du navigateur sur cet onglet. Ils ne modifient ni les alertes macOS natives ni l’achat automatique. Vide les seuils pour revoir les annonces sans estimation.</p>
@@ -1723,12 +1822,15 @@ const ago=t=>{{const s=Math.max(0,Date.now()/1000-t);if(s<60)return'il y a '+Mat
 if(s<86400)return'il y a '+Math.round(s/3600)+' h';return'il y a '+Math.round(s/86400)+' j';}};
 try{{OD.checked=localStorage.getItem('od')==='1';}}catch(_){{}}
 const order=$('vt-order'),minGain=$('vt-min'),minRoi=$('vt-roi'),hideRepeat=$('vt-hide');
-const controls=[order,minGain,minRoi,hideRepeat];
+const safeOnly=$('vt-safe');
+const controls=[order,minGain,minRoi,hideRepeat,safeOnly];
 for(const el of controls){{
- try{{const v=sessionStorage.getItem(el.id);if(v!==null){{if(el===hideRepeat)el.checked=v==='1';else el.value=v;}}}}catch{{}}
- el.onchange=()=>{{try{{sessionStorage.setItem(el.id,el===hideRepeat?Number(el.checked):el.value)}}catch{{}}draw()}};
+ try{{const v=sessionStorage.getItem(el.id);if(v!==null){{if(el.type==='checkbox')el.checked=v==='1';else el.value=v;}}}}catch{{}}
+ el.onchange=()=>{{try{{sessionStorage.setItem(el.id,el.type==='checkbox'?Number(el.checked):el.value)}}catch{{}}draw()}};
 }}
 function eligible(c){{
+ if(safeOnly.checked&&!(c.status==='active'&&!c.repeat&&c.n>=5&&c.advice?.diverse&&
+      c.advice.quality!=='limité'&&c.advice.downside>0))return false;
  return !(hideRepeat.checked&&c.repeat)&&[minGain,minRoi].every((el,i)=>el.value===''||
  (c.status==='active'&&c.advice?.gain!=null&&c.advice[i?'roi':'gain']>=el.valueAsNumber));
 }}
@@ -1738,7 +1840,7 @@ function comparison(c){{
  const count=c.n===1?'1 vente comparable':c.n+' ventes comparables';
  if(!c.n)return '<div class="est">Pas de vente comparable identifiée</div>';
  const rows=c.examples.map(sale=>{{
-   const info=[sale.size,sale.condition,sale.sold_at?.slice(0,10).split('-').reverse().join('/')].filter(Boolean).join(' · ');
+   const info=[sale.outside?'Autre recherche':'Ce filtre',sale.size,sale.condition,sale.sold_at?.slice(0,10).split('-').reverse().join('/')].filter(Boolean).join(' · ');
    return `<li><div>${{e(sale.title)}}<small>${{e(info)}}</small></div><b>${{eur(sale.price)}}</b></li>`;
  }}).join('');
  const a=c.advice||{{}};
@@ -1747,10 +1849,10 @@ function comparison(c){{
     <div>Marge brute <strong class="${{a.gain>=0?'pos':'neg'}}">${{eur(a.gain)}} · ${{a.roi}} %</strong></div>
     <div>${{a.cap<=0?'Objectif non atteint':a.cap>=c.price?'Dans le budget':'Négocier à '+eur(a.cap)+' max.'}} · suivi ${{e(a.quality)}}</div>`;
  return `<div class="est">${{numbers}}<details>
-   <summary>${{count}}</summary>
+   <summary>${{count}}${{a.vendors?' · '+a.vendors+' vendeur'+(a.vendors===1?'':'s'):''}}</summary>
    ${{a.gain!=null?'<p>Scénario prudent · revente à '+eur(a.floor)+' → marge brute '+eur(a.downside)+'. Offre maximale '+eur(a.cap)+'.</p>':''}}
-   <p>${{c.n>5?'5 dernières ventes. ':''}}Prix affichés avant la vente, dans ce filtre. Médiane sur 30 ventes maximum. Protection ${{a.estimated?'estimée':'incluse'}}, livraison ${{a.shipping?eur(a.shipping):'non déduite'}}, hors boost et autres frais. Plafond prudent calculé sur le quart inférieur des prix et limité au prix demandé.</p>
-   <ul>${{rows}}</ul></details></div>`;
+   <p>${{c.n>5?'5 dernières ventes. ':''}}Prix affichés avant vente. Jusqu’à 30 ventes sur 30 jours, même marque, pièce, modèle et public identifiés. ${{a.outside?a.outside+' hors de ce filtre. ':''}} Protection ${{a.estimated?'estimée':'incluse'}}, livraison ${{a.shipping?eur(a.shipping):'non déduite'}}, hors boost et autres frais. Plafond prudent calculé sur le quart inférieur des prix et limité au prix demandé.</p>
+   <ul>${{rows}}</ul><a class="lk" href="/opportunities/sellers?vue=pieces&amp;brand=${{encodeURIComponent(c.brand||'')}}">Comparer les pièces de cette marque →</a></details></div>`;
 }}
 function card(c){{
  const price=c.currency==='EUR'?eur(c.price):e(c.price)+' '+e(c.currency);
@@ -2414,7 +2516,8 @@ class Handler(BaseHTTPRequestHandler):
                 offers = DAILY.deals(feed_rows(con, cfg, limit=60), time.time(), brands)
                 return self.send_json({"html": offers})
             if u.path == "/api/home/rising":
-                return self.send_json({"html": DAILY.rising(niche_results(con,cfg))})
+                picks = DAILY.discoveries(pieces(con, cfg))
+                return self.send_json({"html": picks + DAILY.rising(niche_results(con,cfg))})
             if u.path == "/api/listing-insight":
                 raw = q.get("id","")
                 if not re.fullmatch(r"[1-9][0-9]{0,17}", raw):
@@ -2789,7 +2892,10 @@ def main():
         log("Attention : curl_cffi absent, Vinted risque de bloquer.")
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     # Analyse des ventes et flux direct : deux fils indépendants, supervisés (relancés s'ils meurent).
+    global summaries_enabled
+    summaries_enabled = True
     bg = Background().start()
+    threading.Thread(target=warm_summaries, args=(bg.stop_event,), daemon=True, name="statistiques").start()
     # Catalogue complet des marques Vinted pour le champ « Marques » (rafraîchi chaque semaine).
     M.lancer_en_fond(log)
     log(f"Site lancé sur http://localhost:{PORT}")

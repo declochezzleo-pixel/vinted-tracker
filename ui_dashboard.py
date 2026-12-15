@@ -262,7 +262,7 @@ def tab_apercu(con, q):
     {_priorities(items, s, per)}
     {_performance(items,start,end)}
     <div class="two">
-      <div class="card"><h2>Ventes et bénéfice par mois</h2><p class="h2s">Bénéfice : ventes à coût connu − achat − frais − boosts.</p>{_chart(items)}</div>
+      <div class="card"><h2>Ventes et bénéfice par mois</h2><p class="h2s">Le bénéfice déduit les achats, les frais et les boosts. Les ventes sans prix d’achat sont exclues de ce calcul.</p>{_chart(items)}</div>
       <div class="card"><h2>Sur Vinted en ce moment</h2><p class="h2s">D’après la dernière synchronisation.</p>
         <div class="dbmini"><div><b>{o['en_cours']['ventes']}</b><span>vente(s) en cours</span></div>
         <div><b>{o['en_cours']['achats']}</b><span>achat(s) en cours</span></div>

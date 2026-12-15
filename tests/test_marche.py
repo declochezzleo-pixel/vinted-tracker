@@ -71,6 +71,24 @@ class Base(unittest.TestCase):
 
 
 class Sellers(Base):
+    def test_discovery_uses_profile_counts_and_unifies_families(self):
+        for sid, brand in enumerate(("Ralph Lauren", "Polo Ralph Lauren", "RRL", "LAUREN Ralph Lauren", "Alden"), 1):
+            MK.store_profile(self.con, sid, {"given_item_count": 1000-sid, "item_count": 5}, T.iso(T.now()))
+            self.con.execute("UPDATE mk_sellers SET mix=? WHERE id=?", (json.dumps({"brands":[[brand,1]]}), sid))
+        rows, n = MK.seller_ranking(self.con, {}, discover=True)
+        self.assertEqual([r["id"] for r in rows], [1, 2, 3, 5])
+        self.assertIsNone(rows[0]["rate"])
+        self.assertIsNone(rows[0]["ca"])
+        self.assertEqual(MK.seller_ranking(self.con, {}, brand="Ralph Lauren", discover=True)[1], 4)
+        self.assertEqual(MK.seller_ranking(self.con, {})[1], 0)
+
+    def test_market_sample_precedes_personal_sales(self):
+        stamp = T.iso(T.now())
+        self.con.execute("INSERT INTO mk_sample(item_id,first_seen,seller_id,st48) VALUES (10,?,23,'sold')", (stamp,))
+        self.con.execute("""INSERT INTO items(id,tracker,domain,first_seen,seller_id,status,sold_at)
+                          VALUES (1,'pull RL','www.vinted.fr',?,1,'sold',?)""", (stamp, stamp))
+        self.assertEqual(MK.next_candidate(self.con, {}), (23, "echantillon"))
+
     def test_rate_comes_from_the_sales_counter_between_two_readings(self):
         two_days = T.iso(T.now() - timedelta(days=2))
         MK.store_profile(self.con, 7, {"login": "v7", "given_item_count": 100, "item_count": 30}, two_days, "ventes")
@@ -168,6 +186,9 @@ class Queue(Base):
         MK.STATE["wrr"] = {"echantillon": 1000}
         res = MK.run_once(self.con, {"marche_pause_s": 0}, factory=self.factory, force=True)
         self.assertIn("429", res.get("error", ""))
+        MK.STATE.update(next_at=0, last_error=None)
+        self.assertEqual(MK.run_once(self.con, {}, factory=self.factory)["reason"], "pause")
+        self.assertIn("429", MK.STATE["last_error"])
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM mk_sample").fetchone()[0], 0)
 
 

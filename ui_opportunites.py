@@ -100,7 +100,7 @@ PAGE = r"""
 <div id="finder">
   <div class="top"><div>
     <h1>Marques de niche</h1>
-    <p class="sub">Des marques hors de tes filtres, classées par pièce et par ventes observées.</p>
+    <p class="sub">Des marques hors de tes filtres, classées par pièce et par ventes observées. <a class="lk" href="/opportunities/sellers?vue=pieces">Comparer les prix de vente →</a></p>
   </div><div id="nf-auto"></div></div>
   <div class="nf-tabs">
     <button id="nf-home" aria-pressed="true">Sélection</button>
@@ -168,10 +168,13 @@ function proof(r){
    'Les montants correspondent au dernier prix affiché avant détection de la vente.';
  const items=r.examples.map(x=>'<a target="_blank" rel="noopener" href="https://www.vinted.fr/items/'+Number(x.id)+'">'+image(x.photo)+
    '<span>'+esc(x.title)+'<small>'+eur(x.price)+' · '+(active?fmt.format(x.favs||0)+' favoris':'vente détectée en '+duration(x.hours)+' · '+esc(x.sold_at.slice(0,10).split('-').reverse().join('/')) )+'</small></span></a>').join('');
+ const vendors=active?[]:[...new Set(r.examples.map(x=>Number(x.seller_id)).filter(x=>Number.isSafeInteger(x)&&x>0))];
+ const links=vendors.map((id,i)=>'<a href="/opportunities/seller?id='+id+'">Vendeur '+(i+1)+'</a>').join(' · ');
  const dims=(r.signals?.dimensions||[]).map(([field,value,n,p])=>esc(field)+' '+esc(value)+' · '+n+' ventes à '+eur(p)+' en médiane').join('<br>');
  const trend=r.signals?.trend;
  const change=trend==null?'Tendance indisponible faute de recul.':'Ventes en 48 h · '+(trend>0?'+':'')+trend+' points sur deux semaines successives (au moins 10 annonces et 70 % de suivi par semaine).';
  return '<div class="nf-proof" hidden><p>'+text+'</p><p>'+change+'</p>'+
+   (links?'<p>Dressings des ventes présentées · '+links+'</p>':'')+
    (dims?'<p>'+dims+'</p>':'')+
    (r.buy?'<p>Score de rotation sur 100 fondé sur la borne basse du taux de vente, la vitesse et la dispersion des prix. Ce score ne représente pas une probabilité.</p>':'')+
    '<div class="nf-small">'+r.sellers+' vendeurs dans l’échantillon'+(r.supply?' · '+fmt.format(r.supply)+' annonces de la marque au dernier relevé':'')+
@@ -192,13 +195,15 @@ function card(indices,i){
   categories+'<div class="nf-small">'+(r.buy?'Score '+Math.round(r.score*100)+'/100 · '+(r.mature>=50&&r.checked>=.85*r.mature&&r.sold>=10?'Suivi étendu':'Suivi initial')+' · ':'')+(r.signals?.trend>=10?'En hausse +'+r.signals.trend+' pts · ':'')+(active?r.closed+' annonces actives':r.buy?'Délai médian de '+duration(r.days*24):r.sellers+' vendeurs observés')+'</div></div>'+
   '<div class="nf-metrics">'+metrics+'</div><div class="nf-actions"><a class="btn pri" href="'+esc(r.create)+'">Préparer un filtre</a>'+
   '<a class="btn nf-cat" href="/opportunities/categories?kind='+encodeURIComponent(r.type)+'" title="Comment se vend cette catégorie, et ses autres marques">Catégorie '+esc(r.type)+'</a>'+
-  '<button class="btn nf-show" aria-expanded="false">'+(active?'Voir les pièces':'Voir les ventes')+'</button></div></div>'+proof(r)+'</article>';
+  '<button class="btn nf-show" aria-expanded="false">'+(active?'Voir les pièces':'Voir les ventes')+'</button></div></div></article>';
 }
 
 const prefs=new Map();
 let groups;
 const index=new WeakMap();
-function display(){
+let pageObserver;
+function display(focusIndex){
+ pageObserver?.disconnect();
  const words=norm($('text').value.trim()).split(/\s+/), kind=$('kind').value, level=$('stage').value;
  groups=new Map();
  rows.forEach((r,i)=>{
@@ -211,26 +216,46 @@ function display(){
  });
  const selection=Array.from(groups,([b,indices])=>indices.includes(prefs.get(b))?prefs.get(b):indices[0]).sort((a,b)=>a-b);
  $('count').textContent=groups.size+' marque'+(groups.size!==1?'s':'')+' · '+[...groups.values()].reduce((s,v)=>s+v.length,0)+' combinaisons marque et pièce';
- list.innerHTML=Object.entries(headings).map(([stage,[title,desc]])=>{
-   const hits=selection.filter(i=>rows[i].stage===stage);
-   return hits.length?'<div class="nf-section"><h2>'+title+'</h2><p>'+desc+'</p></div>'+
-     hits.map(i=>card(groups.get(rows[i].brand_key),i)).join(''):'';
- }).join('')||'<div class="empty">'+(level==='confirmed'?'Aucune niche ne remplit tous les seuils de confirmation pour le moment.':onlyFav?'Aucun favori dans cette sélection.':'Aucune marque pour ces critères.')+
-  ' <button class="btn" id="nf-reset">Tout afficher</button></div>';
+ list.replaceChildren();
+ if(!selection.length){
+  list.innerHTML='<div class="empty">'+(level==='confirmed'?'Aucune niche ne remplit tous les seuils de confirmation pour le moment.':onlyFav?'Aucun favori dans cette sélection.':'Aucune marque pour ces critères.')+
+    ' <button class="btn" id="nf-reset">Tout afficher</button></div>';
+  return;
+ }
+ // Conserver toutes les données pour la recherche, monter les fiches à mesure du défilement.
+ let cursor=0;
+ function appendCards(end){
+  let html='';
+  while(cursor<Math.min(end,selection.length)){
+   const i=selection[cursor], stage=rows[i].stage;
+   if(!cursor||rows[selection[cursor-1]].stage!==stage){
+    const [title,desc]=headings[stage];
+    html+='<div class="nf-section"><h2>'+title+'</h2><p>'+desc+'</p></div>';
+   }
+   html+=card(groups.get(rows[i].brand_key),i);
+   cursor++;
+  }
+  list.insertAdjacentHTML('beforeend',html);
+  if(cursor<selection.length)pageObserver.observe(list.lastElementChild);
+ }
+ pageObserver=new IntersectionObserver((entries,observer)=>{
+   if(observer!==pageObserver||!entries.some(e=>e.isIntersecting))return;
+   observer.disconnect();appendCards(cursor+20);
+ },{rootMargin:'800px'});
+ appendCards(Math.max(20,selection.indexOf(focusIndex)+1));
 }
 function reset(){
  onlyFav=false;$('pins').setAttribute('aria-pressed','false');
  $('text').value=$('stage').value=$('kind').value='';prefs.clear();display();
 }
-let frame;
-$('text').oninput=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(display)};
+$('text').oninput=display;
 $('stage').onchange=$('kind').onchange=display;
 $('pins').onclick=()=>{onlyFav=!onlyFav;$('pins').setAttribute('aria-pressed',String(onlyFav));display()};
 list.onchange=ev=>{
  if(!ev.target.matches('.nf-category'))return;
  const i=+ev.target.value;
  prefs.set(rows[i].brand_key,i);
- display();
+ display(i);
  list.querySelector('[data-id="'+i+'"] select').focus();
 };
 async function post(url,data){
@@ -245,6 +270,7 @@ list.onclick=async ev=>{
  if(b.id==='nf-reset'){reset();return;}
  const line=b.closest('article'),r=rows[+line.dataset.id];
  if(b.matches('.nf-show')){
+  if(!line.querySelector('.nf-proof'))line.insertAdjacentHTML('beforeend',proof(r));
   const details=line.querySelector('.nf-proof');
   details.hidden=!details.hidden;
   b.setAttribute('aria-expanded',String(!details.hidden));
@@ -261,6 +287,8 @@ list.onclick=async ev=>{
  }
 };
 function mode(related,market=false){
+ if(related){fillReferences();showRelated();}
+ if(market)drawOutside();
  $('public').hidden=!market;
  $('market').setAttribute('aria-pressed',String(market));
  $('main').hidden=related||market;$('related').hidden=!related;
@@ -332,7 +360,9 @@ function repaint(){
  $('kind').options.length=1;
  [...new Set(rows.map(r=>r.type))].sort((a,b)=>a.localeCompare(b,'fr')).forEach(t=>$('kind').add(new Option(t,t)));
  $('kind').value=keep;
- fillReferences();display();showRelated();drawOutside();
+ display();
+ if(!$('related').hidden){fillReferences();showRelated();}
+ if(!$('public').hidden)drawOutside();
 }
 repaint();
 const current=document.querySelector('.masthead a.nav.on');

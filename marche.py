@@ -23,8 +23,10 @@ from datetime import timedelta
 
 import live as L
 import tracker as T
+import seller_pool
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS mk_pause (id INTEGER PRIMARY KEY, until_at REAL, reason TEXT);
 CREATE TABLE IF NOT EXISTS mk_sellers (       -- vendeurs dont le compteur de ventes est suivi
     id INTEGER PRIMARY KEY, login TEXT, business INTEGER DEFAULT 0, country TEXT,
     given INTEGER, listed INTEGER, feedback INTEGER, rep REAL,
@@ -48,12 +50,12 @@ CREATE INDEX IF NOT EXISTS idx_items_seller ON items(seller_id);
 
 DEFAULTS = {
     "marche_pause_s": 30,            # une requête toutes les N secondes (les niches restent prioritaires)
-    "vendeurs_suivis_max": 1500,     # vendeurs dont le compteur est relevé chaque jour
+    "vendeurs_suivis_max": 1500,     # profils en attente du deuxième relevé
     "vendeurs_rythme_min": 0.15,     # en dessous (ventes / jour), un vendeur n'est plus relevé
     "categorie_echantillon_min": 25, # annonces vérifiées avant d'afficher un taux de vente
 }
 EXPLORATION = "__exploration__"
-ROTATION = (("echantillon", 40), ("releve", 25), ("nouveau", 20), ("dressing", 15))
+ROTATION = (("echantillon", 20), ("releve", 40), ("nouveau", 35), ("dressing", 5))
 STATE = {"next_at": 0.0, "tick": 0, "requests": 0, "errors": 0, "last_action": None, "last_error": None,
          "wrr": {}}
 _clients = {}
@@ -161,7 +163,7 @@ def fetch_profile(con, cfg, v, sid, source=None):
 def next_refresh(con, cfg):
     due = T.iso(T.now() - timedelta(hours=22))
     return con.execute("""SELECT id FROM mk_sellers WHERE checked_at < ? AND given IS NOT NULL
-                          AND (snaps < 2 OR rate >= ?) ORDER BY snaps < 2 DESC, rate DESC LIMIT 1""",
+                          AND (snaps < 2 OR rate >= ?) ORDER BY checked_at, rate DESC LIMIT 1""",
                        (due, cfg_get(cfg, "vendeurs_rythme_min"))).fetchone()
 
 
@@ -171,30 +173,66 @@ def tracked(con, cfg):
 
 
 def next_candidate(con, cfg):
-    """Nouveau vendeur à suivre : d'abord ceux dont une vente a été vue, puis ceux de l'échantillon qui ont
-    vendu vite, puis un vendeur pris au hasard parmi les annonces récentes à prix revendable."""
-    if tracked(con, cfg) >= cfg_get(cfg, "vendeurs_suivis_max"):
+    """Alterner ventes de l’échantillon et dressings actifs hors filtres personnels."""
+    # Limiter les relevés en attente, sans arrêter la découverte au 1 500e profil.
+    pending = con.execute("SELECT COUNT(*) FROM mk_sellers WHERE given IS NOT NULL AND snaps=1").fetchone()[0]
+    if pending >= cfg_get(cfg, "vendeurs_suivis_max"):
         return None
+    # Un créneau de découverte sur quatre aux vendeurs des marques de niche.
+    # Garde le même budget de requêtes et laisse les relectures prioritaires.
+    slots = con.execute("SELECT COUNT(*) FROM mk_sellers").fetchone()[0]
+    if slots % 4 == 0 and con.execute("SELECT 1 FROM sqlite_master WHERE name='pep_items'").fetchone():
+        start, end = T.iso(T.now() - timedelta(days=14)), T.iso(T.now())
+        niche = con.execute("""WITH sales AS (
+              SELECT p.seller_id, p.brand_key, p.sold_at FROM pep_items p
+              JOIN pep_brands b ON b.key=p.brand_key
+              WHERE b.status='observation' AND p.status='sold' AND p.seller_id>0
+                AND p.sold_at BETWEEN ? AND ? AND p.currency='EUR' AND p.price>=?)
+            SELECT s.seller_id FROM sales s
+            WHERE s.brand_key IN (SELECT brand_key FROM sales GROUP BY brand_key
+                                  HAVING COUNT(DISTINCT seller_id)>=2)
+              AND NOT EXISTS (SELECT 1 FROM mk_sellers m WHERE m.id=s.seller_id)
+            GROUP BY s.seller_id ORDER BY COUNT(DISTINCT s.brand_key) DESC,
+              MAX(s.sold_at) DESC, s.seller_id LIMIT 1""",
+            (start, end, float(cfg.get("opportunite_prix_min", 25)))).fetchone()
+        if niche:
+            return (niche[0], "niches")
+    queued = seller_pool.candidate(con)
+    if queued:
+        return queued
     since = T.iso(T.now() - timedelta(days=14))
-    for sql, args, src in (
-            ("""SELECT i.seller_id FROM items i LEFT JOIN mk_sellers m ON m.id=i.seller_id
-                WHERE i.status='sold' AND i.sold_at>=? AND i.seller_id IS NOT NULL AND m.id IS NULL
-                GROUP BY i.seller_id ORDER BY COUNT(*) DESC, MAX(i.sold_at) DESC LIMIT 1""", (since,), "ventes"),
-            ("""SELECT s.seller_id FROM mk_sample s LEFT JOIN mk_sellers m ON m.id=s.seller_id
-                WHERE (s.st48='sold' OR s.st7='sold') AND s.seller_id IS NOT NULL AND m.id IS NULL LIMIT 1""", (), "echantillon")):
-        row = con.execute(sql, args).fetchone()
-        if row:
-            return row[0], src
-    # au hasard dans les annonces récentes de l'exploration (index tracker + date)
-    start = T.now() - timedelta(days=3)
-    at = T.iso(start + timedelta(seconds=random.random() * 3 * 86400))
-    pmin = float(cfg.get("opportunite_prix_min", 25))
-    for frm in (at, T.iso(start)):
-        for r in con.execute("""SELECT i.seller_id FROM items i WHERE i.tracker=? AND i.first_seen>=? AND i.price>=?
-                                AND i.seller_id IS NOT NULL ORDER BY i.first_seen LIMIT 40""", (EXPLORATION, frm, pmin)):
-            if not con.execute("SELECT 1 FROM mk_sellers WHERE id=?", (r[0],)).fetchone():
-                return r[0], "exploration"
-    return None
+    def sampled():
+        row = con.execute("""SELECT s.seller_id FROM mk_sample s LEFT JOIN mk_sellers m ON m.id=s.seller_id
+            WHERE s.first_seen>=? AND (s.st48='sold' OR s.st7='sold') AND s.seller_id>0 AND m.id IS NULL
+            GROUP BY s.seller_id ORDER BY COUNT(DISTINCT s.item_id) DESC,MAX(s.first_seen) DESC LIMIT 1""",
+            (since,)).fetchone()
+        return (row[0], "echantillon") if row else None
+
+    def discovery(at=None):
+        # Fenêtre bornée à un instant aléatoire : aucune lecture complète du catalogue.
+        at = at or T.iso(T.now() - timedelta(seconds=random.uniform(600, 3 * 86400)))
+        row = con.execute("""WITH batch AS (
+            SELECT seller_id,brand,id FROM items WHERE tracker=? AND first_seen>=?
+            AND currency='EUR' AND price>=? AND seller_id>0 ORDER BY first_seen LIMIT 3000)
+            SELECT b.seller_id FROM batch b LEFT JOIN mk_sellers m ON m.id=b.seller_id
+            WHERE m.id IS NULL GROUP BY b.seller_id
+            ORDER BY COUNT(DISTINCT b.brand) DESC, COUNT(DISTINCT b.id) DESC, random() LIMIT 1""",
+            (EXPLORATION, at, float(cfg.get("opportunite_prix_min", 25)))).fetchone()
+        return (row[0], "exploration") if row else None
+
+    count = con.execute("SELECT COUNT(*) FROM mk_sellers WHERE source IN ('echantillon','exploration')").fetchone()[0]
+    candidate = (discovery() or sampled()) if count % 2 else (sampled() or discovery())
+    if not candidate:
+        candidate = discovery(T.iso(T.now() - timedelta(days=3)))
+    if candidate:
+        return candidate
+    # Anciennes bases sans échantillon de marché.
+    row = con.execute("""SELECT i.seller_id FROM items i LEFT JOIN mk_sellers m ON m.id=i.seller_id
+        WHERE i.status='sold' AND i.sold_at>=? AND i.seller_id>0 AND m.id IS NULL
+        AND (i.tracker=? OR NOT EXISTS (SELECT 1 FROM items WHERE tracker=? LIMIT 1))
+        GROUP BY i.seller_id ORDER BY COUNT(DISTINCT i.id) DESC, MAX(i.sold_at) DESC LIMIT 1""",
+        (since, EXPLORATION, EXPLORATION)).fetchone()
+    return (row[0], "ventes") if row else None
 
 
 def next_wardrobe(con, cfg):
@@ -312,12 +350,16 @@ def next_action(cfg, state=None):
 def run_once(con, cfg, factory=None, force=False):
     """Une requête par tour. Si l'action choisie n'a rien à faire, la suivante est essayée."""
     ensure(con)
+    if not force and not STATE["next_at"]:
+        pause_row = con.execute("SELECT until_at,reason FROM mk_pause WHERE id=1 AND until_at>?", (time.time(),)).fetchone()
+        if pause_row:
+            STATE.update(next_at=pause_row[0], last_error=pause_row[1])
     if not force and time.time() < STATE["next_at"]:
         return {"ran": False, "reason": "pause"}
     pause = float(cfg_get(cfg, "marche_pause_s"))
     STATE["tick"] += 1
     first = next_action(cfg)
-    order = [first] + [a for a, _ in ROTATION if a != first]
+    order = [first] + [a for a in ("releve", "nouveau", "echantillon", "dressing") if a != first]
     try:
         v = client(cfg, factory)
         res = None
@@ -346,6 +388,8 @@ def run_once(con, cfg, factory=None, force=False):
         STATE["errors"] += 1
         # Vinted freine : cette file s'efface 15 min pour laisser passer Marques de niche et le flux direct.
         STATE.update(next_at=time.time() + max(pause, 900, min(e.wait or 0, 1800)), last_error=str(e))
+        with con:
+            con.execute("INSERT OR REPLACE INTO mk_pause VALUES (1,?,?)", (STATE["next_at"], str(e)))
         return {"ran": True, "error": str(e)}
     except Exception as e:           # réseau : nouvelle session au prochain tour
         STATE["errors"] += 1
@@ -377,17 +421,30 @@ def _photos(r):
     return ph or ([r["photo"]] if r["photo"] else [])
 
 
-def seller_ranking(con, cfg, kind="", brand="", gamme_key="", pro="", sort="rythme", limit=100):
-    """Vendeurs classés par leur vrai rythme de ventes (compteur Vinted relevé chaque jour)."""
+def brand_family(name):
+    key = " ".join((name or "").casefold().split())
+    if "ralph lauren" in key or key in ("rrl", "double rl"):
+        return "ralph lauren"
+    return key
+
+
+def seller_ranking(con, cfg, kind="", brand="", gamme_key="", pro="", sort="rythme", limit=100, discover=False):
+    """Sélection par compteur cumulé, ou rythme mesurable après deux relevés."""
     ensure(con)
-    rows = con.execute("""SELECT * FROM mk_sellers WHERE rate IS NOT NULL AND given IS NOT NULL
-                          ORDER BY rate DESC LIMIT 1500""").fetchall()
+    if discover:
+        rows = con.execute("""SELECT * FROM mk_sellers WHERE given>0 AND snaps>0 AND listed>0
+                              AND checked_at>=? ORDER BY given DESC, id LIMIT 1500""",
+                           (T.iso(T.now() - timedelta(days=14)),)).fetchall()
+    else:
+        rows = con.execute("""SELECT * FROM mk_sellers WHERE rate IS NOT NULL AND given IS NOT NULL
+                              ORDER BY rate DESC LIMIT 1500""").fetchall()
     out = []
     ids = [r["id"] for r in rows]
     seen = defaultdict(list)
     for i in range(0, len(ids), 500):
         part = ids[i:i + 500]
-        for it in con.execute(f"""SELECT id, seller_id, title, brand, price, photo, photos, url, status, sold_at
+        for it in con.execute(f"""SELECT id, seller_id, title, brand, price, photo, photos, url, status, sold_at,
+                                         MAX(tracker='__exploration__') AS general
                                   FROM items WHERE seller_id IN ({','.join('?' * len(part))})
                                   GROUP BY id ORDER BY first_seen DESC""", part):
             if len(seen[it["seller_id"]]) < 60:
@@ -398,9 +455,16 @@ def seller_ranking(con, cfg, kind="", brand="", gamme_key="", pro="", sort="ryth
         except ValueError:
             mix = None
         items = seen.get(r["id"], [])
+        if discover:
+            # Privilégier les pièces du catalogue général quand elles sont disponibles.
+            general = [i for i in items if i["general"]]
+            if general:
+                items = general
         kinds = Counter(k for k in (kind_of(i["title"], i["brand"]) for i in items) if k)
         brands = Counter(i["brand"].strip() for i in items if i["brand"] and i["brand"] != "Sans marque")
         if mix:
+            if discover and mix.get("brands"):
+                brands.clear()
             for k, n in mix.get("kinds") or []:
                 kinds[k] += n
             for b, n in mix.get("brands") or []:
@@ -415,7 +479,7 @@ def seller_ranking(con, cfg, kind="", brand="", gamme_key="", pro="", sort="ryth
             continue
         if kind and not any(k.startswith(kind) for k in kinds):
             continue
-        if brand and brand.casefold() not in {b.casefold() for b in brands}:
+        if brand and brand_family(brand) not in {brand_family(b) for b in brands}:
             continue
         photos = list((mix or {}).get("photos") or [])
         for i in items:
@@ -426,11 +490,25 @@ def seller_ranking(con, cfg, kind="", brand="", gamme_key="", pro="", sort="ryth
                 photos.append({"url": ph[0], "link": i["url"], "price": i["price"]})
         out.append({"id": r["id"], "login": r["login"] or f"#{r['id']}", "pro": bool(r["business"]),
                     "country": r["country"] or "", "rate": r["rate"], "rate_days": r["rate_days"],
-                    "month": r["rate"] * 30, "ca": r["rate"] * 30 * price if price else None,
+                    "month": (r["rate"] or 0) * 30, "ca": r["rate"] * 30 * price if price and r["rate"] is not None else None,
                     "given": r["given"], "listed": r["listed"], "feedback": r["feedback"], "rep": r["rep"],
                     "price": price, "gamme": gk, "gamme_label": gl, "kinds": [k for k, _ in kinds.most_common(3)],
                     "brands": [b for b, _ in brands.most_common(3)], "photos": photos[:4],
                     "wardrobe": bool(mix)})
+    if discover:
+        out.sort(key=lambda x: (x["given"], x["listed"], -x["id"]), reverse=True)
+        if not brand:
+            counts = Counter()
+            selected = []
+            for item in out:
+                family = brand_family(item["brands"][0]) if item["brands"] else ""
+                if counts[family] < 3:
+                    selected.append(item)
+                    counts[family] += 1
+            out = selected
+        for n, item in enumerate(out, 1):
+            item["rank"] = n
+        return out[:limit], len(out)
     key = {"rythme": lambda x: (x["rate"], x["given"] or 0), "total": lambda x: (x["given"] or 0, x["rate"]),
            "ca": lambda x: (x["ca"] or 0, x["rate"]), "prix": lambda x: (x["price"] or 0, x["rate"])}.get(sort)
     out.sort(key=key or (lambda x: (x["rate"], x["given"] or 0)), reverse=True)
@@ -444,7 +522,7 @@ def seller_counts(con, cfg):
     r = con.execute("""SELECT COUNT(*) AS n, SUM(rate IS NOT NULL) AS measured, MAX(checked_at) AS last,
                        SUM(checked_at >= ?) AS today FROM mk_sellers WHERE given IS NOT NULL""",
                     (T.iso(T.now() - timedelta(days=1)),)).fetchone()
-    return {"profiles": r["n"] or 0, "measured": r["measured"] or 0, "last": r["last"], "today": r["today"] or 0,
+    return {"coverage": seller_pool.coverage(con), "profiles": r["n"] or 0, "measured": r["measured"] or 0, "last": r["last"], "today": r["today"] or 0,
             "tracked": tracked(con, cfg)}
 
 

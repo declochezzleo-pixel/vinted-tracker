@@ -371,11 +371,20 @@ def models_tab(con, cfg, row, models_, niches_, fav_keys):
 
 # ================================================================ Top Vendeurs
 
+def seller_tabs(active):
+    return tabs((("selection", "Découverte", "/opportunities/sellers"),
+                 ("pieces", "Pièces vendues", "/opportunities/sellers?vue=pieces"),
+                 ("catalogue", "Profils à vérifier", "/opportunities/sellers?vue=catalogue"),
+                 ("ventes", "Ventes observées", "/opportunities/sellers?vue=ventes"),
+                 ("rythme", "Rythme des profils", "/opportunities/sellers?vue=rythme")), active)
+
+
 def page_sellers(con, cfg, rows, total, q, cats_opts, brand_opts, traced):
     def opt(name, val, lab, cur):
         return f'<option value="{esc(val)}" {"selected" if str(cur) == str(val) else ""}>{esc(lab)}</option>'
     period = q.get("period", "30")
     form = f"""<form class="card tbar sfilters" method="get" action="/opportunities/sellers">
+  <input type="hidden" name="vue" value="ventes">
   <select name="cat" aria-label="Catégorie"><option value="">Toutes les catégories</option>{''.join(opt('cat', i, n, q.get('cat', '')) for i, n in cats_opts)}</select>
   <input name="brand" list="sbr" value="{esc(q.get('brand', ''))}" placeholder="Marque" aria-label="Marque"><datalist id="sbr">{''.join(f'<option value="{esc(b)}">' for b in brand_opts)}</datalist>
   <select name="country" aria-label="Pays"><option value="">Tous les sites</option>{''.join(opt('country', d, S.FLAGS.get(d, '') + ' ' + n, q.get('country', '')) for d, n in F.PAYS)}</select>
@@ -384,7 +393,8 @@ def page_sellers(con, cfg, rows, total, q, cats_opts, brand_opts, traced):
   <label class="minv">Ventes min <input name="min" type="number" min="1" value="{esc(q.get('min', '1'))}"></label>
   <select name="sort" aria-label="Tri">{opt('sort', 'ca', 'Tri : CA estimé', q.get('sort', 'ca'))}{opt('sort', 'ventes', 'Tri : ventes', q.get('sort', 'ca'))}{opt('sort', 'prix', 'Tri : prix moyen', q.get('sort', 'ca'))}</select>
   <select name="period" aria-label="Période">{''.join(opt('period', k, lab, period) for k, (lab, _) in V.PERIODS.items())}</select>
-  <button class="btn pri" type="submit">Appliquer</button><a class="btn" href="/opportunities/sellers">Effacer</a></form>"""
+  <button class="btn pri" type="submit">Appliquer</button><a class="btn" href="/opportunities/sellers?vue=ventes">Effacer</a>
+  <a class="btn" href="/opportunities/sellers/export?{esc(urlencode(q))}">Exporter CSV</a></form>"""
     mx = max([r["ca"] for r in rows] or [1]) or 1
     trs = []
     for r in rows:
@@ -401,9 +411,8 @@ def page_sellers(con, cfg, rows, total, q, cats_opts, brand_opts, traced):
              "<th>Dernières ventes</th><th class='n'>Ventes</th><th class='n'>CA estimé</th><th class='n'>Prix moyen</th>"
              "<th class='n'>Tendance</th></tr></thead><tbody>" + "".join(trs) + "</tbody></table></div>") if rows else \
         '<div class="empty">Aucun vendeur avec ces filtres sur la période.</div>'
-    return head("Top Vendeurs", "Classement des vendeurs qui vendent le plus dans ce que tu suis.") + form + f"""
-<section class="card"><p class="note">Ce classement ne couvre que les vendeurs vus dans ta collecte (filtres, exploration, scans, traces et pépites) :
-ce n'est pas un classement de tout Vinted. CA estimé = somme des derniers prix affichés des annonces vendues. {total} vendeur(s) trouvé(s).</p>
+    return head("Top Vendeurs", "Compare les ventes repérées par le tracker et le compteur de ventes des profils.") + seller_tabs("ventes") + form + f"""
+<section class="card"><p class="note"><b>{len(rows)} sur {total} vendeurs · {V.PERIODS[period][0]}</b> · Chaque annonce vendue compte une fois dans la collecte. Le CA estimé additionne les derniers prix affichés en euros.</p>
 {table}</section>"""
 
 
@@ -445,6 +454,7 @@ def _page_seller(con, cfg, p, tab, fav_on):
 <h1><span class="av big">{esc(p['login'][:1].upper())}</span> {esc(p['login'])} {p['flag']}{' <span class="obadge pro">Pro</span>' if p['pro'] else ''}</h1>
 <p class="sub">Vendeur vu dans ta collecte · <a href="{esc(p['url'])}" target="_blank" rel="noopener">Voir sur Vinted ↗</a></p></div>
 <div class="tactions">{star('vendeur', str(p['id']), p['login'], fav_on, {'href': '/opportunities/seller?id=' + str(p['id'])})}{trace_btn}
+<a class="btn" href="/opportunities/sellers?vue=pieces&amp;vendeur={p['id']}">Comparer ses ventes</a>
 <a class="btn pri" href="/filters/new">+ Créer un filtre</a></div></div>
 <div class="stabs">{tabs((("overview", "Overview", q(tab="overview")), ("niche", "Niche", q(tab="niche")), ("flux", "Flux", q(tab="flux"))), tab)}
 <nav class="periods" aria-label="Période">{per}</nav></div>"""
@@ -641,7 +651,7 @@ CSS = """
 .dfilters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;align-items:center}.dfilters input[type=number]{width:90px}
 .dfilters .count{margin-left:auto;color:var(--mute);font-size:12.5px}
 .it .flag{font-size:13px}
-.sfilters{padding:12px 14px}.sfilters .minv{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--ink2);margin:0}.sfilters .minv input{width:70px}
+.sfilters{padding:12px 14px}.sfilters select{min-width:0;max-width:min(100%,260px)}.sfilters .minv{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--ink2);margin:0}.sfilters .minv input{width:70px}
 .note{font-size:13px;color:var(--ink2);background:var(--bs);border-radius:var(--r-sm);padding:9px 12px;margin:0 0 14px}
 .rank{font-weight:700;color:var(--mute)}
 .sv{display:flex;gap:10px;align-items:center;text-decoration:none;color:inherit}

@@ -209,6 +209,7 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE INDEX IF NOT EXISTS idx_items_status ON items(status, last_checked);
 CREATE INDEX IF NOT EXISTS idx_items_sold_tracker ON items(tracker) WHERE status='sold';
 CREATE INDEX IF NOT EXISTS idx_items_tracker ON items(tracker);
+CREATE INDEX IF NOT EXISTS idx_items_brand_nocase ON items(brand COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS idx_repost_seller ON items(seller_id,first_seen) WHERE status IN ('gone','hidden','unsold');
 """
 
