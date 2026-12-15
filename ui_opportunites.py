@@ -192,12 +192,14 @@ function card(indices,i){
 
 const prefs=new Map();
 let groups;
+const index=new WeakMap();
 function display(){
  const words=norm($('text').value.trim()).split(/\s+/), kind=$('kind').value, level=$('stage').value;
  groups=new Map();
  rows.forEach((r,i)=>{
    if((level&&r.stage!==level)||(kind&&r.type!==kind)||(onlyFav&&!saved.has(key(r))))return;
-   const text=norm(r.name+' '+r.sex);
+   if(!index.has(r))index.set(r,norm([r.name,r.brand,r.type,r.detail,r.sex].join(' ')));
+   const text=index.get(r);
    if(!words.every(w=>text.includes(w)))return;
    if(!groups.has(r.brand_key))groups.set(r.brand_key,[]);
    groups.get(r.brand_key).push(i);
@@ -215,7 +217,9 @@ function reset(){
  onlyFav=false;$('pins').setAttribute('aria-pressed','false');
  $('text').value=$('stage').value=$('kind').value='';prefs.clear();display();
 }
-$('text').oninput=$('stage').onchange=$('kind').onchange=display;
+let frame;
+$('text').oninput=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(display)};
+$('stage').onchange=$('kind').onchange=display;
 $('pins').onclick=()=>{onlyFav=!onlyFav;$('pins').setAttribute('aria-pressed',String(onlyFav));display()};
 list.onchange=ev=>{
  if(!ev.target.matches('.nf-category'))return;
@@ -328,17 +332,19 @@ function repaint(){
 repaint();
 const current=document.querySelector('.masthead a.nav.on');
 if(current&&window.innerWidth<900)current.scrollIntoView({block:'nearest',inline:'center'});
+let refreshing=false;
 setInterval(async()=>{
- const busy=()=>document.hidden||window.scrollY>80||document.querySelector('#finder details[open],.nf-show[aria-expanded=true],#finder input:focus,#finder select:focus,#finder button:disabled:focus')||!$('main').hidden&&($('kind').value||$('text').value||prefs.size);
- if(busy())return;
+ const busy=()=>document.hidden||window.scrollY>80||document.querySelector('#finder details[open],.nf-show[aria-expanded=true],#finder input:focus,#finder select:focus,#finder .nf-actions button:disabled')||!$('main').hidden&&($('kind').value||$('text').value||prefs.size);
+ if(refreshing||busy())return;
+ refreshing=true;
  try{
-  const res=await fetch('/opportunities/niches/data',{cache:'no-store'});
+  const res=await fetch('/opportunities/niches/data',{cache:'no-store',signal:AbortSignal.timeout(30000)});
   if(!res.ok)throw Error();
   const data=await res.json();
   if(busy())return;
   ({rows,sources,favorites,outside,requests,updated,running,last,paused}=data);
   saved.clear();favorites.forEach(k=>saved.add(k));repaint();
- }catch(_){$('auto').textContent='Actualisation indisponible'}
+ }catch(_){$('auto').textContent='Actualisation indisponible'}finally{refreshing=false}
 },60000);
 })();
 </script>"""
