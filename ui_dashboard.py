@@ -432,9 +432,10 @@ const open=data=>{{f.reset();f.elements.id.value='';document.getElementById('ite
 document.getElementById('additem').onclick=()=>open(null);
 document.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>open(JSON.parse(b.dataset.edit)));
 const s=document.getElementById('dbsync'),m=document.getElementById('dbmsg');
-const poll=async()=>{{const r=await(await fetch('/api/orders/status?_='+Date.now())).json();m.textContent=r.message||'';
- if(r.running)setTimeout(poll,3000);else location.reload();}};
-s.onclick=async()=>{{s.disabled=true;s.textContent='Synchronisation…';await fetch('/api/orders/sync',{{method:'POST'}});poll();}};
+const syncFailed=()=>{{s.disabled=false;s.textContent='Synchroniser Vinted';m.textContent='Synchronisation non confirmée. Vérifie la connexion locale puis réessaie.';}};
+const poll=async()=>{{try{{const response=await fetch('/api/orders/status?_='+Date.now(),{{signal:AbortSignal.timeout(15000)}});if(!response.ok)throw Error();const r=await response.json();m.textContent=r.message||'';
+ if(r.running)setTimeout(poll,3000);else if(d.open)d.addEventListener('close',()=>location.reload(),{{once:true}});else location.reload();}}catch(_){{syncFailed();}}}};
+s.onclick=async()=>{{s.disabled=true;s.textContent='Synchronisation…';try{{const response=await fetch('/api/orders/sync',{{method:'POST',signal:AbortSignal.timeout(15000)}});if(!response.ok)throw Error();poll();}}catch(_){{syncFailed();}}}};
 if(s.disabled)setTimeout(poll,3000);}})();
 </script>"""
 
