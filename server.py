@@ -30,6 +30,8 @@ import filtres as F  # noqa: E402
 import bots as B  # noqa: E402
 import ui_filtres as UF  # noqa: E402
 import ui_opportunites as UO  # noqa: E402
+import carnet as ledger
+import daily as DAILY
 import ui_dashboard as UD  # noqa: E402
 import orders as ORD  # noqa: E402
 import ui_achat as UA  # noqa: E402
@@ -1378,6 +1380,7 @@ def chart(per_day):
 # ================================================================ pages
 
 def page_home(con, cfg):
+    brief = DAILY.personal(ledger.items(con), datetime.now().date())
     trackers = [r["name"] for r in con.execute(f"SELECT name FROM trackers WHERE {T.FILTER_SQL} ORDER BY name")]
     if not trackers:
         body = f"""<div class="top"><div><h1>Bienvenue</h1>
@@ -1388,7 +1391,7 @@ def page_home(con, cfg):
         <li>L'outil relit tes recherches toutes les {cfg['intervalle_cycle_minutes']} min et repère les annonces qui se vendent.</li>
         <li>Après quelques jours, tu vois les marques qui partent, à quel prix et en combien de temps.</li></ol>
         <a class="btn pri" href="/filters/new">Créer mon premier filtre</a></div>"""
-        return layout(con, "__home", "Accueil", body + logs_card())
+        return layout(con, "__home", "Accueil", brief + body + DAILY.MARKET + logs_card())
     datas = {n: tracker_data(con, n, cfg, overview=True) for n in trackers}
     tot = sum(d["total"] for d in datas.values())
     sold = sum(d["sold"] for d in datas.values())
@@ -1416,8 +1419,9 @@ def page_home(con, cfg):
       <div class="l">Meilleure marque<b>{esc(d['brands'][0]['brand']) if d['brands'] else '—'}</b></div></a>"""
                      for n, d in datas.items())
     body = f"""<div class="top"><div><h1>Accueil</h1>
-      <p class="sub">Ce qui se vend sur tes {len(trackers)} filtres, mis à jour en continu.</p></div>
-      </div>
+      <p class="sub">Ton point du jour</p></div></div>
+    {brief}{DAILY.MARKET}
+    <h2>Le marché sur tes {len(trackers)} filtres</h2>
     <div class="kpis home-kpis">
       <div class="kpi hl"><span>Ventes 24 h</span><b>{sold_24}</b><small>{delta(sold_24, sold_prev)} vs 24 h précédentes</small></div>
       <div class="kpi"><span>Nouvelles annonces 24 h</span><b>{new_24}</b><small>sur tous les filtres</small></div>
@@ -2413,6 +2417,12 @@ class Handler(BaseHTTPRequestHandler):
                 rows = F.export_all(con, names)["filters"]
                 data = ("".join(f"# {r['name']}{' · ' + r['folder'] if r['folder'] else ''}\n{r['url']}\n" for r in rows)).encode("utf-8")
                 return self.send_download(data, "text/plain; charset=utf-8", "filtres_vinted.txt")
+            if u.path == "/api/home/deals":
+                brands = DAILY.profitable(ledger.items(con), datetime.now().date())
+                offers = DAILY.deals(feed_rows(con, cfg, limit=60), time.time(), brands)
+                return self.send_json({"html": offers})
+            if u.path == "/api/home/rising":
+                return self.send_json({"html": DAILY.rising(niche_results(con,cfg))})
             if u.path == "/api/listing-insight":
                 raw = q.get("id","")
                 if not re.fullmatch(r"[1-9][0-9]{0,17}", raw):
