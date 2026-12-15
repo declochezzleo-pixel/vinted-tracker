@@ -1274,8 +1274,7 @@ def status_text():
 
 def layout(con, active, title, body, msg="", kind="ok"):
     trackers = con.execute(
-        """SELECT t.name, (SELECT count(*) FROM items i WHERE i.tracker=t.name AND i.status='sold') AS s
-           FROM trackers t WHERE COALESCE(t.kind,'filter')='filter' ORDER BY t.name""").fetchall()
+        """SELECT t.name FROM trackers t WHERE COALESCE(t.kind,'filter')='filter'""").fetchall()
     tnames = {t["name"] for t in trackers}
     running, stxt = status_text()
     banner = f'<div class="msg {kind}">{esc(msg)}</div>' if msg else ""
@@ -1310,14 +1309,18 @@ def layout(con, active, title, body, msg="", kind="ok"):
 </div></div>
 <script>
 let wasRunning={str(running).lower()};
-async function poll(){{try{{const s=await (await fetch('/api/state')).json();
+let stateBusy=false;
+async function poll(){{if(stateBusy||document.hidden)return;
+stateBusy=true;
+try{{const s=await (await fetch('/api/state',{{cache:'no-store',signal:AbortSignal.timeout(10000)}})).json();
 document.getElementById('stxt').textContent=s.text;
 document.getElementById('dot').className='dot'+(s.running?' on':'');
 const hd=document.getElementById('hdot');if(hd&&s.health){{hd.className='hdot '+s.health[0];hd.title=s.health[1];}}
 const lg=document.getElementById('logs');if(lg){{const b=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-10;
-lg.textContent=s.logs.join('\\n');if(b)lg.scrollTop=lg.scrollHeight;}}
+const lines=s.logs.join('\\n');if(lg.textContent!==lines)lg.textContent=lines;if(b)lg.scrollTop=lg.scrollHeight;}}
 const typing=[...document.querySelectorAll('input')].some(i=>i===document.activeElement||(i.type!=='hidden'&&i.value));
-if(wasRunning&&!s.running&&!typing&&!document.querySelector('#feed,#niche-results'))location.reload();wasRunning=s.running;}}catch(e){{}}}}
+if(wasRunning&&!s.running&&!typing&&!document.querySelector('#feed,#niche-results'))location.reload();wasRunning=s.running;}}catch(e){{}}finally{{stateBusy=false;}}}}
+document.addEventListener('visibilitychange',poll);
 setInterval(poll,5000);
 const lg=document.getElementById('logs');if(lg)lg.scrollTop=lg.scrollHeight;
 </script></body></html>"""
@@ -1693,18 +1696,24 @@ function card(c){{
  ${{comparison(c)}}</div><a class="buy" href="${{e(c.url)}}" target="_blank" rel="noopener">Voir sur Vinted ↗</a></article>`;
 }}
 const normalize=value=>value.toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g,'');
+const searchCache=new WeakMap();
+let words=[];
 function matches(c){{
  if(OD.checked&&!c.deal)return false;
  if(maxPrice.value!==''&&(c.price==null||c.currency!=='EUR'||c.price>maxPrice.valueAsNumber))return false;
- const text=normalize([c.title,c.brand,c.tracker,c.size,c.cond].join(' '));
- return normalize(search.value).trim().split(/\\s+/).every(word=>text.includes(word));
+ if(!words.length)return true;
+ if(!searchCache.has(c))searchCache.set(c,normalize([c.title,c.brand,c.tracker,c.size,c.cond].join(' ')));
+ const text=searchCache.get(c);
+ return words.every(word=>text.includes(word));
 }}
 function updatePending(){{
  latest.hidden=!pending;
  latest.textContent=pending===1?'Voir 1 nouvelle annonce':'Voir '+pending+' nouvelles annonces';
 }}
 function draw(){{
- const visible=D.filter(matches).slice(0,150);
+ words=normalize(search.value).trim().split(/\\s+/).filter(Boolean);
+ const visible=[];
+ for(const item of D){{if(matches(item))visible.push(item);if(visible.length===150)break;}}
  F.innerHTML=visible.map(card).join('');
  E.style.display=visible.length?'none':'';
  E.textContent=D.length?'Aucune annonce ne correspond à cette sélection.':'En attente des premières annonces.';
@@ -1734,7 +1743,10 @@ latest.onclick=()=>{{
  if(pending)draw();
  window.scrollTo(0,0);
 }};
-search.oninput=maxPrice.oninput=draw;
+let frame=0;
+search.oninput=maxPrice.oninput=()=>{{cancelAnimationFrame(frame);frame=requestAnimationFrame(draw);}};
+try{{$('snd').checked=localStorage.getItem('vt-feed-sound')!=='off';}}catch(_){{}}
+$('snd').onchange=()=>{{try{{localStorage.setItem('vt-feed-sound',$('snd').checked?'on':'off');}}catch(_){{}}}};
 OD.onchange=()=>{{try{{localStorage.setItem('od',OD.checked?'1':'0');}}catch(_){{}}draw();}};
 const AC=window.AudioContext?new AudioContext():null;
 function beep(deal){{if(!$('snd').checked||!AC)return;try{{const o=AC.createOscillator(),g=AC.createGain();
@@ -1779,7 +1791,9 @@ async function tick(){{
  let retry=0;
  try{{
  // bn=1 : cette page se charge des notifications ; le serveur évite alors le doublon macOS.
- const r=await(await fetch('/api/feed?wait=1&after='+last+'&bn='+(browserReady()?1:0)+'&_='+Date.now(),{{cache:'no-store'}})).json();
+ const response=await fetch('/api/feed?wait=1&after='+last+'&bn='+(browserReady()?1:0)+'&_='+Date.now(),{{cache:'no-store',signal:AbortSignal.timeout(60000)}});
+ if(!response.ok)throw Error();
+ const r=await response.json();
  $('lstat').textContent=r.status;
  $('hpill').className='hpill '+r.health;$('hpill').textContent={{ok:'OK',degrade:'Dégradé',pause:'Pause',demarrage:'Démarrage',inactif:'Inactif'}}[r.health]||r.health;
  if(typeof r.notifications==='boolean'&&r.notifications!==notificationsOn&&!NT.disabled){{notificationsOn=r.notifications;paint();}}
@@ -1791,10 +1805,12 @@ async function tick(){{
  finally{{polling=false;if(retry)setTimeout(tick,retry);else tick();}}
 }}
 tick();
-setInterval(()=>F.querySelectorAll('[data-t]').forEach(x=>{{
+function updateAges(){{if(document.hidden)return;F.querySelectorAll('[data-t]').forEach(x=>{{
  const label=ago(+x.dataset.t);
  if(x.textContent!==label)x.textContent=label;
-}}),1000);
+}});}}
+setInterval(updateAges,1000);
+document.addEventListener('visibilitychange',updateAges);
 draw();}})();</script>"""
     return layout(con, "__feed", "Flux direct", body)
 
