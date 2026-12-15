@@ -56,3 +56,47 @@ class TestStock(unittest.TestCase):
         page = ui.tab_stock(self.db, {"tri": "achat"})
         self.assertLess(page.index(">Veste<"), page.index(">Pantalon<"))
         self.assertLess(page.index(">Gratuit<"), page.index(">Inconnu<"))
+
+    def test_incomplete(self):
+        self.db.execute("UPDATE carnet_items SET buy_unknown=1 WHERE status='vendu'")
+        page = ui.tab_ventes(self.db, {"vue": "incompletes"})
+        self.assertIn("Bénéfice à calculer", page)
+        self.assertIn("Terminé", page)
+        items = ui.C.items(self.db)
+        self.assertIn("à calculer", ui._chart(items))
+        actions = ui._priorities(items, ui.C.summary(self.db), "tout")
+        self.assertIn("periode=tout&amp;vue=incompletes", actions)
+        self.assertIn("650,00 €", actions)
+
+    def test_partial(self):
+        self.db.execute("UPDATE carnet_items SET status='vendu', sold_at=added_at, sale_price=35 WHERE name='Inconnu'")
+        page = ui.tab_ventes(self.db, {"vue": "incompletes"})
+        self.assertIn("Bénéfice partiel", page)
+        self.assertNotIn(">Terminé<", page)
+        self.assertIn(">Inconnu<", page)
+        self.assertIn("685 €", page)
+
+    def test_loss(self):
+        self.db.execute("UPDATE carnet_items SET sale_price=450, boost_mode='aucun' WHERE status='vendu'")
+        chart = ui._chart(ui.C.items(self.db))
+        self.assertIn('class="loss"', chart)
+        self.assertIn("-50,00 €", chart)
+        self.assertIn("height:10.000%", chart)
+
+    def test_empty(self):
+        self.assertIn("Synchroniser Vinted", ui._priorities([], {}, "mois"))
+        self.assertIn("Pas encore", ui._chart([]))
+
+    def test_dashboard_pages(self):
+        from unittest.mock import patch
+        counts = {"en_cours": {"ventes": 0, "achats": 0}}
+        with patch.object(ui.O, "stats", return_value=counts, create=True), \
+             patch.object(ui.O, "STATE", {"running": False, "message": ""}, create=True), \
+             patch.object(ui.O, "sync_info", return_value={"last_ok": None, "message": ""}, create=True), \
+             patch.object(ui.C, "today", return_value=dt.date.today().isoformat()):
+            for tab in ("stock", "apercu", "ventes", "bilan"):
+                page = ui.page_dashboard(self.db, {}, {"tab": tab, "periode": "tout"})
+                self.assertIn('id="dbsync"', page)
+                if tab == "apercu":
+                    self.assertIn("Préparer les annonces", page)
+                    self.assertIn("Revoir les prix", page)
