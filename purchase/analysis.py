@@ -86,13 +86,20 @@ def evaluate(item, sales, stock, paid, warning="", today=None):
     return result
 
 
-def assess(con, item, stock, paid, groups=None):
+def assess(con, item, stock, paid, groups=None, *, controls=None):
     import live
     import market_sales
     kind, warning = live.classify(item["title"], item["brand"], item["catalog_id"])
     sales = market_sales.comparable(con, item["tracker"], item["brand"], item["title"],
           item["id"], item["catalog_id"], brand_id=item.get("brand_id"),
           condition=item["condition"], groups=groups)
+    if controls is not None:
+        import pilotage
+        cfg,inventory = controls
+        today=datetime.now(timezone.utc).date()
+        report,_ = pilotage.adjusted(item,sales,stock,paid,warning or not kind,today,
+            cfg,pilotage.history(inventory),pilotage.E.calibration(inventory,today))
+        return report
     return evaluate(item, sales, stock, paid, warning or not kind)
 
 
@@ -131,9 +138,13 @@ def veto(con, job, rule, paid):
         # Lecture seule. carnet.items appelle ensure(), donc hors de la transaction de réservation.
         import pilotage, tracker
         inventory = carnet.items(con)
-        report = assess(con, item, stock_report(inventory), paid)
+        cfg = tracker.load_config()
+        stock = stock_report(inventory)
+        report = assess(con, item, stock, paid)
         discount = pilotage.history(inventory).get(norm(item["brand"]), (0,0,0))[2]
-        pilotage.apply_margin(report, paid, discount, tracker.load_config())
+        pilotage.apply_margin(report, paid, discount, cfg)
+        if not report["reasons"]:
+            report = assess(con,item,stock,paid,controls=(cfg,inventory))
         return " · ".join(report["reasons"])
     except Exception:
         return "Données insuffisantes pour une vérification fiable"
