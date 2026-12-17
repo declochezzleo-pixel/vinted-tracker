@@ -248,6 +248,9 @@ def process_job(con, log, job: dict) -> None:
     if not safety.valid(job, client, rule, cfg):
         fail("action_requise", "unsafe_job", "verification_achat_requise")
         return
+    if rule["mode"] == "auto" and not safety.protection.allowed(con, job, client, rule):
+        fail("action_requise", "guard_locked", "Autorisation absente, expirée ou seuil de sécurité atteint")
+        return
     if bool(cfg.get("purchase_global_kill_switch")):
         fail("skipped", "kill_switch_global", "kill_switch_global_actif", notify_event="echec")
         return
@@ -335,6 +338,9 @@ def process_job(con, log, job: dict) -> None:
             if not safety.trusted(page.url, job["item_id"]) or safety.cents(price_ref) != safety.cents(job["price_eur"]):
                 fail("action_requise", "listing_changed", "annonce_ou_prix_modifie")
                 return
+            if not dry_run and not manual_confirm and not safety.protection.allowed(con, job, client, rule):
+                fail("action_requise", "guard_locked", "Achat suspendu")
+                return
             if not _click_buy(page):
                 shot = _screenshot(page, job["id"], "buy_introuvable")
                 fail("action_requise", "buy_button_missing", "bouton_acheter_introuvable", shot=shot, notify_event="action_requise")
@@ -415,13 +421,16 @@ def process_job(con, log, job: dict) -> None:
 def worker_loop(log, stop_event):
     import tracker as T
     _log(log, "démarré")
+    next_cleanup = 0
     while not stop_event.is_set():
         con = None
         try:
             cfg = T.load_config()
-            if not cfg.get("purchase_enabled", False):
+            disabled = cfg.get("purchase_enabled") is not True
+            if disabled and time.monotonic() < next_cleanup:
                 stop_event.wait(2)
                 continue
+            next_cleanup = time.monotonic() + 30
             con = T.db()
             con.execute("""UPDATE purchase_jobs SET status='action_requise',error_code='payment_uncertain'
                            WHERE status='running' AND payment_started_at IS NOT NULL AND payment_confirmed_at IS NULL
@@ -434,7 +443,7 @@ def worker_loop(log, stop_event):
                              AND locked_at IS NOT NULL AND locked_at <= ?""", (now_iso(), cutoff))
             con.commit()
 
-            if cfg.get("purchase_global_kill_switch"):
+            if disabled or cfg.get("purchase_global_kill_switch"):
                 stop_event.wait(2)
                 continue
 
@@ -446,7 +455,7 @@ def worker_loop(log, stop_event):
             _log(log, f"job {job['id']} item={job['item_id']} client={job['client_id']}")
             process_job(con, log, job)
         except Exception as e:
-            _log(log, f"erreur boucle: {e}")
+            _log(log, f"erreur boucle: {type(e).__name__}")
             stop_event.wait(2)
         finally:
             if con is not None:
@@ -454,5 +463,3 @@ def worker_loop(log, stop_event):
                     con.close()
                 except Exception:
                     pass
-
-
