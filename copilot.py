@@ -113,6 +113,52 @@ def answer(con, question, previous="", period="", today=None):
                  f"Frais · {eur(s['frais'])}  /  Boosts · {eur(s['boosts'])}\n"
                  f"Ventes exclues du bénéfice · {s['inconnus']}")
 
+def insights(con, question, cfg):
+    from purchase import analysis
+    from centre import money, status
+    q = plain(question)
+    if re.search(r"\b(securite|verrou|auto buy|autobuy|paiements bloques)\b", q):
+        heading, detail, pending = status(con, cfg)
+        return dict(message=f"{heading}\n{detail}\nDossiers à vérifier · {len(pending)}", path="/securite")
+    if re.search(r"\b(relancer|dormant|ancien|immobilise|invendus)\b", q):
+        stock = analysis.stock_report(carnet.items(con))
+        lines = [f"Stock depuis au moins 45 jours · {len(stock['old'])}"]
+        lines += [f"{name} · {age} jours" for age, name in stock["old"][:3]]
+        if stock["total"]:
+            lines.append("Capital immobilisé connu · " + money(stock["total"]))
+            for brand,cost in stock["cost"].most_common(3):
+                lines.append(f"{brand.title() or 'Marque inconnue'} · {money(cost)} ({cost/stock['total']:.0%})")
+        if stock["missing"]:
+            lines.append(f"{stock['missing']} coût(s) manquant(s)")
+        return dict(message="\n".join(lines),path="/dashboard")
+    if re.search(r"\b(pepites?|acheter|flux|bonnes affaires)\b", q) and re.search(r"\b(dollars?|usd|gbp|chf)\b|[$£]",question.lower()):
+        return dict(message="Seuls les budgets en euros sont pris en charge.")
+    if not re.search(r"\b(pepites?|bonnes affaires|quoi acheter|acheter avec|bons plans?|opportunites?|flux direct)\b", q) and classify(q)!="flux":
+        return None
+    numbers = re.findall(r"[0-9]+(?:[.,][0-9]+)?",question)
+    budget = None
+    if numbers:
+        from purchase.safety import cents
+        try:
+            if len(numbers)!=1 or "-" in question or re.search(r"\b(jours?|mois|heures?|ventes?|articles?|dollars?)\b",q):
+                raise ValueError()
+            budget = cents(numbers[0].replace(",","."))
+        except ValueError:
+            return dict(message="Indique un seul plafond par article. Exemple · Quelles pépites avec 90 € ?")
+    picks, refused, count = analysis.shortlist(con,cfg,budget)
+    lines = [f"Sur les dernières 24 h · {len(picks)} piste(s) sur {count} annonces examinées (60 maximum)."]
+    if budget:
+        lines.append("Plafond estimé par article · "+money(budget))
+    if refused:
+        lines.extend(f"{reason} · {n}" for reason,n in refused.most_common(3))
+    if picks:
+        lines.append("Marge estimée au premier quartile des prix observés, avant fiscalité et frais de revente. Vérifie le total sur Vinted.")
+        if any(not p["shipping"] for p in picks[:3]):
+            lines.append("Livraison comptée à 0 € dans tes réglages.")
+    links = [dict(url=p["url"],label=f"{p['title']} · coût estimé {money(p['paid'])} · marge {money(p['gain'])} · {p['count']} ventes / {p['sellers']} vendeurs") for p in picks[:3]]
+    return dict(topic="flux",message="\n".join(lines),picks=links,path="/feed")
+
+
 WIDGET = r"""
 <div id="vt-copilot"></div>
 <script>
@@ -127,6 +173,8 @@ WIDGET = r"""
  button:focus-visible,a:focus-visible{outline:3px solid #a798ff;outline-offset:2px}
  #launch,.face{display:grid;place-items:center;border-radius:50%;background:linear-gradient(140deg,#8175e3,#493fa3 70%)}
  #launch{width:58px;height:58px;box-shadow:0 6px 21px #34267744;border:2px solid white;transition:transform .18s}
+ #panic{position:absolute;right:68px;bottom:10px;font-size:12px;background:white;color:#942d38;border:1px solid #e8cdd0;border-radius:20px;box-shadow:0 3px 14px #23195212;padding:9px 13px;white-space:nowrap;font-weight:600}
+ #panic:hover{background:#fff2f3}
  #launch:hover{transform:translateY(-3px)}
  #tip{position:absolute;bottom:73px;right:0;display:flex;align-items:center;gap:12px;padding:11px 12px 11px 17px;color:white;background:var(--purple);white-space:nowrap;box-shadow:0 6px 20px #2c235328;border-radius:15px 15px 4px 15px;font-weight:550}
  #tip:after{content:"";position:absolute;bottom:-7px;right:22px;border:8px solid transparent;border-top-color:var(--purple);border-bottom:0}
@@ -152,12 +200,13 @@ WIDGET = r"""
  @media(max-height:500px){:host{bottom:10px}section{height:calc(100dvh - 20px)}header{padding:7px 12px}footer{display:none}form{margin-bottom:8px}}
  </style>
  <div id="tip"><button id="ask">Besoin d’un coup de main ?</button><button class="close" id="hide" aria-label="Masquer le conseil">×</button></div>
+ <button id="panic" title="Révoquer l’autorisation de paiement">Verrouiller les achats</button>
  <button id="launch" aria-label="Ouvrir le copilote" aria-haspopup="dialog">${avatar}</button>
  <section hidden role="dialog" aria-label="Copilote du tracker">
  <header><span class="face">${avatar}</span><div><b>Copilote</b><small>Analyse locale</small></div><button id="close" class="close" aria-label="Fermer">×</button></header>
  <div id="log" role="log" aria-live="polite">
  <h3>On regarde quoi ensemble ?</h3><p>Je peux analyser ton carnet de revente et repérer les bonnes affaires du flux.</p>
- <div id="choices"><button>Mon bilan ce mois</button><button>Mes meilleures marques sur 30 jours</button><button>Analyser mon stock</button><button>Voir les pépites</button><button>Mes virements en attente</button></div>
+ <div id="choices"><button>Mon bilan ce mois</button><button>Mes meilleures marques sur 30 jours</button><button>Analyser mon stock</button><button>Quel stock relancer ?</button><button>Voir les pépites</button><button>Mes virements en attente</button><button>Sécurité des achats</button></div>
  </div>
  <form><input aria-label="Ta question" placeholder="Pose une question…" maxlength="300" required autocomplete="off"><button aria-label="Envoyer">↑</button></form>
  <footer>Lecture seule · Données du tracker</footer>
@@ -166,8 +215,12 @@ WIDGET = r"""
  let topic='',period='',busy=false;
  try{$('#tip').hidden=localStorage.getItem('vt-tip-off')==='1'}catch{}
  $('#hide').onclick=()=>{$('#tip').hidden=true;try{localStorage.setItem('vt-tip-off','1')}catch{}};
- $('#launch').onclick=$('#ask').onclick=()=>{$('#tip').hidden=$('#launch').hidden=true;panel.hidden=false;input.focus()};
- $('#close').onclick=()=>{panel.hidden=true;$('#launch').hidden=false;$('#launch').focus()};
+ $('#panic').onclick=()=>{
+   const action=document.createElement('form');action.method='post';action.action='/securite/stop';
+   action.hidden=true;root.append(action);action.submit();
+ };
+ $('#launch').onclick=$('#ask').onclick=()=>{$('#tip').hidden=$('#launch').hidden=$('#panic').hidden=true;panel.hidden=false;input.focus()};
+ $('#close').onclick=()=>{panel.hidden=true;$('#launch').hidden=$('#panic').hidden=false;$('#launch').focus()};
  root.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Escape'&&!panel.hidden)$('#close').click()});
  function bubble(text,mine=false){
    const el=document.createElement('article');el.textContent=text;if(mine)el.className='mine';
@@ -182,20 +235,14 @@ WIDGET = r"""
      if(!r.ok)throw Error();
      const data=await r.json();box.textContent=data.message;
      topic=data.topic||'';period=data.period||'';
-     if(topic==='flux'){
-       const res=await fetch('/api/home/deals',{cache:'no-store',signal:AbortSignal.timeout(45000)});
-       if(!res.ok)throw Error();
-       const doc=new DOMParser().parseFromString((await res.json()).html,'text/html');
-       const links=doc.querySelectorAll('a');
-       if(!links.length)box.textContent=doc.body.textContent.trim()||'Aucune annonce retenue pour le moment.';
-       for(const item of links){
-         const url=new URL(item.href,location.href);
-         if(url.protocol!=='https:'||!/(^|\.)vinted\.fr$/.test(url.hostname))continue;
-         const a=document.createElement('a');a.textContent=Array.from(item.querySelectorAll('b,strong,span'),n=>n.textContent.trim()).filter(Boolean).join(' · ')||item.textContent.trim();a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';box.append(a);
-       }
+     for(const item of data.picks||[]){
+       const url=new URL(item.url);
+       if(url.protocol!=='https:'||!['vinted.fr','www.vinted.fr'].includes(url.host)||!url.pathname.startsWith('/items/'))continue;
+       const a=document.createElement('a');a.textContent=item.label;a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';box.append(a);
      }
-     if(['/feed','/dashboard'].includes(data.path)){
-       const link=document.createElement('a');link.href=data.path;link.textContent=data.path==='/feed'?'Ouvrir le flux →':'Voir le carnet →';box.append(link);
+     const paths={'/feed':'Ouvrir le flux →','/dashboard':'Voir le carnet →','/securite':'Centre de sécurité →'};
+     if(Object.hasOwn(paths,data.path)){
+       const link=document.createElement('a');link.href=data.path;link.textContent=paths[data.path];box.append(link);
      }
    }catch{box.textContent='Analyse indisponible. Vérifie que le tracker est lancé et réessaie.'}
    finally{busy=false;$('form button').disabled=false;log.scrollTop=log.scrollHeight}
