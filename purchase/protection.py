@@ -129,7 +129,8 @@ def allowed(con, job, client, rule, amount=0, final=False):
         if spent + amount > row["ceiling"]:
             return False
         errors = con.execute("""SELECT COUNT(*) FROM purchase_jobs WHERE client_id=?
-            AND status IN ('failed','action_requise') AND updated_at>=? AND id<>?""",
+            AND status IN ('failed','action_requise') AND updated_at>=? AND id<>?
+            AND COALESCE(error_code,'') <> 'guard_locked'""",
             (client["id"], datetime.fromtimestamp(now-900, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), job["id"])).fetchone()[0]
         return errors < 3
     except (OSError, TypeError, ValueError, OverflowError):
