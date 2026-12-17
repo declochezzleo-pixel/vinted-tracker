@@ -604,7 +604,7 @@ CSS = """
 .db-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px;margin-top:12px}
 .db-actions a{padding:14px;border:1px solid var(--line);border-radius:12px;text-decoration:none;background:#171b23}
 .db-actions a:is(:hover,:focus-visible){border-color:var(--acc)}
-.db-actions strong{display:block;color:white;margin-bottom:6px}
+.db-actions strong{display:block;color:var(--ink);margin-bottom:6px}
 .db-actions span{font-size:13px;color:var(--mute)}
 
 .stock-tools,.stock-cards{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:0 0 14px}
