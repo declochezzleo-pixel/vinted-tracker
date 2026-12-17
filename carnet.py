@@ -53,10 +53,10 @@ BOOST_BASE = 55.0
 def ensure(con):
     con.executescript(SCHEMA)
     columns = {r[1] for r in con.execute("PRAGMA table_info(carnet_items)")}
-    for field in ("brand", "category"):
+    for field in ("brand", "category", "forecast"):
         if field not in columns:
             try:
-                con.execute(f"ALTER TABLE carnet_items ADD COLUMN {field} TEXT")
+                con.execute(f"ALTER TABLE carnet_items ADD COLUMN {field} " + ("INTEGER" if field=="forecast" else "TEXT"))
             except Exception:
                 if field not in {r[1] for r in con.execute("PRAGMA table_info(carnet_items)")}:
                     raise
@@ -175,6 +175,10 @@ def save_item(con, data, item_id=None):
     for field in ("brand", "category"):
         if field in data:
             row[field] = (data.get(field) or "").strip()[:80] or None
+    if not item_id and data.get("forecast"):
+        raw = str(data["forecast"])
+        if raw.isascii() and raw.isdigit() and 0 < int(raw) <= 99999999:
+            row["forecast"] = int(raw)
     if item_id:
         sets = ", ".join(f"{k}=?" for k in row)
         con.execute(f"UPDATE carnet_items SET {sets} WHERE id=?", (*row.values(), item_id))
@@ -339,7 +343,7 @@ def _import_row(con, d):
     status = {"vendu": "vendu", "sold": "vendu", "en ligne": "en_ligne", "en_ligne": "en_ligne", "online": "en_ligne",
               "listed": "en_ligne", "à publier": "a_publier", "a_publier": "a_publier", "draft": "a_publier"}.get(status, "")
     save_item(con, {
-        "name": str(name), "buy_price": buy,
+        "name": str(name), "buy_price": buy, "forecast":_pick(d,"forecast"),
         "buy_unknown": "1" if str(unknown).lower() in ("1", "true", "oui", "yes") or (buy in (None, "") and sale) else "",
         "sale_price": sale, "status": status or None,
         "added_at": _pick(d, "added_at", "date_entree", "dateEntree", "createdAt", "Date d'entrée", "date"),
