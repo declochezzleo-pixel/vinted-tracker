@@ -44,3 +44,127 @@ main details>summary{cursor:pointer;font-weight:600}
 .work-flags{padding:14px 18px;background:var(--bs);border-radius:13px;color:var(--acc2);margin-bottom:16px}
 @media(max-width:980px){[data-home] .work-grid{grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr))}.work-kpis{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
 @media(max-width:650px){.work-tabs{width:100%}.work-tabs :is(a,button){flex:1;font-size:13px;padding:10px}.work-grid{gap:12px}.work-kpis b{font-size:19px!important}.work-panel{margin:auto auto 0;width:100%;max-width:100%;border-radius:20px 20px 0 0}.work-tools input:not([type=checkbox]){font-size:16px}#lock-now{bottom:calc(12px + env(safe-area-inset-bottom));right:14px}.work-kpis{gap:8px}.work-kpis .kpi{padding:13px}#work-budget{flex:1;min-width:118px}}
+
+/* Atelier — navigation et hiérarchie communes */
+:root{--acc:#5942c3;--acc2:#42309e;--ink:#191a31;--bg:#f6f7fb;--mute:#575d75;--line:#e6e7ef;--line2:#d8dbe8;--r:15px;--r-sm:9px}
+.workspace-head.vt-explore-head{display:flex}
+.vt-explore-head .work-tabs{width:100%;margin:0;padding:0;gap:clamp(12px,2vw,32px);border-radius:0;background:none}
+.vt-explore-head .work-tabs a{padding:10px 0;border-radius:0;border-bottom:3px solid transparent;box-shadow:none;background:none;min-width:max-content}
+.vt-explore-head .work-tabs a.on,.vt-explore-head .work-tabs a:hover{color:var(--acc)!important;border-bottom-color:currentColor}
+.workspace-head{background:#fff;box-shadow:0 2px 6px #21174303}
+.masthead .nav{border-radius:10px;padding:11px 9px;font-size:14px}
+.masthead .primary-nav{gap:5px;padding-top:12px}
+.masthead .navg{letter-spacing:.09em}
+main .card,main .work-card,main .work-kpis .kpi,.vt-market{box-shadow:0 4px 14px #20184c05,0 1px 3px #20184c04;border:1px solid var(--line);border-radius:16px}
+main .btn.pri,.workspace-head .btn.pri{background:var(--acc);border-color:transparent;box-shadow:0 2px 5px #34208621}
+main .btn.pri:hover,.workspace-head .btn.pri:hover{background:var(--acc2)}
+.work-kpis .kpi:first-child{background:#eeebff;border-color:#dad5ff}
+.work-kpis a:first-child b{color:#47329e}
+main .work-kpis .kpi:hover,main .work-card:focus-within{border-color:#b0a7e8}
+.taskline:hover,.vt-name:hover strong{text-decoration:underline;text-underline-offset:3px}
+.vt-mast{background:radial-gradient(ellipse at 90% 135%,#a594fc 0%,transparent 49%),linear-gradient(110deg,#231949,#432e9a 54%,#6950da);position:relative;overflow:hidden;isolation:isolate;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;padding:32px;margin:0 0 22px;border-radius:20px;box-shadow:0 5px 20px #2117430a}
+.vt-ribbon{position:absolute;width:74%;height:100%;inset:0 0 0 auto;z-index:-1;opacity:.5;pointer-events:none}
+.vt-mast h1{font-size:clamp(26px,2.6vw,36px);color:white;letter-spacing:-.04em}
+.vt-mast p{margin:8px 0 0;color:#f1eeff;font-size:14px}
+.vt-mast .btn{color:#38267e;background:white;border:0;border-radius:10px;box-shadow:0 3px 14px #20106322;gap:10px;min-height:42px}
+.vt-mast .btn span,.vt-create span{font-size:18px;line-height:1}
+.vt-mast .btn:hover{background:#f2efff}
+.vt-mast .btn:focus-visible{outline:2px solid white}
+@media(min-width:901px){
+ body>.app>aside.masthead{background:linear-gradient(170deg,#1f1d3c,#16162c 60%);padding-inline:13px}
+ .masthead .logo{min-height:72px;letter-spacing:-.035em;font-size:17px}
+ .masthead .nav.on{background:#423974;box-shadow:inset 3px 0 #b6a8ff}
+ .masthead .nav.on .t svg{color:#ded9ff}
+ .workspace-head{min-height:72px;padding-right:210px}
+ #lock-now{bottom:auto;top:17px;right:clamp(18px,3vw,38px);z-index:24}
+ #lock-now button{font-weight:550;min-height:38px;border-radius:10px;box-shadow:none}
+ #lock-now button:hover{background:#fff3f4}
+ .workspace-head .location{flex:1}
+}
+.vt-market{background:white;overflow:hidden;font-variant-numeric:tabular-nums}
+.vt-market .vt-tools{padding:19px 22px;gap:10px;margin:0;display:grid;grid-template-columns:minmax(155px,1fr) auto auto auto}
+.vt-market .vt-tools label{position:relative;display:flex;align-items:center;min-width:0}
+.vt-tools label svg{position:absolute;left:13px;width:18px;height:18px;pointer-events:none}
+.vt-market .vt-tools input[type=search]{padding-left:40px;width:100%;background:#fafafe}
+.vt-market .vt-tools :is(select,input,.btn){height:42px;font-size:14px}
+.vt-market .vt-tools input::placeholder{color:#666a80}
+.vt-market :is(th,td){text-align:left;padding:13px 10px}
+.vt-market th{background:#f7f8fc;font-size:12px;font-weight:600;color:#545a70;border-top:1px solid var(--line)}
+.vt-market td{font-size:14px;color:#30334c;line-height:1.35}
+.vt-market tr>:first-child{padding-left:22px}
+.vt-market tr>:last-child{padding-right:22px;text-align:right}
+.vt-market tbody tr:is(:hover,:focus-within) td{background:#f9f8ff}
+.vt-name{display:inline-flex;gap:12px;align-items:center;text-decoration:none}
+.vt-name strong{color:var(--ink);font-weight:620;overflow-wrap:anywhere;max-width:18ch}
+.vt-stamp{flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:10px;font-size:13px;font-weight:650;letter-spacing:-.04em;background:#edeaff;color:#573fa9}
+.vt-stamp.c1{background:#e2f5ef;color:#186856}.vt-stamp.c2{background:#e6effc;color:#315d9d}
+.vt-stamp.c3{background:#faeaf3;color:#973b66}.vt-stamp.c4{background:#fbf0df;color:#86511d}
+.vt-stamp.c5{background:#e5edf0;color:#245766}.vt-stamp.c6{background:#eeeff6;color:#424964}
+.vt-price{font-weight:600;white-space:nowrap}
+.vt-trend{display:flex;align-items:center;gap:15px;white-space:nowrap;color:#595e77;font-size:13px}
+.vt-trend.up{color:#087553}.vt-trend.down{color:#ac3a41}
+.vt-trend small{display:block;color:#575d75;font-size:12px;margin-top:3px}
+.vt-spark{width:74px;height:30px}
+main .vt-create{display:inline-flex;gap:5px;align-items:center;justify-content:center;text-decoration:none;font-size:13px;font-weight:600;white-space:nowrap;background:#f2efff;padding:8px 11px;border-radius:9px}
+main .vt-create:hover{background:#e5dfff;color:#36258b}
+.vt-market .work-fold{padding:12px 22px;margin:0;color:var(--mute);border-top:1px solid var(--line);line-height:1.65;font-size:13px}
+.vt-market .work-fold summary{color:#514494}
+.vt-market .vt-empty td:only-child{text-align:center;padding:36px 12px}
+@media(max-width:1110px){.vt-spark{display:none}.vt-market :is(th,td){padding-inline:7px}.vt-market .vt-tools{padding:15px;gap:7px}.vt-market .vt-tools select{padding-inline:7px}.vt-market tr>:first-child{padding-left:15px}.vt-market tr>:last-child{padding-right:15px}.vt-stamp{width:29px;height:29px}.vt-name{gap:7px}}
+@media(max-width:900px){.workspace-head.vt-explore-head{top:56px;min-height:0;padding:0 14px}.vt-explore-head .work-tabs{gap:22px}main{padding-bottom:160px}.vt-mast{padding:24px}}
+@media(max-width:790px),(min-width:901px) and (max-width:980px){
+ .vt-market .vt-tools{grid-template-columns:1fr 1fr;gap:10px;padding:16px}
+ .vt-market .vt-tools label,.vt-market .vt-tools .btn{grid-column:1/-1}
+ .vt-market .vt-tools :is(input[type=search],select){width:100%;min-width:0;font-size:16px}
+ .vt-market table,.vt-market tbody{display:block;width:100%}
+ .vt-market thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ .vt-market tbody tr{display:grid;grid-template-columns:1fr 1fr 1.3fr;gap:14px 6px;padding:18px 16px;border-top:1px solid var(--line);align-items:center}
+ .vt-market tbody tr td{display:block;padding:0;border:0;min-width:0}
+ .vt-market tbody tr td:first-child{grid-column:1/3}
+ .vt-market tbody tr td:nth-child(5){grid-area:1/3;justify-self:end}
+ .vt-market tbody tr td:last-child{grid-column:1/-1;text-align:left}
+ .vt-market td[data-label]::before{content:attr(data-label);font-size:12px;display:block;margin-bottom:3px;font-weight:450;color:var(--mute)}
+ .vt-market tbody tr td:nth-child(4){text-align:right}
+ .vt-market .vt-trend{text-align:right;gap:8px}.vt-trend small::after{content:" · 7 j"}
+ .vt-market .vt-create{width:100%;min-height:40px}
+ .vt-market .vt-price{white-space:normal}
+ .vt-market .vt-stamp{width:33px;height:33px}
+ .vt-market .vt-name{gap:10px}
+ .vt-mast{margin-bottom:15px;padding:22px 18px;gap:14px}
+ .vt-mast p{font-size:13px}.vt-ribbon{width:55%;opacity:.27}
+ .vt-mast .btn{min-height:39px;font-size:13px}
+ .vt-market .work-fold{padding-inline:16px}
+}
+@media(max-width:650px){
+ #lock-now{bottom:calc(17px + env(safe-area-inset-bottom));right:78px}
+ #lock-now button{font-size:13px;background:#fff;padding:10px 12px}
+ .taskline{flex-wrap:nowrap}
+ .masthead .logo{font-size:15px}
+ .vt-market .vt-tools{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;padding:12px}
+ .vt-market .vt-tools select{font-size:14px}
+ .vt-market .vt-tools .btn{min-height:40px}
+}
+@media(max-width:380px){.vt-market .vt-tools{grid-template-columns:minmax(0,1fr)}.vt-market .vt-tools .btn{grid-column:1}.vt-market tbody tr{padding-inline:11px}}
+@media(max-width:340px){.masthead .logo{font-size:0}}
+@media(max-width:650px) and (max-height:500px){#lock-now{z-index:89}}
+@media(prefers-reduced-motion:no-preference){
+ .vt-spark{animation:vt-draw .36s ease-out}
+ .vt-mast>div{animation:vt-intro .25s ease-out both}
+ .masthead .nav,.workspace .btn,.vt-create,.vt-market td,.work-card,.work-kpis .kpi{transition:background-color .16s ease,box-shadow .16s ease,border-color .16s ease,transform .16s ease}
+ .workspace .btn:active,.vt-create:active{transform:translateY(1px)}
+ @media(hover:hover){.work-card:hover,.work-kpis a:hover{transform:translateY(-2px);box-shadow:0 7px 22px #241d5110}}
+ @keyframes vt-draw{from{opacity:.55;transform:translateY(2px)}to{opacity:1;transform:none}}
+ @keyframes vt-intro{from{opacity:.75;transform:translateY(3px)}to{opacity:1;transform:none}}
+}
+
+@media(min-width:1111px){.vt-market tr>:last-child{padding-right:60px}}
+@media(max-width:650px){
+ #lock-now{left:0;right:0;bottom:0;min-height:72px;justify-content:flex-end;padding:10px 80px calc(10px + env(safe-area-inset-bottom)) 10px;background:#fff;border-top:1px solid var(--line);z-index:85}
+ html{scroll-padding-bottom:85px}
+ .vt-market .vt-tools select{font-size:16px}
+}
+@media(min-width:381px) and (max-width:480px){
+ .vt-market .vt-tools{grid-template-columns:1fr}
+ .vt-market .vt-tools .btn{grid-column:1}
+}
+@media(min-width:341px) and (max-width:900px){body>.app>aside.masthead .logo{font-size:15px;gap:8px}}
