@@ -71,13 +71,7 @@ def compare(con, row, groups, stock, personal, cfg, today):
         row["catalog_id"],brand_id=row.get("brand_id"),condition=row["condition"],groups=groups)
     report = evaluate(row,sales,stock,paid,warning or not kind,today)
     n,won,discount = personal.get(norm(row["brand"]),(0,0,0))
-    if report["floor"] is not None:
-        report["floor"] = math.floor(report["floor"]*(1-discount))
-        report["gain"] = report["floor"]-paid
-        if report["gain"] < max(1500,paid*.25,round(float(cfg.get("alerte_marge_min_eur",15))*100),
-                                paid*float(cfg.get("alerte_marge_min_pct",25))/100):
-            if not any(x.startswith("Marge") for x in report["reasons"]):
-                report["reasons"].append("Marge sous ton objectif")
+    apply_margin(report,paid,discount,cfg)
     evidence, durations = {}, []
     for s in sales:
         try:
@@ -196,3 +190,13 @@ def reconcile(con):
                 received=sum(round(i["amount"]*100) for i in trs if i["received_at"]),
                 duplicates=sum(v-1 for v in keys.values() if v>1),
                 invalid=sum(bool(i["received_at"] and i["received_at"]<i["date"]) for i in trs))
+
+
+def apply_margin(report,paid,discount,cfg):
+    if report["floor"] is not None:
+        report["floor"] = math.floor(report["floor"]*(1-discount))
+        report["gain"] = report["floor"]-paid
+        if report["gain"] < max(1500,paid*.25,round(float(cfg.get("alerte_marge_min_eur",15))*100),
+                                paid*float(cfg.get("alerte_marge_min_pct",25))/100):
+            if not any(x.startswith("Marge") for x in report["reasons"]):
+                report["reasons"].append("Marge sous ton objectif")
