@@ -1,0 +1,206 @@
+"""Copilote local. Classification par exemples, calculs du carnet et flux du jour."""
+import re
+import unicodedata
+from datetime import date, timedelta
+from collections import defaultdict
+
+import carnet
+
+
+def plain(value):
+    raw = unicodedata.normalize("NFKD", value.casefold().replace("’", "'")).encode("ascii", "ignore").decode()
+    return " ".join(re.findall(r"[a-z0-9]+", raw))
+
+
+EXAMPLES = {
+    "bilan": "bilan|mes ventes|benefice|benefices|profit|chiffre affaires|combien ai je gagne|combien j ai gagne|marge|panier moyen|mon ca|combien vendu|frais|boosts|resultats|revenus",
+    "marques": "marques|marque rentable|classement des marques|top marques|marques rentables|quelles marques rapportent le plus|meilleure marque",
+    "stock": "stock|invendus|capital immobilise|articles a publier|argent immobilise|articles en ligne|stock dormant|pieces a relancer",
+    "flux": "pepites|bonnes affaires|quoi acheter|opportunites|flux direct|dernières annonces|que me conseilles tu d acheter|bons plans",
+    "attente": "virement|virements|argent en attente|virements a recevoir|paiements en attente",
+}
+
+
+def features(text):
+    return {f" {word} "[i:i+3] for word in plain(text).split() if len(word) >= 3
+            for i in range(len(word))}
+
+
+INDEX = [(key, features(sample)) for key, group in EXAMPLES.items() for sample in group.split("|")]
+
+
+def classify(q):
+    """Plus proche voisin sur trigrammes, avec rejet des correspondances faibles."""
+    if re.search(r"\b(bilan|benefices?|panier|ventes?|profit|chiffre|marge)\b", q) and not re.search(r"\bmarques?\b", q):
+        return "bilan"
+    if re.search(r"\b(stock|invendus)\b", q):
+        return "stock"
+    if re.search(r"\b(pepites?|opportunites?)\b", q):
+        return "flux"
+    if re.search(r"\bmarques?\b", q):
+        return "marques"
+    if re.search(r"\bca\b", q) and len(q.split()) <= 2:
+        return "bilan"
+    terms = features(q)
+    score, key = max((2 * len(terms & example) / (len(terms) + len(example)), key)
+                     for key, example in INDEX)
+    return key if score >= .48 else ""
+
+
+def eur(value):
+    return f"{value:,.2f} €".replace(",", " ").replace(".", ",")
+
+
+def answer(con, question, previous="", period="", today=None):
+    today = today or date.today()
+    q = plain(question)
+    dates = {
+        "ce mois": (today.replace(day=1), today),
+        "mois dernier": ((today.replace(day=1)-timedelta(days=1)).replace(day=1),
+                         today.replace(day=1)-timedelta(days=1)),
+        "cette semaine": (today-timedelta(days=today.weekday()), today),
+        "aujourd hui": (today, today),
+        "depuis le debut": (None, today),
+    }
+    for n in (7, 30, 90):
+        dates[f"{n} jours"] = (today-timedelta(days=n-1), today)
+    q = q.replace("derniers jours", "jours").replace("le mois dernier", "mois dernier")
+    selected = next((p for p in dates if f" {p} " in f" {q} "), "")
+    topic = q.replace(selected, "").strip() if selected else q
+    key = classify(topic)
+    if selected and topic in ("sur les", "et les", "", "et", "pour", "et pour", "sur", "et sur"):
+        key = previous if previous in ("bilan", "marques") else "bilan"
+    period = selected or (period if period in dates and q.startswith("et ") else "ce mois")
+    result = {"topic": key, "period": period, "path": "/dashboard"}
+    def reply(message):
+        return dict(result, message=message)
+
+    if re.search(r"\b(\d+|hier|demain|an|annee|janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre|precedent|derniere)\b", topic):
+        return {"message": "Je peux analyser ce mois, le mois dernier, cette semaine, aujourd’hui, les 7, 30 ou 90 derniers jours ou tout depuis le début. Les budgets et simulations ne sont pas encore pris en charge."}
+    if not key:
+        return {"message": "Je peux faire ton bilan, classer tes marques, examiner ton stock, vérifier les virements en attente ou chercher des pépites. Essaie « Mon bilan sur 30 jours »."}
+    if key == "flux":
+        return {"topic": key, "path": "/feed", "message": "Sélection des dernières 24 h, avec au moins 5 ventes comparables. Vérifie le prix et la disponibilité avant achat."}
+    if key == "attente":
+        pending = [t for t in carnet.transfers(con) if not t["received_at"]]
+        return reply(f"Virements en attente aujourd’hui · {len(pending)}\nTotal à recevoir · {eur(sum(t['amount'] for t in pending))}")
+    if key == "stock":
+        stock = [i for i in carnet.items(con) if i["status"] != "vendu"]
+        known = [i["buy_price"] for i in stock if not i["buy_unknown"] and i["buy_price"] is not None]
+        count = sum(i["status"] == "a_publier" for i in stock)
+        return reply(f"Stock actuel · {len(stock)} articles\nÀ publier · {count}\nEn ligne · {len(stock)-count}\nCoûts connus · {eur(sum(known))}\nPrix d’achat manquants · {len(stock)-len(known)}")
+    a, b = dates[period]
+    start, end = a.isoformat() if a else None, b.isoformat()
+    title = (f"Du {a:%d/%m/%y} au {b:%d/%m/%y}" if a else "Depuis le début")
+    if key == "marques":
+        totals = defaultdict(list)
+        for i in carnet.items(con):
+            p = carnet.profit(i)
+            name = (i.get("brand") or "").strip().casefold()
+            if name and p is not None and (start or "0") <= (i["sold_at"] or "") <= end:
+                totals[name].append(p)
+        if not totals:
+            return reply(title + "\nAucune vente avec marque et coût connus.")
+        top = sorted(totals, key=lambda brand: sum(totals[brand]), reverse=True)[:3]
+        rows = [f"{k.title()} · {eur(sum(totals[k]))} ({len(totals[k])} vente(s))" for k in top]
+        return reply(title + "\nBénéfice cumulé par marque\n" + "\n".join(rows) + "\nVentes avec marque et coût connus uniquement.")
+    s = carnet.summary(con, start=start, end=end)
+    if not s["n_ventes"]:
+        return reply(title + "\nAucune vente datée sur cette période.")
+    gain = eur(s["benefice"]) if s["inconnus"] < s["n_ventes"] else "indéterminé"
+    return reply(f"{title} · {s['n_ventes']} vente(s)\nChiffre d’affaires · {eur(s['ca'])}\n"
+                 f"Bénéfice sur coûts connus · {gain}\nPanier moyen · {eur(s['panier'])}\n"
+                 f"Frais · {eur(s['frais'])}  /  Boosts · {eur(s['boosts'])}\n"
+                 f"Ventes exclues du bénéfice · {s['inconnus']}")
+
+WIDGET = r"""
+<div id="vt-copilot"></div>
+<script>
+(()=>{
+ const root=document.getElementById('vt-copilot').attachShadow({mode:'open'});
+ const avatar='<svg width="40" height="40" viewBox="0 0 48 48" aria-hidden="true"><path fill="#fff" d="M7 23Q7 11 22 11h4q15 0 15 12v4q0 11-14 11H17l-7 4 1-8q-4-3-4-11Z"/><rect x="12" y="18" width="24" height="14" rx="7" fill="#392f83"/><path stroke="#dbd6ff" stroke-width="3" stroke-linecap="round" d="M20 24v3m8-3v3"/><path fill="#ffe5a0" d="m36 1 2.2 6.1L44 9l-5.8 2L36 17l-2-6-6-2 6-2Z"/></svg>';
+ root.innerHTML=`
+ <style>
+ :host{all:initial;font:14px/1.48 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#182132;position:fixed;right:24px;bottom:24px;z-index:90;--purple:var(--acc,#4e46a3)}
+ *{box-sizing:border-box} [hidden]{display:none!important}
+ button,input{font:inherit;color:inherit;border:0;background:none}button{cursor:pointer;padding:0}
+ button:focus-visible,a:focus-visible{outline:3px solid #a798ff;outline-offset:2px}
+ #launch,.face{display:grid;place-items:center;border-radius:50%;background:linear-gradient(140deg,#8175e3,#493fa3 70%)}
+ #launch{width:58px;height:58px;box-shadow:0 6px 21px #34267744;border:2px solid white;transition:transform .18s}
+ #launch:hover{transform:translateY(-3px)}
+ #tip{position:absolute;bottom:73px;right:0;display:flex;align-items:center;gap:12px;padding:11px 12px 11px 17px;color:white;background:var(--purple);white-space:nowrap;box-shadow:0 6px 20px #2c235328;border-radius:15px 15px 4px 15px;font-weight:550}
+ #tip:after{content:"";position:absolute;bottom:-7px;right:22px;border:8px solid transparent;border-top-color:var(--purple);border-bottom:0}
+ .close{font-size:21px;width:28px;height:28px;line-height:1;border-radius:8px}.close:hover{background:#aaa2ec33}
+ section{display:flex;flex-direction:column;background:white;border-radius:22px;overflow:hidden;border:1px solid #e3e1f1;width:min(385px,calc(100vw - 28px));height:min(558px,calc(100dvh - 48px));box-shadow:0 20px 70px #23195229,0 2px 9px #2319520d}
+ header,form{display:flex;align-items:center;gap:11px}header{padding:16px 18px;border-bottom:1px solid #ebeaf4;background:linear-gradient(110deg,#f3f1ff,white)}
+ .face{width:42px;height:42px}.face svg{width:32px}
+ header b{display:block;font-size:16px;letter-spacing:-.4px}small{color:#626c82;font-size:12px}
+ small:before{content:"";display:inline-block;width:7px;height:7px;background:#269269;border-radius:50%;margin-right:6px}
+ #close{margin-left:auto}#log{padding:20px;overflow:auto;flex:1;overscroll-behavior:contain}
+ h3{margin:0 0 5px;font-size:19px;letter-spacing:-.5px}p{margin:0 0 16px;color:#536078}
+ #choices{display:grid;gap:8px}
+ #choices button{text-align:left;color:#41388c;border:1px solid #e4dff8;font-weight:550;border-radius:12px;padding:11px 14px}
+ #choices button:hover{background:#f6f4ff}#choices button:after{content:"↗";float:right}
+ article{white-space:pre-line;overflow-wrap:anywhere;padding:12px 14px;background:#f4f5f9;border-radius:3px 15px 15px;width:fit-content;margin:13px 0;line-height:1.6}
+ .mine{margin-left:auto;background:var(--purple);color:white;border-radius:15px 3px 15px 15px;max-width:90%}
+ a{display:block;color:#463d99;margin-top:8px;font-weight:600}
+ form{border:1px solid #dcd9ed;margin:10px 15px 0;border-radius:15px;padding:6px 6px 6px 12px}
+ form:focus-within{border-color:var(--purple);box-shadow:0 0 0 3px #efedfc}
+ input{flex:1;min-width:0;outline:none}form button{width:36px;height:36px;border-radius:11px;background:var(--purple);color:white;font-size:21px}
+ button:disabled{opacity:.55;cursor:wait}footer{text-align:center;color:#616c82;padding:9px 0 12px;font-size:11px}
+ @media(max-width:640px){:host{right:14px;bottom:calc(76px + env(safe-area-inset-bottom))}section{height:min(540px,calc(100dvh - 100px - env(safe-area-inset-bottom)))}input{font-size:16px}#launch{width:52px;height:52px}}
+ @media(max-height:500px){:host{bottom:10px}section{height:calc(100dvh - 20px)}header{padding:7px 12px}footer{display:none}form{margin-bottom:8px}}
+ </style>
+ <div id="tip"><button id="ask">Besoin d’un coup de main ?</button><button class="close" id="hide" aria-label="Masquer le conseil">×</button></div>
+ <button id="launch" aria-label="Ouvrir le copilote" aria-haspopup="dialog">${avatar}</button>
+ <section hidden role="dialog" aria-label="Copilote du tracker">
+ <header><span class="face">${avatar}</span><div><b>Copilote</b><small>Analyse locale</small></div><button id="close" class="close" aria-label="Fermer">×</button></header>
+ <div id="log" role="log" aria-live="polite">
+ <h3>On regarde quoi ensemble ?</h3><p>Je peux analyser ton carnet de revente et repérer les bonnes affaires du flux.</p>
+ <div id="choices"><button>Mon bilan ce mois</button><button>Mes meilleures marques sur 30 jours</button><button>Analyser mon stock</button><button>Voir les pépites</button><button>Mes virements en attente</button></div>
+ </div>
+ <form><input aria-label="Ta question" placeholder="Pose une question…" maxlength="300" required autocomplete="off"><button aria-label="Envoyer">↑</button></form>
+ <footer>Lecture seule · Données du tracker</footer>
+ </section>`
+ const $=s=>root.querySelector(s), panel=$('section'), log=$('#log'), input=$('input');
+ let topic='',period='',busy=false;
+ try{$('#tip').hidden=localStorage.getItem('vt-tip-off')==='1'}catch{}
+ $('#hide').onclick=()=>{$('#tip').hidden=true;try{localStorage.setItem('vt-tip-off','1')}catch{}};
+ $('#launch').onclick=$('#ask').onclick=()=>{$('#tip').hidden=$('#launch').hidden=true;panel.hidden=false;input.focus()};
+ $('#close').onclick=()=>{panel.hidden=true;$('#launch').hidden=false;$('#launch').focus()};
+ root.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Escape'&&!panel.hidden)$('#close').click()});
+ function bubble(text,mine=false){
+   const el=document.createElement('article');el.textContent=text;if(mine)el.className='mine';
+   log.append(el);log.scrollTop=log.scrollHeight;return el;
+ }
+ async function ask(question){
+   if(busy||!question.trim())return;
+   busy=true;$('form button').disabled=true;
+   bubble(question,true);const box=bubble('Analyse en cours…');
+   try{
+     const r=await fetch('/api/copilot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question,topic,period}),signal:AbortSignal.timeout(45000)});
+     if(!r.ok)throw Error();
+     const data=await r.json();box.textContent=data.message;
+     topic=data.topic||'';period=data.period||'';
+     if(topic==='flux'){
+       const res=await fetch('/api/home/deals',{cache:'no-store',signal:AbortSignal.timeout(45000)});
+       if(!res.ok)throw Error();
+       const doc=new DOMParser().parseFromString((await res.json()).html,'text/html');
+       const links=doc.querySelectorAll('a');
+       if(!links.length)box.textContent=doc.body.textContent.trim()||'Aucune annonce retenue pour le moment.';
+       for(const item of links){
+         const url=new URL(item.href,location.href);
+         if(url.protocol!=='https:'||!/(^|\.)vinted\.fr$/.test(url.hostname))continue;
+         const a=document.createElement('a');a.textContent=Array.from(item.querySelectorAll('b,strong,span'),n=>n.textContent.trim()).filter(Boolean).join(' · ')||item.textContent.trim();a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';box.append(a);
+       }
+     }
+     if(['/feed','/dashboard'].includes(data.path)){
+       const link=document.createElement('a');link.href=data.path;link.textContent=data.path==='/feed'?'Ouvrir le flux →':'Voir le carnet →';box.append(link);
+     }
+   }catch{box.textContent='Analyse indisponible. Vérifie que le tracker est lancé et réessaie.'}
+   finally{busy=false;$('form button').disabled=false;log.scrollTop=log.scrollHeight}
+ }
+ $('#choices').onclick=e=>{if(e.target.matches('button'))ask(e.target.textContent)};
+ $('form').onsubmit=e=>{e.preventDefault();if(!busy&&input.value.trim()){ask(input.value);input.value=''}};
+})();
+</script>"""
