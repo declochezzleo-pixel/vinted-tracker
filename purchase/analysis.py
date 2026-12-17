@@ -129,7 +129,11 @@ def veto(con, job, rule, paid):
                 job.get("seller_rating") is not None and 0 <= rule["min_seller_rating"] <= job["seller_rating"] <= 5):
             return "Note du vendeur insuffisante ou inconnue"
         # Lecture seule. carnet.items appelle ensure(), donc hors de la transaction de réservation.
-        report = assess(con, item, stock_report(carnet.items(con)), paid)
+        import pilotage, tracker
+        inventory = carnet.items(con)
+        report = assess(con, item, stock_report(inventory), paid)
+        discount = pilotage.history(inventory).get(norm(item["brand"]), (0,0,0))[2]
+        pilotage.apply_margin(report, paid, discount, tracker.load_config())
         return " · ".join(report["reasons"])
     except Exception:
         return "Données insuffisantes pour une vérification fiable"
