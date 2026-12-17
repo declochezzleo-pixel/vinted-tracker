@@ -6,6 +6,7 @@ import unicodedata
 
 import carnet as C
 import orders as O
+import pilotage as P
 
 
 def esc(x):
@@ -39,6 +40,38 @@ def period_bounds(p, today=None):
     if p == "tout":
         return None, None
     return t.replace(day=1).isoformat(), t.isoformat()
+
+
+def dates(q,per):
+    if per=="libre":
+        a,b=C.day(q.get("de")), C.day(q.get("au"))
+        if a and b and a<=b:
+            return a,b
+    return period_bounds(per)
+
+
+def range_picker(q,tab):
+    a,b=dates(q,q.get("periode","mois"))
+    return f"""<details class="work-fold" {'open' if q.get("periode")=="libre" else ''}><summary>Dates personnalisées</summary>
+      <form class="work-tools" method="get"><input type="hidden" name="tab" value="{tab}"><input type="hidden" name="periode" value="libre">
+      <label>Du <input type="date" name="de" value="{a or ''}" required></label>
+      <label>Au <input type="date" name="au" value="{b or ''}" required></label>
+      <button class="btn">Appliquer</button></form></details>"""
+
+
+def comparison(con,s,a,b):
+    if not a or not b:
+        return ""
+    start,end=dt.date.fromisoformat(a),dt.date.fromisoformat(b)
+    if start.toordinal()<=1+(end-start).days:
+        return ""
+    prev_end=start-dt.timedelta(days=1)
+    prev_start=prev_end-(end-start)
+    prev=C.summary(con,start=prev_start.isoformat(),end=prev_end.isoformat())
+    if not prev["n_ventes"]:
+        return ""
+    diff="Coûts incomplets" if s["inconnus"] or prev["inconnus"] else "Écart de bénéfice · "+eur(s["benefice"]-prev["benefice"],2)
+    return f'<p class="hint">{diff} par rapport au {prev_start:%d/%m/%y} – {prev_end:%d/%m/%y}.</p>'
 
 
 def mlabel(m):
@@ -105,7 +138,12 @@ def _item_row(i, today=None):
     badge = ""
     if age is not None:
         cls = "stock-old" if age >= 30 else "mute"
-        badge = f'<small class="{cls}">{age} j en stock</small>'
+        label = "À publier" if i["status"]=="a_publier" else P.age_label(age)
+        badge = f'<small class="{cls}">{age} j en stock · {label or "Récent"}</small>'
+    if i.get("forecast"):
+        forecast=i["forecast"]
+        gap = (" · écart "+P.money(round(i["sale_price"]*100)-forecast)) if i["status"]=="vendu" and i["sale_price"] is not None else ""
+        badge+=f'<small>Estimation initiale {P.money(forecast)}{gap}</small>'
     p = C.profit(i)
     pcls = "" if p is None else ("pos" if p >= 0 else "neg")
     st = {"a_publier": "", "en_ligne": "observation", "vendu": "collecte"}[i["status"]]
@@ -133,7 +171,7 @@ def _item_dialog():
     return """<dialog class="dlg" id="itemdlg"><form method="post" action="/carnet/item" class="form" id="itemform">
   <button class="x" type="button" onclick="this.closest('dialog').close()">×</button>
   <h2 id="itemtitle">Nouvel article</h2>
-  <input type="hidden" name="id">
+  <input type="hidden" name="id"><input type="hidden" name="forecast">
   <label>Nom de l’article</label><input name="name" required maxlength="200">
   <div class="prices"><div><label>Prix d’achat (€)</label><input name="buy_price" inputmode="decimal"></div>
   <div><label>Prix de vente (€) <em>vide si encore en stock</em></label><input name="sale_price" inputmode="decimal"></div></div>
@@ -147,6 +185,9 @@ def _item_dialog():
   <option value="estime">Coût estimé</option><option value="reel">Total réellement payé</option><option value="aucun">Aucun boost</option></select></div>
   <div><label>Total payé (€) <em>après −10 %</em></label><input name="boost_paid" inputmode="decimal"></div></div>
   <div class="prices"><label>Marque<input name="brand" maxlength="80"></label><label>Catégorie<input name="category" maxlength="80"></label></div>
+  <details class="work-fold"><summary>Simuler un boost sans enregistrer une vente</summary>
+  <label>Prix envisagé (€)<input type="number" step="0.01" min="0" id="boost-test"></label>
+  <p id="boost-result" aria-live="polite"></p><small>Estimation internationale sur 7 jours · barème du 26/10/2026.</small></details>
   <label>Note</label><input name="note" maxlength="500">
   <div class="formact"><button class="btn pri" type="submit">Enregistrer l’article</button>
   <button class="btn dan" type="submit" formaction="/carnet/item/delete" id="itemdel" hidden formnovalidate
@@ -249,17 +290,19 @@ def _performance(items, start, end, today=None):
 
 def tab_apercu(con, q):
     per = q.get("periode", "mois")
-    if per not in dict(PERIODS):
+    if per not in dict(PERIODS) and per!="libre":
         per = "mois"
-    start, end = period_bounds(per)
+    start, end = dates(q,per)
     s = C.summary(con, start=start, end=end)
     sel = "".join(f"<option value='{k}' {'selected' if k == per else ''}>{v}</option>" for k, v in PERIODS)
+    if per=="libre":
+        sel+=f'<option value="libre" selected>{start} au {end}</option><option disabled>────────</option>'
     items = C.items(con)
     o = O.stats(con)
     return f"""<form class="ftools" method="get"><input type="hidden" name="tab" value="apercu">
       <select name="periode" onchange="this.form.submit()" aria-label="Période">{sel}</select></form>
-    {_kpis(s)}
-    {_priorities(items, s, per)}
+    {range_picker(q,"apercu")}{_kpis(s)}{comparison(con,s,start,end)}
+    {_priorities(items, s, per if per!="libre" else "libre&amp;de="+start+"&amp;au="+end)}
     {_performance(items,start,end)}
     <div class="two">
       <div class="card"><h2>Ventes et bénéfice par mois</h2><p class="h2s">Le bénéfice déduit les achats, les frais et les boosts. Les ventes sans prix d’achat sont exclues de ce calcul.</p>{_chart(items)}</div>
@@ -269,6 +312,7 @@ def tab_apercu(con, q):
         <div><b>{s['attente']}</b><span>virement(s) en attente</span></div>
         <div><b>{eur(s['virements'])}</b><span>virés sur la période</span></div></div></div>
     </div>
+    <details class="card" {'open' if q.get("mois") or q.get("tab")=="bilan" else ""}><summary>Bilan mensuel et répartition du chiffre d’affaires</summary>{tab_bilan(con,q)}</details>
     <div class="card"><h2>Derniers articles</h2>{_items_table(items[:5], 'Aucun article. Ajoute-en un ou synchronise Vinted.')}
       <p class="foot"><a class="lk" href="/dashboard?tab=stock">Tout le stock</a> · <a class="lk" href="/dashboard?tab=ventes">Toutes les ventes</a></p></div>"""
 
@@ -358,7 +402,7 @@ def tab_stock(con, q):
 
 def tab_ventes(con, q):
     per = q.get("periode", "tout")
-    start, end = period_bounds(per)
+    start, end = dates(q,per)
     its = [i for i in C.items(con) if i["status"] == "vendu" and (not start or (i["sold_at"] or "") >= start)
            and (not end or (i["sold_at"] or "") <= end)]
     order = q.get("tri", "recent")
@@ -367,6 +411,8 @@ def tab_ventes(con, q):
             "nom": lambda i: i["name"].lower()}
     its.sort(key=keys.get(order, keys["recent"]), reverse=order in ("recent", "montant", "benefice"))
     sel = "".join(f"<option value='{k}' {'selected' if k == per else ''}>{v}</option>" for k, v in PERIODS)
+    if per=="libre":
+        sel+=f'<option value="libre" selected>{start} au {end}</option><option disabled>────────</option>'
     tri = "".join(f"<option value='{k}' {'selected' if k == order else ''}>{v}</option>" for k, v in
                   (("recent", "Plus récentes"), ("ancien", "Plus anciennes"), ("montant", "Montant"), ("benefice", "Bénéfice"),
                    ("nom", "Nom A → Z")))
@@ -382,12 +428,13 @@ def tab_ventes(con, q):
     empty = "Toutes les ventes de cette période sont complètes." if incomplete else "Aucune vente sur cette période."
     return f"""<form class="ftools" method="get"><input type="hidden" name="tab" value="ventes">
       <select name="periode" onchange="this.form.submit()" aria-label="Période">{sel}</select>
+      {f'<input type="hidden" name="de" value="{start}"><input type="hidden" name="au" value="{end}">' if per=="libre" else ''}
       <select name="tri" onchange="this.form.submit()" aria-label="Tri">{tri}</select>
       <select name="vue" onchange="this.form.submit()" aria-label="Ventes à afficher">
         <option value="toutes">Toutes les ventes</option>
         <option value="incompletes" {'selected' if incomplete else ''}>À compléter ({len(missing)})</option>
       </select></form>
-      {_kpis(C.summary(con, start=start, end=end))}{hint}{_items_table(its, empty)}"""
+      {range_picker(q,"ventes")}{_kpis(C.summary(con, start=start, end=end))}{hint}{_items_table(its, empty)}"""
 
 
 def tab_virements(con, q):
@@ -403,7 +450,14 @@ def tab_virements(con, q):
     table = (f"""<div class="table-scroll"><table class="ctab"><thead><tr><th>Date</th><th class="n">Montant</th><th>Note</th>
       <th>Réception</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>""" if trs else
              "<div class='empty'>Aucun virement enregistré.</div>")
-    return f"""<div class="card"><h2>Virement vers ton compte</h2><p class="h2s">Suivi à part : un virement n’est pas une nouvelle vente.</p>
+    check=P.reconcile(con)
+    signals=[]
+    if check["duplicates"]:
+        signals.append(f'{check["duplicates"]} doublon(s) possible(s) à vérifier')
+    if check["invalid"]:
+        signals.append("Date reçue antérieure à la demande")
+    return f"""<p class="work-flags">En attente · {P.money(check['waiting'])} &nbsp; / &nbsp; Reçus · {P.money(check['received'])}
+        {' · '.join(signals)}</p><div class="card"><h2>Virement vers ton compte</h2><p class="h2s">Suivi à part : un virement n’est pas une nouvelle vente.</p>
       <form method="post" action="/carnet/transfer" class="form inlform"><div><label>Date</label><input type="date" name="date" value="{C.today()}"></div>
       <div><label>Montant (€)</label><input name="amount" inputmode="decimal" required></div>
       <div><label>Note</label><input name="note"></div><button class="btn pri" type="submit">Ajouter</button></form></div>{table}"""
@@ -425,7 +479,7 @@ def tab_bilan(con, q):
     tot = sum(max(v, 0) for _, v in parts) or 1
     rep = ("".join(f"<div class='rp'><span>{lab}</span><i><b style='width:{max(v, 0) / tot * 100:.0f}%'></b></i><em>{eur(v)}</em></div>"
                    for lab, v in parts) if ca else "<p class='h2s'>Pas de vente à coût connu ce mois-ci.</p>")
-    return f"""<form class="ftools" method="get"><input type="hidden" name="tab" value="bilan">
+    return f"""<form class="ftools" method="get"><input type="hidden" name="tab" value="apercu">
       <select name="mois" onchange="this.form.submit()" aria-label="Mois">{sel}</select></form>{_kpis(s)}
     <div class="two"><div class="card"><h2>Évolution</h2>{_chart(its)}</div>
       <div class="card"><h2>Où va ton chiffre d’affaires ?</h2><p class="h2s">Ventes à coût connu du mois.</p>{rep}</div></div>
@@ -479,23 +533,37 @@ def page_dashboard(con, cfg, q=None):
     info = O.sync_info(con)
     last = esc(str(info["last_ok"] or "")[:16].replace("T", " à ")) if info["last_ok"] else "jamais"
     running = O.STATE["running"]
-    nav = "".join(f"<a href='/dashboard?tab={k}' class='{'on' if k == tab else ''}'>{v}</a>" for k, v in TABS)
+    nav = "".join(f"<a href='/dashboard?tab={k}' class='{'on' if k == tab else ''}'>{v}</a>" for k, v in TABS[:4])
+    if tab=="bilan":
+        tab="apercu"
     body = {"apercu": tab_apercu, "stock": tab_stock, "ventes": tab_ventes, "virements": tab_virements, "bilan": tab_bilan,
             "boost": tab_boost, "sauvegardes": tab_sauvegardes}[tab](con, q)
     msg = esc(O.STATE["message"] or info["message"] or
               "La synchronisation ouvre « Mes commandes » dans la fenêtre Chrome du tracker et la parcourt doucement. "
               "Tes ventes et achats Vinted arrivent dans le carnet : il ne te reste qu’à compléter les prix d’achat.")
-    return f"""<div class="top"><div><h1>Carnet de revente</h1>
+    return f"""<div class="top"><div><h1>Mon activité</h1>
       <p class="sub">Ton carnet de revente. Synchronisation Vinted : {last}.</p></div>
       <div class="tactions"><button class="btn" id="dbsync" {'disabled' if running else ''}>{'Synchronisation…' if running else 'Synchroniser Vinted'}</button>
       <button class="btn pri" type="button" id="additem">+ Ajouter un article</button></div></div>
-    <p class="hint" id="dbmsg">{msg}</p>
+    <details class="work-fold"><summary>État de la synchronisation</summary><p class="hint" id="dbmsg">{msg}</p></details>
     <nav class="dtabs">{nav}</nav>
     {body}
     {_item_dialog()}
 <script>
 (()=>{{const d=document.getElementById('itemdlg'),f=document.getElementById('itemform');
-const open=data=>{{f.reset();f.elements.id.value='';document.getElementById('itemtitle').textContent=data?'Modifier l’article':'Nouvel article';
+const bp=document.getElementById('boost-test'),br=document.getElementById('boost-result'),points={json.dumps(C.BOOST_POINTS)};
+function previewBoost(){{
+ let price=bp.valueAsNumber;
+ if(!(price>0)){{br.textContent='';return;}}
+ let i=1;while(i<points.length-1&&price>points[i][0])i++;
+ const [a,b]=points[i-1],[x,y]=points[i],fee=price<=a?b:b+(price-a)*(y-b)/(x-a);
+ const amount=v=>v.toLocaleString('fr-FR',{{style:'currency',currency:'EUR'}});
+ const buy=Number(f.elements.buy_price.value.replace(',','.')),charges=Number(f.elements.fees.value.replace(',','.'));
+ br.textContent='Coût estimé '+amount(fee);
+ if(f.elements.buy_price.value&&!f.elements.buy_unknown.checked&&Number.isFinite(buy+charges))br.textContent+=' · marge avant '+amount(price-buy-charges)+' · après '+amount(price-buy-charges-fee);
+}}
+f.addEventListener('input',previewBoost);
+const open=data=>{{f.reset();br.textContent='';f.elements.id.value='';document.getElementById('itemtitle').textContent=data?'Modifier l’article':'Nouvel article';
  document.getElementById('itemdel').hidden=!data;
  if(data)for(const[k,v]of Object.entries(data)){{const el=f.elements[k];if(!el||v===null)continue;
   if(el.type==='checkbox')el.checked=!!v;else el.value=v;}}
@@ -517,13 +585,14 @@ const draft=new URLSearchParams(location.hash.slice(1));
 if(draft.get('stock')==='1'&&draft.get('name')){{
  open(null);
  for(const k of ['name','brand','category','note'])f.elements[k].value=(draft.get(k)||'').slice(0,f.elements[k].maxLength);
+ if(/^[0-9]{{1,8}}$/.test(draft.get('forecast')||''))f.elements.forecast.value=draft.get('forecast');
  f.elements.buy_unknown.checked=true;
  f.elements.buy_price.oninput=()=>{{if(f.elements.buy_price.value)f.elements.buy_unknown.checked=false}};
  history.replaceState(null,'',location.pathname+location.search);
 }}
 document.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>open(JSON.parse(b.dataset.edit)));
 const s=document.getElementById('dbsync'),m=document.getElementById('dbmsg');
-const syncFailed=()=>{{s.disabled=false;s.textContent='Synchroniser Vinted';m.textContent='Synchronisation non confirmée. Vérifie la connexion locale puis réessaie.';}};
+const syncFailed=()=>{{m.closest("details").open=true;s.disabled=false;s.textContent='Synchroniser Vinted';m.textContent='Synchronisation non confirmée. Vérifie la connexion locale puis réessaie.';}};
 const poll=async()=>{{try{{const response=await fetch('/api/orders/status?_='+Date.now(),{{signal:AbortSignal.timeout(15000)}});if(!response.ok)throw Error();const r=await response.json();m.textContent=r.message||'';
  if(r.running)setTimeout(poll,3000);else if(d.open)d.addEventListener('close',()=>location.reload(),{{once:true}});else location.reload();}}catch(_){{syncFailed();}}}};
 s.onclick=async()=>{{s.disabled=true;s.textContent='Synchronisation…';try{{const response=await fetch('/api/orders/sync',{{method:'POST',signal:AbortSignal.timeout(15000)}});if(!response.ok)throw Error();poll();}}catch(_){{syncFailed();}}}};
