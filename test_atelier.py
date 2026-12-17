@@ -35,6 +35,21 @@ class Atelier(unittest.TestCase):
         self.assertIn("<h1>Filtres</h1>",html)
         self.assertEqual(atelier.banner(page % atelier.mast("A","b","/","c")).count("vt-ribbon"),1)
 
+    def test_niche_categories(self):
+        import niches as N, filtres as F
+        tree = dict(F.CATALOGUE)
+        leaf = lambda kind, sex: [tree[c][-1] for c in N.kind_catalogs(kind, sex)]
+        self.assertEqual(leaf("mocassins","homme"),["Mocassins et chaussures bateau"])
+        self.assertEqual(leaf("jean","femme"),["Jeans"])
+        self.assertEqual(leaf("derbies","homme"),["Chaussures"])
+        n = dict(name="X · veste en cuir", brand="X", brand_id=7, sex="homme", type="veste en cuir", detail="", buy=None,
+                 catalogs=list(N.kind_catalogs("veste en cuir","homme")))
+        create, vinted = N.links(n)
+        self.assertIn("niche_query=cuir&",create)
+        self.assertEqual(vinted.count("catalog%5B%5D="),len(n["catalogs"]))
+        n.update(type="derbies", catalogs=list(N.kind_catalogs("derbies","homme")))
+        self.assertIn("niche_query=derbies&",N.links(n)[0])
+
     def test_cost(self):
         cfg = {"niche_livraison_eur":3.55}
         item = dict(price=60,currency="EUR")

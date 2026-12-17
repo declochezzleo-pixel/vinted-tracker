@@ -353,7 +353,8 @@ def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None, hea
     size_opts = "".join(f'<option value="{esc(n)} #{esc(i)}">' for i, n in F.suggestions(con, "size"))
     selected = [str(x) for x in c.get("catalog") or []]
     cat_labels = F.labels(con, "catalog")
-    cat_opts = [(i, cat_labels.get(i, "#"+i)) for i in selected]
+    tree = dict(F.CATALOGUE)
+    cat_opts = [(i, cat_labels.get(i) or (" › ".join(tree[i]) if i in tree else "#"+i)) for i in selected]
     catalog_json = json.dumps(F.CATALOGUE, ensure_ascii=False).replace("<", "\\u003c")
     pays = "".join(f'<option value="{d}" {"selected" if c.get("domain") == d else ""}>{esc(n)}</option>' for d, n in F.PAYS)
 

@@ -1,6 +1,7 @@
 """Découverte de marques. Une seule observation par annonce, horizons comparables,
 et une séparation stricte entre ventes, premiers résultats et intérêt sans vente."""
 from collections import Counter, defaultdict
+from functools import lru_cache
 from datetime import timedelta
 import math
 import re
@@ -118,20 +119,82 @@ def buy_limit(prudent, cfg):
                              (1 + float(cfg.get("frais_protection_pct", 5)) / 100)))
 
 
+def catalogs(rows, limit=5):
+    """Catégories Vinted où la niche se vend vraiment : ventes d'abord, sinon annonces observées.
+    Une catégorie marginale (moins de 15 % des pièces) est écartée pour ne pas élargir le filtre."""
+    sold = [r for r in rows if r.get("status") == "sold"]
+    counts = Counter(str(r.get("catalog_id")) for r in (sold or rows) if str(r.get("catalog_id") or "").isdigit())
+    total = sum(counts.values())
+    return [c for c, k in counts.most_common(limit) if k >= .15 * total]
+
+
+_SPECIAL = re.compile(r"sport|maternit|ski|snowboard|moto|randonn|déguisement|costume", re.I)
+
+
+def base_kind(kind):
+    """« veste en cuir » → (« veste », « cuir ») : le type couvert par la catégorie et la précision restante."""
+    kind = kind or ""
+    base = next((k for k in L._KINDS if kind == k or kind.startswith(k + " ")), kind)
+    return base, re.sub(r"^(en|de|d')\s*", "", kind[len(base):].strip())
+
+
+def types(label):
+    return [L._TYPES[m.group(1)] for m in L._PRODUCT.finditer(label.casefold())]
+
+
+def covers(kind, cats):
+    """Vrai si les catégories désignent le type lui-même, pas seulement son rayon (derbies → Chaussures)."""
+    base = base_kind(kind)[0]
+    tree = dict(F.CATALOGUE)
+    return bool(cats) and all(base in types(tree.get(c, [""])[-1]) or tree.get(c, [""])[-1].casefold() == base
+                              for c in cats)
+
+
+@lru_cache(maxsize=None)
+def kind_catalogs(kind, sex):
+    """Catégories Vinted d'un type de pièce, d'après les noms de l'arbre Vinted.
+    Garde le nœud le plus large (ses sous-catégories sont incluses), écarte sport et maternité,
+    et refuse une catégorie dont le nom ou le parent désigne une autre famille (« Vestes en jean »)."""
+    kind = base_kind(kind)[0]
+    root = {v: k for k, v in ROOTS.items()}.get(sex)
+    family = next((kinds for kinds in L._FAMILY.values() if kind in kinds), {kind})
+    hits = []
+    for cid, path in F.CATALOGUE:
+        path = tuple(path)
+        if len(path) < 2 or path[0] != (root or path[0]) or path[0] not in ROOTS or (not root and path[0] == "Enfants"):
+            continue
+        if any(_SPECIAL.search(x) for x in path):
+            continue
+        leaf = types(path[-1])
+        if not ((leaf and leaf[0] == kind) or path[-1].casefold() == kind):
+            continue
+        if any(t and not set(t) & family for t in map(types, path[2:-1])):
+            continue
+        hits.append((cid, path))
+    if not hits and kind != "chaussures" and "chaussures" in family:
+        return kind_catalogs("chaussures", sex)  # derbies, etc. : rayon chaussures entier
+    return tuple(c for c, p in hits if not any(p[:len(q)] == q and p != q for _, q in hits))[:6]
+
+
 def links(n):
     """L'éditeur de filtre et la recherche externe doivent porter exactement les mêmes critères."""
-    query = " ".join(x for x in (n["type"], n["detail"]) if x)
+    cats = n.get("catalogs") or []
+    # Avec les vraies catégories, le type de pièce est déjà couvert : ne pas l'exiger aussi dans le titre.
+    query = " ".join(x for x in ((base_kind(n["type"])[1] if covers(n["type"], cats) else n["type"]), n["detail"]) if x)
     if not n["brand_id"]:
-        query = n["brand"] + " " + query
+        query = (n["brand"] + " " + query).strip()
     vt = {"search_text": query, "order": "newest_first"}
     form = {"discover": n["name"], "niche_query": query, "niche_brand": n["brand"]}
     if n["brand_id"]:
         vt["brand_ids[]"] = form["brand_id"] = n["brand_id"]
-    if n["sex"] in ROOT_IDS:
+    if cats:
+        vt["catalog[]"] = cats
+        form["niche_catalog"] = ",".join(cats)
+    elif n["sex"] in ROOT_IDS:
         vt["catalog[]"] = form["niche_catalog"] = ROOT_IDS[n["sex"]]
     if n["buy"]:
         vt["price_to"] = form["niche_max"] = n["buy"]
-    return "/filters/new?" + urlencode(form), "https://www.vinted.fr/catalog?" + urlencode(vt)
+    return "/filters/new?" + urlencode(form), "https://www.vinted.fr/catalog?" + urlencode(vt, doseq=True)
 
 
 def signals(complete, priced, now):
@@ -260,7 +323,8 @@ def rank(con, cfg, mine, big, now=None):
         bid = (b["brand_id"] if b else None) or next((r["brand_id"] for r in rs if r["brand_id"]), None)
         name = " · ".join(x for x in (brand, kind, model, sex if sex in ROOT_IDS else "") if x)
         result.update(name=name, brand=brand, brand_key=key, brand_id=bid, sex=sex, type=kind, detail=model,
-                      supply=b["supply"] if b and b["supply_exact"] else None, via=P.via(con, key))
+                      supply=b["supply"] if b and b["supply_exact"] else None, via=P.via(con, key),
+                      catalogs=catalogs(rs) or list(kind_catalogs(kind, sex)))
         result["create"], result["vinted"] = links(result)
         candidates.append(result)
     order = {"confirmed": 0, "early": 1, "interest": 2}

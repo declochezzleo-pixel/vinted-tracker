@@ -2666,14 +2666,15 @@ class Handler(BaseHTTPRequestHandler):
                     params = {"search_text": q.get("niche_query") or name, "order": "newest_first"}
                     if q.get("niche_max", "").isdigit():
                         params["price_to"] = q["niche_max"]
-                    if q.get("niche_catalog") in {"5", "1904", "1193"}:
-                        params["catalog[]"] = q["niche_catalog"]
+                    cats = [c for c in (q.get("niche_catalog") or "").split(",") if c.isdigit()][:8]
+                    if cats:
+                        params["catalog[]"] = cats
                     if q.get("brand_id", "").isdigit():
                         params["brand_ids[]"] = int(q["brand_id"])
                         if not q.get("niche_query"):
                             params.pop("search_text")
                         F.remember_labels(con, "brand", {q["brand_id"]: q.get("niche_brand") or name})
-                    seed_url = "https://www.vinted.fr/catalog?" + urlencode(params)
+                    seed_url = "https://www.vinted.fr/catalog?" + urlencode(params, doseq=True)
                     seed = {"name": name[:60], "folder": "Découvertes", "criteria": F.criteria_from_url(seed_url),
                             "active": True, "live": True, "bot_vtools": False, "bot_kops": False, "meta": {}}
                 heading = None
