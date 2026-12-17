@@ -210,9 +210,9 @@ def fallen_7d(con, row, now=None):
 
 
 def recommend(con, cfg, row):
-    """« Tu peux monter à X € » : prix d'achat maximal qui garde la marge visée après frais de protection.
+    """« Tu peux monter à X € » : prix d'achat maximal qui garde la marge visée après protection et livraison.
 
-    total payé = prix × (1 + frais %) + frais fixe ; on veut revente − total ≥ max(marge €, total × marge %).
+    total payé = prix × (1 + frais %) + frais fixe + livraison ; on veut revente − total ≥ max(marge €, total × marge %).
     """
     r = resale(con, row["name"])
     c = criteria_from_url(row["url"])
@@ -227,7 +227,8 @@ def recommend(con, cfg, row):
     fee_fix = float(cfg.get("frais_protection_fixe", 0.7))
     sale = r["median"]
     total_max = min(sale - m_eur, sale / (1 + m_pct))
-    price_max = int((total_max - fee_fix) / (1 + fee_pct))  # arrondi à l'euro inférieur
+    shipping = max(0.0, float(cfg.get("niche_livraison_eur", 0)))
+    price_max = int((total_max - fee_fix - shipping) / (1 + fee_pct))  # arrondi à l'euro inférieur
     if price_max <= 0:
         return {"ok": False, "reason": f"Revente médiane {sale:.0f} € : trop basse pour la marge visée.",
                 "resale": r, "current": current}
