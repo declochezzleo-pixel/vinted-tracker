@@ -1,4 +1,7 @@
 import sqlite3
+import tempfile
+from pathlib import Path
+from purchase import protection
 import unittest
 from unittest.mock import patch, MagicMock
 
@@ -24,9 +27,69 @@ class PurchaseSafetyTests(unittest.TestCase):
         self.con.commit()
         self.job = queue.claim_next_job(self.con, "test")
         self.cfg = {"purchase_enabled": True}
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        key = Path(tmp.name) / "key"
+        key.write_bytes(b"x" * 32)
+        key.chmod(0o600)
+        self.enterContext(patch.object(protection, "KEY", key))
+        self.enterContext(patch("purchase.analysis.veto", return_value=""))
+        now = int(protection.time.time())
+        with patch.object(protection.time, "time", return_value=now-1):
+            code = protection.otp(protection.seed(key.read_bytes()), now-1)
+            self.assertTrue(protection.authorize(self.con, self.client, self.rule, code, 10000, 300))
 
     def reserve(self, total=70):
         return safety.reserve(self.con, self.job, self.client, self.rule, total, lambda: self.cfg)
+
+    def test_stop_after_reservation(self):
+        self.assertTrue(self.reserve())
+        protection.stop(self.con)
+        self.assertFalse(safety.still_authorized(self.con,self.job,self.client,self.rule,lambda:self.cfg))
+
+    def test_secret_permissions(self):
+        protection.KEY.chmod(0o644)
+        self.assertFalse(self.reserve())
+
+    def test_expiry(self):
+        with patch.object(protection.time, "time", return_value=protection.state(self.con)["expires"]):
+            self.assertFalse(self.reserve())
+
+    def test_replay(self):
+        ts = protection.state(self.con)["issued"]
+        with patch.object(protection.time, "time", return_value=ts):
+            code = protection.otp(protection.seed(protection.read_key()),ts)
+            self.assertFalse(protection.authorize(self.con,self.client,self.rule,code,10000,300))
+
+    def test_rate_limit(self):
+        ts = protection.state(self.con)["issued"]+31
+        with patch.object(protection.time, "time", return_value=ts):
+            for _ in range(5):
+                self.assertFalse(protection.authorize(self.con,self.client,self.rule,"bad",10000,300))
+            code = protection.otp(protection.seed(protection.read_key()),ts)
+            self.assertFalse(protection.authorize(self.con,self.client,self.rule,code,10000,300))
+
+    def test_hourly_limit(self):
+        ts = protection.state(self.con)["issued"]+31
+        with patch.object(protection.time, "time", return_value=ts):
+            code = protection.otp(protection.seed(protection.read_key()),ts)
+            self.assertTrue(protection.authorize(self.con,self.client,self.rule,code,6500,300))
+            job = dict(self.job, created_at=protection.datetime.fromtimestamp(ts,protection.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+            self.assertTrue(protection.allowed(self.con,job,self.client,self.rule,6500))
+            self.assertFalse(protection.allowed(self.con,job,self.client,self.rule,6501))
+            self.assertFalse(protection.allowed(self.con,self.job,self.client,self.rule,6000))
+
+    def test_three_incidents(self):
+        for i in range(3):
+            job = queue.enqueue_purchase(self.con,client_id="c",rule=self.rule,
+                item=dict(id=120+i,price=60,url=f"https://www.vinted.fr/items/{120+i}"))
+            worker._set_job(self.con,job["id"],status="failed")
+        self.assertFalse(self.reserve())
+
+    def test_mandate_tampering(self):
+        with self.con:
+            self.con.execute("UPDATE vt_guard SET ceiling=999999")
+        self.assertFalse(self.reserve())
 
     def test_domain_and_id(self):
         for url in ("http://vinted.fr/items/101", "https://vinted.fr.example.org/items/101",
