@@ -31,6 +31,12 @@ class Atelier(unittest.TestCase):
         self.assertEqual(P.cost(dict(item,total=64),cfg),6755)
         self.assertIsNone(P.cost(dict(item,currency="GBP"),cfg))
 
+    def test_margin_targets(self):
+        for discount,target in [(0,40),(.2,15)]:
+            report = dict(floor=10000,reasons=[])
+            P.apply_margin(report,7000,discount,{"alerte_marge_min_eur":target})
+            self.assertIn("Marge sous ton objectif",report["reasons"])
+
     def test_age(self):
         self.assertEqual([P.age_label(x) for x in (14,15,30,45,60)],
             ["","À surveiller","À examiner","Action conseillée","Prioritaire"])
