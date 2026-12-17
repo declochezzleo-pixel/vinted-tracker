@@ -47,15 +47,17 @@ class CopilotHandler(server.Handler):
     def do_POST(self):
         if not self.local():
             return self.send_json({"error": "Hôte non autorisé"}, 403)
-        if self.path in ("/securite/stop", "/api/copilot", "/purchase/toggle"):
+        if self.path in ("/securite/stop", "/api/copilot") or self.path.startswith("/purchase/"):
             if self.headers.get_all("Origin", []) != ["http://" + self.headers["Host"]]:
                 return self.send_json({"error": "Origine refusée"}, 403)
-        if self.path == "/securite/stop":
+        if self.path in ("/securite/stop", "/purchase/toggle"):
             con = server.T.db()
             try:
                 protection.stop(con)
             finally:
                 con.close()
+            if self.path == "/purchase/toggle":
+                return super().do_POST()
             self.close_connection = True
             return self.redirect("/securite")
         if self.path != "/api/copilot":
@@ -68,10 +70,12 @@ class CopilotHandler(server.Handler):
             if not 0 < size <= 4096:
                 raise ValueError()
             payload = json.loads(self.rfile.read(size))
+            if not isinstance(payload, dict):
+                raise ValueError()
             question = payload["question"]
             if not isinstance(question, str) or not 0 < len(question.strip()) <= 300:
                 raise ValueError()
-        except (TypeError, ValueError, KeyError):
+        except (TypeError, ValueError, KeyError, RecursionError):
             return self.send_json({"error": "Question invalide"}, 400)
         con = server.T.db()
         try:
