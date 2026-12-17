@@ -37,6 +37,32 @@ class Atelier(unittest.TestCase):
             P.apply_margin(report,7000,discount,{"alerte_marge_min_eur":target})
             self.assertIn("Marge sous ton objectif",report["reasons"])
 
+    def test_trend(self):
+        import atelier
+        self.assertIsNone(atelier.movement(4,1)[2])
+        self.assertIsNone(atelier.movement(26,0)[2])
+        self.assertEqual(atelier.movement(12,6)[2],100)
+        self.assertEqual(atelier.movement(3,6)[2],-50)
+        self.assertEqual(atelier.movement(6,6)[1],"Stable")
+
+    def test_week_boundaries(self):
+        import atelier
+        from datetime import datetime, timezone, timedelta
+        now = datetime.now(timezone.utc)
+        rows = [dict(sold_at=(now-timedelta(days=i)).isoformat()) for i in range(-1,15)]
+        delta, html = atelier.spark(rows,now)
+        self.assertEqual(delta,0)
+        self.assertIn("7 vs 7",html)
+
+    def test_market_navigation(self):
+        with patch.object(server.Handler,"send_html") as send:
+            self.handler("/opportunities/marques?q=%3Cimg%3E").do_GET()
+            page=send.call_args.args[0]
+            self.assertIn("Aucun résultat", page)
+            self.assertIn('value="&lt;img&gt;"', page)
+            self.assertIn('aria-current="page" href="/opportunities/marques"',page)
+            self.assertEqual(page.count('id="lock-now"'),1)
+
     def test_age(self):
         self.assertEqual([P.age_label(x) for x in (14,15,30,45,60)],
             ["","À surveiller","À examiner","Action conseillée","Prioritaire"])
@@ -66,6 +92,11 @@ class Atelier(unittest.TestCase):
         self.assertEqual(len(P.opportunities(self.con,{},9000)[0]),1)
         self.assertFalse(P.opportunities(self.con,{},5000)[0])
         self.assertFalse(P.opportunities(self.con,{"alerte_marge_min_eur":120})[0])
+        import atelier
+        view=atelier.brands(self.con,{},{"q":"barbour","tri":"hausse"})
+        self.assertIn("9 vs 0",view)
+        self.assertIn("Peu de recul",view)
+        self.assertIn("/filters/new?discover=Barbour",view)
         self.assertEqual(ui_scan.favorite_trends(self.con)["marque","barbour"],[9,0])
 
     def handler(self,path):
