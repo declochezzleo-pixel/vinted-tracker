@@ -3,16 +3,61 @@ import json
 
 import copilot
 import server
+import centre
+from purchase import protection
 
 
 class CopilotHandler(server.Handler):
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if not self.path.startswith("/assets/"):
+            self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
+    def local(self):
+        hosts = self.headers.get_all("Host", [])
+        return len(hosts) == 1 and hosts[0] in (f"localhost:{server.PORT}", f"127.0.0.1:{server.PORT}")
+
+    def do_GET(self):
+        if not self.local():
+            return self.send_json({"error": "Hôte non autorisé"}, 403)
+        if self.path != "/securite":
+            return super().do_GET()
+        con = server.T.db()
+        try:
+            body = centre.page(con, server.T.load_config())
+            self.send_html(server.layout(con, "__guard", "Centre de sécurité", body))
+        finally:
+            con.close()
+
     def send_html(self, body, code=200):
         if code == 200 and "</body>" in body:
+            marker = 'href="/purchase"><span class="t">'
+            if marker in body:
+                pos = body.rfind("<a ",0,body.index(marker))
+                if pos >= 0:
+                    body = body[:pos] + '<a class="nav" href="/securite"><span class="t">Centre de sécurité</span></a>' + body[pos:]
             head, _, tail = body.rpartition("</body>")
             body = head + copilot.WIDGET + "</body>" + tail
         return super().send_html(body, code)
 
     def do_POST(self):
+        if not self.local():
+            return self.send_json({"error": "Hôte non autorisé"}, 403)
+        if self.path in ("/securite/stop", "/api/copilot", "/purchase/toggle"):
+            if self.headers.get_all("Origin", []) != ["http://" + self.headers["Host"]]:
+                return self.send_json({"error": "Origine refusée"}, 403)
+        if self.path == "/securite/stop":
+            con = server.T.db()
+            try:
+                protection.stop(con)
+            finally:
+                con.close()
+            self.close_connection = True
+            return self.redirect("/securite")
         if self.path != "/api/copilot":
             return super().do_POST()
         origin = self.headers.get("Origin")
@@ -30,7 +75,9 @@ class CopilotHandler(server.Handler):
             return self.send_json({"error": "Question invalide"}, 400)
         con = server.T.db()
         try:
-            result = copilot.answer(con, question, str(payload.get("topic", "")), str(payload.get("period", "")))
+            result = copilot.insights(con, question, server.T.load_config())
+            if result is None:
+                result = copilot.answer(con, question, str(payload.get("topic", "")), str(payload.get("period", "")))
             return self.send_json(result)
         finally:
             con.close()
