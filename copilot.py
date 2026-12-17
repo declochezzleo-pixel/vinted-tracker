@@ -152,10 +152,10 @@ def insights(con, question, cfg):
     if refused:
         lines.extend(f"{reason} · {n}" for reason,n in refused.most_common(3))
     if picks:
-        lines.append("Marge estimée au premier quartile des prix observés, avant fiscalité et frais de revente. Vérifie le total sur Vinted.")
+        lines.append("Marge prudente sur les prix affichés, avant fiscalité et frais de revente. Vérifie le total sur Vinted.")
         if any(not p["shipping"] for p in picks[:3]):
             lines.append("Livraison comptée à 0 € dans tes réglages.")
-    links = [dict(url=p["url"],label=f"{p['title']} · coût estimé {money(p['paid'])} · marge {money(p['gain'])} · {p['count']} ventes / {p['sellers']} vendeurs") for p in picks[:3]]
+    links = [dict(url=p["url"],label=f"{p['title']} · coût estimé {money(p['paid'])} · marge {money(p['gain'])} · {p['count']} ventes / {p['sellers']} vendeurs"+(" · plafond livré "+money(p["max_total"]) if p.get("max_total") is not None else "")) for p in picks[:3]]
     return dict(topic="flux",message="\n".join(lines),picks=links,path="/feed")
 
 
