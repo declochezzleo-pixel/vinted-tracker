@@ -36,24 +36,70 @@ panel.addEventListener('click',e=>{if(e.target===panel)panel.close()});
 function external(row){
  const a=link('Voir sur Vinted ↗',row.url,'btn pri');a.target='_blank';a.rel='noopener noreferrer';return a
 }
+function estimateDetails(box,r){
+ const summary=node('section',null,'vt-verdict');
+ summary.append(node('b',r.action),node('span','Confiance '+r.confidence.toLowerCase()));
+ const numbers=node('div',null,'work-numbers');
+ for(const [label,value] of [['Coût estimé',r.paid],['Revente prudente',r.floor],['Marge',r.gain]]){
+   const line=node('div',label);line.append(node('strong',euro(value),label==='Marge'&&value>0?'positive':''));numbers.append(line)
+ }
+ summary.append(numbers);
+ if(r.max_total!=null){
+   summary.append(node('p',r.max_price>0?'Prix vendeur maximal : '+euro(r.max_price):'Aucun prix compatible avec tes objectifs.'),
+     node('small','Plafond tout compris : '+euro(r.max_total)+' · objectifs '+euro(r.goal)+' et '+r.roi+' % du coût.'))
+ }else summary.append(node('small','Plafond non proposé tant que les données restent incertaines.'));
+ box.append(summary);
+ box.append(node('small','Prix affiché '+euro(r.price)+' · livraison '+euro(Math.round(r.shipping*100))+(r.shipping?'':' (à vérifier)')+'. Marge avant frais de revente et impôts.'));
+ if(r.timing){
+   const t=r.timing;
+   box.append(node('p','Détection à vente · '+(t.low===t.high?t.low+' j':t.low+' à '+t.high+' j')+' pour la moitié centrale des '+t.n+' ventes datées.'),
+    node('small','Médiane '+t.middle+' j. Les invendus sont exclus. Ce délai ne garantit pas la vitesse de ta revente.'))
+ }
+ if(r.max_total!=null&&r.max_price>0){
+   const calc=node('details',null,'work-fold vt-whatif');
+   calc.append(node('summary','Simuler une offre et mes frais'));
+   const fields=node('div',null,'work-tools');
+   function field(label,initial){
+     const l=node('label',label),i=node('input');i.type='number';i.min='0';i.max='999999.99';i.step='0.01';i.required=true;
+     i.value=(initial/100).toFixed(2);l.append(i);fields.append(l);return i
+   }
+   const offer=field('Offre au vendeur (€)',r.price), extra=field('Autres frais (€)',0);
+   offer.min='0.01';
+   const output=node('output');output.setAttribute('aria-live','polite');
+   const update=()=>{
+     if(!offer.validity.valid||!extra.validity.valid){output.textContent='Vérifie les montants.';return}
+     const bid=Math.round(offer.valueAsNumber*100), fees=Math.round(extra.valueAsNumber*100);
+     const paid=bid===r.price?r.paid:Math.round(bid*(10000+r.rate_bp)/10000+r.fixed)+Math.round(r.shipping*100);
+     const gain=r.floor-paid-fees;
+     const ok=bid<=r.max_price&&paid<=r.max_total&&gain>=r.goal&&gain*10000>=paid*Math.round(r.roi*100);
+     output.textContent='Total estimé '+euro(paid)+' · Marge après frais '+euro(gain)+' · '+(ok?'Objectifs atteints':'Objectifs non atteints')
+   };
+   fields.oninput=update;update();
+   calc.append(fields,output,node('small','Simulation avec les frais configurés. Aucune offre envoyée.'));box.append(calc)
+ }
+ const detail=node('details',null,'work-fold');
+ detail.append(node('summary','Comprendre l’estimation'));
+ detail.append(node('p',r.model?'Modèle repéré dans le titre · '+r.model:'Modèle non identifié. Comparaison par type de pièce.'),
+   node('p',r.count+' comparables retenus sur '+r.base_count+' ventes de même marque, catégorie et état. Taille identique. Analyse limitée aux 30 derniers candidats du marché sur 30 jours.'))
+ if(r.median!=null)detail.append(node('p','Médiane affichée '+euro(r.median)+'. Prix prudent fondé sur le quart inférieur des prix, avec décote éventuelle. Les montants négociés sont inconnus.'))
+ if(r.personal)detail.append(node('p',r.personal));
+ if(r.feedback)detail.append(node('p','Erreur absolue médiane '+euro(r.feedback.error)+' sur '+r.feedback.n+' estimations comparées à tes ventes ('+r.feedback.scope+').'))
+ if(r.season)detail.append(node('p','Même période l’an dernier · prix médian '+(r.season.delta>0?'+':'')+r.season.delta+' % par rapport aux périodes voisines ('+r.season.n+' ventes au total). Repère uniquement.'))
+ else detail.append(node('p','Historique insuffisant pour une comparaison saisonnière.'))
+ box.append(detail)
+}
 function explain(r){
  const box=node('div',null,'work-analysis'), close=node('button','Fermer','btn');
  close.onclick=()=>panel.close();box.append(close,node('h2',r.title),node('p',[r.brand,r.size,r.condition].filter(Boolean).join(' · ')));
- box.append(node('h3','Prix et marge'),node('p','Affiché '+euro(r.price)+' · coût estimé '+euro(r.paid)+' dont livraison '+euro(Math.round(r.shipping*100))));
- if(r.floor!=null){
-   box.append(node('p','Revente prudente '+euro(r.floor)+' · médiane observée '+euro(r.median)+' · marge prudente '+euro(r.gain)));
-   box.append(node('small','Prix affichés avant vente. Les remises, impôts et frais de revente ne sont pas inclus.'));
- }
- if(r.personal)box.append(node('p',r.personal));
+ estimateDetails(box,r);
  box.append(node('h3',r.reasons.length?'Points à vérifier':'Pourquoi cette sélection ?'));
  for(const text of r.reasons.length?r.reasons:['Marge suffisante et plusieurs vendeurs indépendants. Vérifie les photos, les défauts et le total sur Vinted.'])box.append(node('p',text));
  box.append(node('h3',r.count+' ventes comparables · '+r.sellers+' vendeurs'));
- if(r.days!=null)box.append(node('p','Délai médian observé depuis la détection · '+r.days+' j'));
  for(const [date,price] of r.examples){const line=node('div',date.split('-').reverse().join('/'),'taskline');line.append(node('b',euro(price)));box.append(line)}
  const actions=node('div',null,'work-tools');
  if(r.url)actions.append(external(r));
- const draft=new URLSearchParams({stock:'1',name:r.title,brand:r.brand,note:r.url});
- if(r.median)draft.set('forecast',String(r.median));
+ const draft=new URLSearchParams({stock:'1',name:r.title,brand:r.brand,category:r.kind||"",note:r.url});
+ if(r.median&&r.max_total!=null)draft.set('forecast',String(r.median));
  actions.append(link('Préparer une fiche stock','/dashboard?tab=stock#'+draft,'btn'));
  const ask=node('button','Demander au copilote','btn');
  ask.onclick=()=>{panel.close();document.dispatchEvent(new CustomEvent('vt-question',{detail:r.id}))};
@@ -73,7 +119,7 @@ function card(r){
  }
  const detail=node('button','Analyser','btn');detail.onclick=()=>explain(r);
  const actions=node('div',null,'work-row');actions.append(detail);if(r.url)actions.append(external(r));
- body.append(metrics,node('small',r.reasons[0]||r.count+' ventes comparables'+(r.days!=null?' · '+r.days+' j observés':'')),actions);
+ body.append(metrics,node('small',r.reasons[0]||r.count+' comparables · '+(r.max_price?'max. vendeur '+euro(r.max_price):'à vérifier')),actions);
  art.append(preview,body);return art
 }
 function accepts(r){
@@ -97,7 +143,7 @@ function draw(){
   modes.forEach(b=>{b.classList.toggle('on',b.dataset.mode===mode);b.setAttribute('aria-pressed',String(b.dataset.mode===mode))});
   by('work-info').textContent=list.length+' / '+rows.length+' annonces · '+({
     direct:'Dernières annonces en euros sur 24 h, 60 maximum.',
-    opportunites:'Marge prudente suffisante, 5 ventes sur 30 jours et 3 vendeurs minimum.',
+    opportunites:'Marge prudente suffisante, 5 ventes de même taille sur 30 jours et 3 vendeurs minimum.',
     'pour-moi':'Tes marques rentables en priorité dès 3 ventes à coût connu, puis la marge prudente.'
   })[mode]
  }
