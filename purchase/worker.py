@@ -232,7 +232,7 @@ def process_job(con, log, job: dict) -> None:
         if notify_event:
             notify(con, log, client["id"], notify_event, {"job_id": job["id"], "rule_id": rule["id"], "item_id": job["item_id"], "url": job["item_url"], "reason": reason, "status": status, "price_eur": job.get("price_eur")})
 
-    if not HAS_PLAYWRIGHT:
+    if rule["mode"] == "auto" and not HAS_PLAYWRIGHT:
         fail("failed", "playwright_missing", "playwright_non_installe", notify_event="echec")
         return
 
@@ -256,6 +256,28 @@ def process_job(con, log, job: dict) -> None:
         return
     if not client.get("consent_accepted_at"):
         fail("skipped", "consent_missing", "consentement_manquant", notify_event="action_requise")
+        return
+    # Les simulations et propositions manuelles ne lancent jamais de navigateur.
+    if rule["mode"] in ("dry_run", "manual"):
+        import pilotage
+        try:
+            item = fetch_one(con, "SELECT * FROM items WHERE id=? ORDER BY live_seq DESC LIMIT 1", (job["item_id"],))
+            total = pilotage.cost(item, cfg) if item else None
+            if total is None:
+                raise ValueError()
+            allowed, reason = check_limits(con, client, total/100)
+            if not allowed or total > safety.cents(rule["max_price_eur"]) or rule["purchased_quantity"] >= rule["max_quantity"]:
+                fail("skipped", "limit", "Plafond estimé ou quantité dépassés")
+                return
+            reason = safety.analysis.veto(con, job, rule, total)
+            if reason:
+                fail("skipped", "prudence", reason)
+                return
+            state = "dry_run_ok" if rule["mode"] == "dry_run" else "awaiting_manual_confirmation"
+            fail(state, "local_review", "Coût estimé "+pilotage.money(total)+" · aucun paiement envoyé",
+                 meta={"estimated_total": total}, notify_event="simulation" if state=="dry_run_ok" else "action_requise")
+        except (ValueError,TypeError,ArithmeticError):
+            fail("skipped", "unknown", "Coût impossible à vérifier")
         return
     if not _proxy_allow(client):
         _set_job(con, job["id"], status="queued", error_code="proxy_rate_limited", error_message="debit_proxy_limite", next_run_at=now_iso(), locked_at=None, locked_by=None)
