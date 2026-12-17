@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 from .db import fetch_one, now_iso
 from .limits import check_limits
+from . import protection, analysis
 
 
 def cents(value):
@@ -46,6 +47,16 @@ def reserve(con, job, client, rule, total, load_config):
     """Sérialise les contrôles et réserve une seule tentative avant toute soumission."""
     if con.in_transaction:
         return False
+    try:
+        if not protection.allowed(con, job, client, rule, cents(total)):
+            return False
+        reason = analysis.veto(con, job, rule, cents(total))
+        if reason:
+            with con:
+                protection.event(con, reason, job["id"])
+            return False
+    except (ValueError, KeyError, TypeError):
+        return False
     con.execute("BEGIN IMMEDIATE")
     try:
         current = fetch_one(con, "SELECT * FROM purchase_jobs WHERE id=?", (job["id"],))
@@ -54,7 +65,8 @@ def reserve(con, job, client, rule, total, load_config):
         if not current or account != client or policy != rule or policy["mode"] != "auto":
             return False
         for key in ("client_id", "rule_id", "item_id", "item_url", "price_eur", "currency",
-                    "attempt", "locked_at", "locked_by"):
+                    "attempt", "locked_at", "locked_by", "created_at", "brand", "title", "size",
+                    "seller_rating", "seller_country", "condition"):
             if current[key] != job[key]:
                 return False
         if not current["locked_by"] or current["status"] != "running" or not valid(current, account, policy, load_config()):
@@ -67,6 +79,8 @@ def reserve(con, job, client, rule, total, load_config):
         for key in ("per_purchase_limit_eur", "daily_limit_eur", "weekly_limit_eur", "monthly_limit_eur"):
             if key in ("per_purchase_limit_eur", "daily_limit_eur") or account[key] != 0:
                 cents(account[key])
+        if not protection.allowed(con, current, account, policy, amount):
+            return False
         if not check_limits(con, account, amount / 100)[0]:
             return False
         if con.execute("""SELECT 1 FROM purchase_jobs WHERE payment_started_at IS NOT NULL
@@ -78,7 +92,7 @@ def reserve(con, job, client, rule, total, load_config):
             error_code='payment_uncertain',error_message='Vérifier la commande sur Vinted'
             WHERE id=? AND payment_started_at IS NULL AND status='running'""",
             (stamp, stamp, job["id"])).rowcount
-        if changed != 1:
+        if changed != 1 or not protection.consume(con, current):
             return False
         con.commit()
         job["payment_started_at"] = stamp
@@ -91,7 +105,8 @@ def reserve(con, job, client, rule, total, load_config):
 
 def still_authorized(con, job, client, rule, load_config):
     cfg = load_config()
-    return (cfg.get("purchase_enabled") is True
+    return (protection.allowed(con, job, client, rule, final=True)
+            and cfg.get("purchase_enabled") is True
             and cfg.get("purchase_global_kill_switch", False) is False
             and fetch_one(con, "SELECT * FROM purchase_clients WHERE id=?", (client["id"],)) == client
             and fetch_one(con, "SELECT * FROM purchase_rules WHERE id=?", (rule["id"],)) == rule
