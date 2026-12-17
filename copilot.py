@@ -195,7 +195,9 @@ WIDGET = r"""
  input{flex:1;min-width:0;outline:none}form button{width:36px;height:36px;border-radius:11px;background:var(--purple);color:white;font-size:21px}
  button:disabled{opacity:.55;cursor:wait}footer{text-align:center;color:#616c82;padding:9px 0 12px;font-size:11px}
  @media(max-width:640px){:host{right:14px;bottom:calc(76px + env(safe-area-inset-bottom))}section{height:min(540px,calc(100dvh - 100px - env(safe-area-inset-bottom)))}input{font-size:16px}#launch{width:52px;height:52px}}
- @media(max-height:500px){:host{bottom:10px}section{height:calc(100dvh - 20px)}header{padding:7px 12px}footer{display:none}form{margin-bottom:8px}}
+ @media(max-width:650px){:host{bottom:calc(10px + env(safe-area-inset-bottom));right:14px}section{margin-bottom:62px}#tip{display:none}}
+ @media(prefers-reduced-motion:reduce){#launch{transition:none}#launch:hover{transform:none}}
+ @media(max-height:500px){:host{bottom:10px}section{height:calc(100dvh - 20px);margin-bottom:0}header{padding:7px 12px}footer{display:none}form{margin-bottom:8px}}
  </style>
  <div id="tip"><button id="ask">Besoin d’un coup de main ?</button><button class="close" id="hide" aria-label="Masquer le conseil">×</button></div>
  <button id="launch" aria-label="Ouvrir le copilote" aria-haspopup="dialog">${avatar}</button>
@@ -210,10 +212,11 @@ WIDGET = r"""
  </section>`
  const $=s=>root.querySelector(s), panel=$('section'), log=$('#log'), input=$('input');
  let topic='',period='',busy=false;
- try{$('#tip').hidden=page!=='/'||localStorage.getItem('vt-tip-off')==='1'}catch{}
+ const page=location.pathname;
+ $('#tip').hidden=true;
+ if(page==='/'){try{$('#tip').hidden=localStorage.getItem('vt-tip-off')==='1'}catch{}}
  $('#hide').onclick=()=>{$('#tip').hidden=true;try{localStorage.setItem('vt-tip-off','1')}catch{}};
  let article=null;
- const page=location.pathname;
  const choices={
   '/':['Mes priorités','Mon bilan ce mois','Voir les pépites'],
   '/feed':['Voir les pépites','Mes meilleures marques sur 30 jours'],
