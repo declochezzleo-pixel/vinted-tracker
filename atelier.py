@@ -50,7 +50,7 @@ def explorer(path,q):
     sel = "categories" if part=="categories" else "sellers" if part=="seller" else part
     if sel=="sellers" and q.get("vue")=="pieces":
         sel="sellers?vue=pieces"
-    links = "".join(f'<a class="{"on" if sel==href else ""}" href="/opportunities/{href}">{label}</a>'
+    links = "".join(f'<a class="{"on" if sel==href else ""}" aria-current="{"page" if sel==href else "false"}" href="/opportunities/{href}">{label}</a>'
                     for label,href in EXPLORE)
     return f"""<nav class="work-tabs" aria-label="Explorer le marché">{links}
         </nav>"""
@@ -65,7 +65,8 @@ def decorate(body,url):
         end = body.index("</nav>",start)
         body = body[:start]+navigation(url)+body[end:]
     if path.startswith("/opportunities/"):
-        body = body.replace("<main>", "<main>"+explorer(path,q),1)
+        body = re.sub(r'<span class="location">[^<]*</span>',lambda _:explorer(path,q),body,count=1)
+        body = body.replace('class="workspace-head"', 'class="workspace-head vt-explore-head"',1)
     if path not in ("/","/feed"):
         body = re.sub(r'<a class="btn pri quick-add".*?</a>',"",body,count=1)
         body = body.replace('<a class="btn pri" href="/filters/new">Nouveau filtre</a></header>',"</header>",1)
@@ -95,8 +96,8 @@ def home(con,cfg):
     if centre.status(con,cfg)[2]:
         todo.insert(0,'<a class="taskline urgent" href="/securite">Vérifier un paiement en attente <span>→</span></a>')
     tasks = '<section class="card"><h2>À traiter</h2>'+"".join(todo[:3])+'</section>' if todo else ""
-    return f"""<div class="top"><div><h1>Aujourd’hui</h1><p class="sub">Activité du mois · stock et virements actuels</p></div>
-        <a class="btn" href="/dashboard">Mon activité →</a></div>
+    intro = mast("Aujourd’hui", "Activité du mois · stock et virements actuels", "/dashboard", "Mon activité")
+    return f"""{intro}
         <div class="kpis work-kpis">{cards}</div>
         <div id="work-goal" data-profit="{profit if profit is not None and not summary["inconnus"] else ''}" hidden></div>
         {tasks}<div class="work-row"><h2>À examiner</h2><a href="/feed?mode=pour-moi">Tout voir →</a></div>
@@ -167,14 +168,77 @@ def filter_detail(con,cfg,name):
     inner,tail = rest.split("</main>",1)
     return before+"<main>"+intro+'<details class="card"><summary>Statistiques et gestion du filtre</summary>'+inner.replace("Prix médian vendu","Dernier prix médian affiché")+"</details></main>"+tail
 
+def ribbon():
+    """Motif décoratif, distinct des courbes de ventes."""
+    lines = "".join(
+        f'<path d="M0 {170-i*2} C160 {208-i*4} 220 {-92+i*6} 410 {43+i*3} S650 {195-i*8} 820 {-150+i*6}"/>'
+        for i in range(44))
+    return f"""<svg class="vt-ribbon" aria-hidden="true" viewBox="0 0 760 160" preserveAspectRatio="none">
+      <defs><linearGradient id="vt-silk"><stop stop-color="#b89fff" stop-opacity="0"/>
+      <stop offset=".48" stop-color="#d8d1ff"/><stop offset="1" stop-color="#aacfff"/></linearGradient></defs>
+      <g fill="none" stroke="url(#vt-silk)" stroke-width=".85">{lines}</g></svg>"""
+
+
+def mast(title, sub, href, action):
+    return f"""<div class="vt-mast">{ribbon()}<div><h1>{e(title)}</h1><p>{e(sub)}</p></div>
+        <a href="{e(href)}" class="btn">{e(action)} <span aria-hidden="true">→</span></a></div>"""
+
+
+def movement(recent, prior):
+    if prior < 5:
+        return ("quiet", "Peu de recul", None)
+    delta = (recent-prior)*100/prior
+    sign = "up" if delta>0 else "down" if delta<0 else "flat"
+    pct = f"{abs(delta):.0f}" if abs(delta)>=1 else "<1"
+    return (sign, ("↗ " if delta>0 else "↘ ")+pct+" %" if delta else "Stable", delta)
+
+
+def spark(rows, now):
+    # Quatorze tranches glissantes de 24 h, de la plus ancienne à la plus récente.
+    counts = [0]*14
+    for row in rows:
+        try:
+            sold = datetime.fromisoformat(row["sold_at"].replace("Z","+00:00"))
+            seconds = (now-sold).total_seconds()
+        except (ValueError,TypeError):
+            continue
+        if 0 <= seconds < 14*86400:
+            counts[13-int(seconds//86400)] += 1
+    recent, prior = sum(counts[7:]), sum(counts[:7])
+    style, label, delta = movement(recent,prior)
+    chart = ""
+    if delta is not None:
+        scale = 23/max(counts)
+        points = " ".join(f"{i*7},{27-n*scale:.1f}" for i,n in enumerate(counts))
+        chart = f"""<svg class="vt-spark" viewBox="-2 0 95 32" aria-hidden="true">
+            <polygon points="0,32 {points} 91,32" fill="currentColor" opacity=".09"/>
+            <polyline points="{points}" stroke="currentColor" fill="none" stroke-width="1.8"
+             stroke-linejoin="round" stroke-linecap="round"/></svg>"""
+    return delta, f"""<div class="vt-trend {style}">{chart}<div><b>{e(label)}</b>
+       <small aria-label="{recent} ventes sur les 7 derniers jours contre {prior} les 7 jours précédents">{recent} vs {prior}</small></div></div>"""
+
+
+def brand_row(entry):
+    name,n,vendors,price,trend = entry
+    model_link = "/opportunities/sellers?"+urlencode({"vue":"pieces","brand":name})
+    create_link = "/filters/new?"+urlencode({"discover":name})
+    initials = "".join(w[0] for w in name.split()[:2]).upper()[:2]
+    tone = sum(ord(c) for c in name.lower())%7
+    return f"""<tr>
+      <td><a class="vt-name" href="{e(model_link)}"><span aria-hidden="true" class="vt-stamp c{tone}">{e(initials)}</span><strong>{e(name)}</strong></a></td>
+      <td data-label="Ventes">{n}</td><td data-label="Vendeurs">{vendors}</td>
+      <td data-label="Prix médian" class="vt-price">{e(price)}</td>
+      <td>{trend}</td><td><a class="vt-create" href="{e(create_link)}" aria-label="Créer un filtre pour {e(name)}"><span aria-hidden="true">+</span> Créer un filtre</a></td></tr>"""
+
+
 def brands(con,cfg,q):
     import server,pepites
     big = server.big_brands(con,cfg)
     now = datetime.now(timezone.utc)
-    stamps = [(now-timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%SZ") for n in (30,14,7)]
+    start = (now-timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
     data = con.execute("""SELECT id,brand,price,sold_at,seller_id FROM items
         WHERE status='sold' AND currency='EUR' AND price>0 AND brand IS NOT NULL AND sold_at>=?
-        ORDER BY sold_at DESC LIMIT 20000""",(stamps[0],))
+        AND sold_at<=? ORDER BY sold_at DESC LIMIT 20000""",(start,now.strftime("%Y-%m-%dT%H:%M:%SZ")))
     groups={}
     for r in data:
         key=pepites.norm(r["brand"])
@@ -183,6 +247,7 @@ def brands(con,cfg,q):
     result=[]
     term=pepites.norm(q.get("q",""))
     level=q.get("niveau","")
+    sort=q.get("tri","ventes")
     for key,table in groups.items():
         if term and term not in key:
             continue
@@ -192,28 +257,40 @@ def brands(con,cfg,q):
         tier="large" if key in big else "moyen" if vendors>=5 else "rare"
         if level and tier!=level:
             continue
-        recent=sum(r["sold_at"]>=stamps[2] for r in rows)
-        prior=sum(stamps[1]<=r["sold_at"]<stamps[2] for r in rows)
-        price=P.money(round(median(r["price"] for r in rows)*100)) if n>=5 and vendors>=3 else "À confirmer"
-        trend=f"{recent} vs {prior}" if prior+recent>=5 else "Peu de recul"
-        name=rows[0]["brand"]
-        target="/opportunities/sellers?"+urlencode({"vue":"pieces","brand":name})
-        result.append((n,vendors,f'<tr><td><a href="{e(target)}">{e(name)}</a></td><td>{n}</td><td>{vendors}</td><td>{price}</td><td>{trend}</td><td><a href="/filters/new?{e(urlencode(dict(discover=name)))}">Créer un filtre</a></td></tr>'))
-    result.sort(key=lambda t:(t[0],t[1]),reverse=True)
-    opts="".join(f'<option value="{k}" {"selected" if k==level else ""}>{v}</option>'
-                 for k,v in (("","Toutes les marques"),("large","Grand public"),("moyen","Intermédiaires"),("rare","Confidentielles")))
-    table="".join(x[2] for x in result[:100])
-    return f"""<div class="top"><div><h1>Explorer le marché</h1>
-    <p class="sub">Ventes détectées sur 30 jours · {len(result)} marques · 100 résultats maximum</p></div>
-    <a class="btn" href="/opportunities/scan">Analyser une recherche</a></div>
-    <form class="work-tools"><input type="search" aria-label="Marque" name="q" value="{e(q.get('q',''))}" placeholder="Chercher une marque">
-    <select name="niveau" aria-label="Diffusion">{opts}</select><button class="btn pri">Appliquer</button></form>
-    <section class="card"><div class="table-scroll"><table><thead><tr><th>Marque</th><th>Ventes</th><th>Vendeurs</th>
-    <th>Médiane affichée</th><th>7 jours vs avant</th><th></th></tr></thead><tbody>
-    {table or '<tr><td colspan="6">Aucune vente correspondante. Essaie une autre marque ou consulte les niches.</td></tr>'}</tbody></table></div>
-    <details class="work-fold"><summary>Comment lire ces résultats ?</summary>Le classement utilise jusqu’à 20 000 observations locales, dédupliquées par annonce.
-    Hors liste grand public, le groupe intermédiaire commence à cinq vendeurs observés. Ces groupes reflètent ton échantillon, pas une mesure de notoriété nationale.
-    Prix affichés avant vente, médiane dès cinq ventes et trois vendeurs. La dernière semaine est comparée aux sept jours précédents.</details></section>"""
+        value = round(median(r["price"] for r in rows)*100) if n>=5 and vendors>=3 else None
+        delta,trend = spark(rows,now)
+        rank = {"prix":value, "hausse":delta}.get(sort,n)
+        result.append(((rank is not None,rank or 0,n,vendors), (rows[0]["brand"],n,vendors,
+                       P.money(value) if value is not None else "À confirmer",trend)))
+    result.sort(key=lambda t:t[0], reverse=True)
+    total=sum(item[1][1] for item in result)
+    intro = mast("Explorer le marché", f"{len(result)} marque{'s' if len(result)!=1 else ''} · {total:,} vente{'s' if total!=1 else ''} détectée{'s' if total!=1 else ''} sur 30 jours".replace(","," "),
+                 "/opportunities/scan", "Analyser une recherche")
+    def options(choices, selected):
+        return "".join(f'<option value="{k}" {"selected" if k==selected else ""}>{v}</option>' for k,v in choices)
+    levels = options([("","Toutes les marques"),("large","Grand public"),("moyen","Intermédiaires"),("rare","Confidentielles")],level)
+    sorts = options([("ventes","Plus de ventes"),("hausse","Plus forte hausse"),("prix","Prix médian élevé")],sort)
+    table="".join(brand_row(row) for _,row in result[:100])
+    if not table:
+        table = '<tr class="vt-empty"><td colspan="6">Aucun résultat sur cette période. <a href="/opportunities/marques">Réinitialiser</a> ou <a href="/opportunities/niches">voir les niches</a></td></tr>'
+    note = "100 premières marques affichées. " if len(result)>100 else ""
+    return f"""{intro}
+    <section class="vt-market" aria-label="Classement des marques">
+      <form class="work-tools vt-tools" role="search">
+        <label><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        <input type="search" aria-label="Marque" name="q" value="{e(q.get('q',''))}" placeholder="Chercher une marque"></label>
+        <select name="niveau" aria-label="Diffusion">{levels}</select>
+        <select name="tri" aria-label="Trier par">{sorts}</select>
+        <button class="btn pri">Appliquer</button>
+      </form>
+      <table><thead><tr><th>Marque</th><th>Ventes</th><th>Vendeurs</th>
+        <th>Prix affiché médian</th><th>Évolution · 7 j</th><th>Action</th></tr></thead><tbody>{table}</tbody></table>
+      <details class="work-fold"><summary>{note}Comment lire ces résultats ?</summary>
+        Les courbes montrent les ventes détectées chaque jour sur 14 jours. La variation compare les 7 derniers jours aux 7 précédents.
+        Elle reste masquée si la semaine précédente compte moins de 5 ventes. Ces marques sont placées après les tendances mesurables. Les prix affichés avant vente peuvent différer des montants négociés.
+        Médiane dès 5 ventes et 3 vendeurs. Jusqu’à 20 000 observations locales, dédupliquées par marque et annonce.
+        Hors liste grand public, le groupe intermédiaire commence à 5 vendeurs observés. Ces groupes reflètent ton échantillon.</details>
+    </section>"""
 
 
 def review_filter(con,cfg):
