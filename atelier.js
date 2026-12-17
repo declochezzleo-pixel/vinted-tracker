@@ -5,6 +5,11 @@ function node(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.
 function link(text,url,cls){const n=node('a',text,cls);n.href=url;return n}
 const get=k=>{try{return localStorage.getItem(k)}catch{return null}};
 const put=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
+const selected=document.querySelector('.vt-explore-head .on');
+if(selected){
+ const tabs=selected.parentElement;
+ tabs.scrollLeft=Math.max(0,selected.offsetLeft-tabs.offsetLeft-(tabs.clientWidth-selected.offsetWidth)/2);
+}
 const goal=by('work-goal'),target=Number(get('vt-month-goal'));
 if(goal&&target>0&&goal.dataset.profit!==''){
  const pct=Math.round(Number(goal.dataset.profit)/target);
