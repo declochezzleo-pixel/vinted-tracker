@@ -1,5 +1,6 @@
 """Copilote local. Classification par exemples, calculs du carnet et flux du jour."""
 import re
+import calendar
 import unicodedata
 from datetime import date, timedelta
 from collections import defaultdict
@@ -51,7 +52,81 @@ def eur(value):
     return f"{value:,.2f} €".replace(",", " ").replace(".", ",")
 
 
-def answer(con, question, previous="", period="", today=None):
+MONTHS = "janvier fevrier mars avril mai juin juillet aout septembre octobre novembre decembre".split()
+
+
+def compare(con, periods):
+    summaries = []
+    lines = []
+    for a,b in periods:
+        s = carnet.summary(con,start=a.isoformat(),end=b.isoformat())
+        summaries.append(s)
+        known = s["n_ventes"] - s["inconnus"]
+        gain = eur(s["benefice"]) if known else "indéterminé"
+        lines.append(f"{a:%d/%m/%y} – {b:%d/%m/%y}\n{s['n_ventes']} ventes · CA {eur(s['ca'])} · bénéfice {gain} ({known} coûts connus)")
+    current,old = summaries
+    days = [(b-a).days for a,b in periods]
+    if days[0]!=days[1]:
+        lines.append("Les périodes n’ont pas la même durée.")
+    if all(s["n_ventes"] and not s["inconnus"] for s in summaries):
+        diff = current["benefice"]-old["benefice"]
+        avg,base = (s["benefice"]/s["n_ventes"] for s in summaries)
+        volume = (current["n_ventes"]-old["n_ventes"])*base
+        lines.append(f"Écart de bénéfice de la première période par rapport à la seconde · {eur(diff)}\n"
+                     f"Effet du nombre de ventes à bénéfice moyen inchangé · {eur(volume)}\n"
+                     f"Effet du bénéfice moyen par pièce · {eur(diff-volume)} ({eur(avg)} contre {eur(base)})")
+        if current["n_ventes"]<old["n_ventes"] and avg>=base:
+            lines.append("Tu vends moins de pièces, mais chacune rapporte autant ou plus. Travaille en priorité le volume de ventes avant de réduire tes prix.")
+        elif avg<base:
+            lines.append("Le bénéfice moyen par pièce a diminué. Compare tes coûts d’achat et de boost sur les deux périodes.")
+    else:
+        lines.append("Pour isoler l’effet du volume et de la marge, il faut des ventes avec tous leurs coûts sur les deux périodes.")
+    return dict(topic="bilan",path="/dashboard",message="\n\n".join(lines))
+
+
+def brand_report(con, start, end):
+    """Séparer les marques saisies des mentions probables. Ne jamais modifier les articles."""
+    known, inferred = defaultdict(list), defaultdict(list)
+    candidates = None
+    skipped = 0
+    for i in carnet.items(con):
+        if i["status"]!="vendu" or not (start or "0") <= (i["sold_at"] or "") <= end:
+            continue
+        profit = carnet.profit(i)
+        if profit is None:
+            skipped+=1
+            continue
+        brand=(i.get("brand") or "").strip().casefold()
+        if brand and plain(brand)!="sans marque":
+            known[brand].append(profit)
+            continue
+        if candidates is None:
+            candidates={}
+            if con.execute("SELECT 1 FROM sqlite_master WHERE name='ref_labels'").fetchone():
+                for label,n in con.execute("SELECT name,n FROM ref_labels WHERE kind='brand' AND n>=5"):
+                    key=plain(label)
+                    if len(key)>=5 and key not in {"sans marque","vintage","cuir","leather","original","shearling","jeans","marron","collection","classic","design","streetwear","fashion","paris","italy","homme","femme","blouson","manteau","veste","bombardier","bomber","military","sport","denim","black","brown"}:
+                        candidates[key]=label
+        words=plain(i["name"]).split()
+        found={" ".join(words[j:j+size]) for j in range(len(words)) for size in range(1,6)} & candidates.keys()
+        found={name for name in found if not any(" "+name+" " in " "+other+" " for other in found-{name})}
+        if len(found)==1 and not set(words)&{"style","inspire","inspiration","like","type","genre","facon","imitation"}:
+            inferred[candidates[found.pop()]].append(profit)
+        else:
+            skipped+=1
+    sections=[]
+    for group,heading in ((known,"Bénéfice cumulé par marque renseignée"),(inferred,"Bénéfice par marque probable · titres à vérifier")):
+        if group:
+            top=sorted(group,key=lambda k:sum(group[k]),reverse=True)[:3]
+            sections.append(heading+"\n"+"\n".join(f"{k.title()} · {eur(sum(group[k]))} ({len(group[k])} vente(s))" for k in top))
+    if not sections:
+        return "Aucune vente avec marque identifiable et coût connu."
+    if skipped:
+        sections.append(f"{skipped} vente(s) exclue(s) faute de coût connu ou de marque identifiable.")
+    return "\n\n".join(sections)
+
+
+def answer(con, question, previous="", period="", today=None, forced=""):
     today = today or date.today()
     q = plain(question)
     dates = {
@@ -62,21 +137,53 @@ def answer(con, question, previous="", period="", today=None):
         "aujourd hui": (today, today),
         "depuis le debut": (None, today),
     }
-    for n in (7, 30, 90):
+    yesterday = today-timedelta(days=1)
+    monday = today-timedelta(days=today.weekday())
+    dates["hier"] = (yesterday,yesterday)
+    dates["semaine derniere"] = (monday-timedelta(days=7),monday-timedelta(days=1))
+    q=q.replace("la semaine derniere","semaine derniere").replace("aujourdhui","aujourd hui")
+    for n in (7, 14, 30, 60, 90):
         dates[f"{n} jours"] = (today-timedelta(days=n-1), today)
     q = q.replace("derniers jours", "jours").replace("le mois dernier", "mois dernier")
+    q=q.replace("ce mois ci","ce mois").replace("cette annee","annee en cours")
+    dates["annee en cours"]=(today.replace(month=1,day=1),today)
+    for name in MONTHS:
+        match=re.search(r"\b"+name+r"(?: (20\d\d))?\b",q)
+        if match:
+            month=MONTHS.index(name)+1
+            year=int(match[1]) if match[1] else today.year-int(month>today.month)
+            dates[match[0]]=(date(year,month,1),min(today,date(year,month,calendar.monthrange(year,month)[1])))
+    spans=[k for k in dates if f" {k} " in f" {q} "]
+    if any(dates[k][0] and dates[k][0]>today for k in spans):
+        return {"message":"Le carnet ne contient pas de ventes futures."}
+    if len(spans)>1:
+        if len(spans)==2 and "depuis le debut" not in spans:
+            return compare(con,[dates[k] for k in sorted(spans,key=q.index)])
+        return {"message":"Choisis deux périodes à comparer."}
+    if re.search(r"\b(compare|comparaison|progression|evolution|gagner? moins|gagner? plus|mes benefices baissent)\b",q):
+        if not spans or spans==["ce mois"]:
+            a,b=dates["mois dernier"]
+            return compare(con,[dates["ce mois"],(a,min(b,a+timedelta(days=today.day-1)))])
+        a,b=dates[spans[0]]
+        if a:
+            return compare(con,[(a,b),(a-(b-a)-timedelta(days=1),a-timedelta(days=1))])
     selected = next((p for p in dates if f" {p} " in f" {q} "), "")
     topic = q.replace(selected, "").strip() if selected else q
-    key = classify(topic)
+    key = forced or classify(topic)
+    if not key and re.search(r"\b(gagne|gagner|vendu|fait|rapporte|encaisse)\b",topic):
+        key = "bilan"
     if selected and topic in ("sur les", "et les", "", "et", "pour", "et pour", "sur", "et sur"):
         key = previous if previous in ("bilan", "marques") else "bilan"
+    if not selected and q.startswith("et ") and period.split(" ")[0] in MONTHS and period not in dates:
+        if re.fullmatch(r"[a-z]+(?: 20\d\d)?",period):
+            return answer(con,question+" "+period,previous,"",today,forced)
     period = selected or (period if period in dates and q.startswith("et ") else "ce mois")
     result = {"topic": key, "period": period, "path": "/dashboard"}
     def reply(message):
         return dict(result, message=message)
 
     if re.search(r"\b(\d+|hier|demain|an|annee|janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre|precedent|derniere)\b", topic):
-        return {"message": "Je peux analyser ce mois, le mois dernier, cette semaine, aujourd’hui, les 7, 30 ou 90 derniers jours ou tout depuis le début. Les budgets et simulations ne sont pas encore pris en charge."}
+        return {"message": "Je peux analyser ce mois, le mois dernier, cette semaine, aujourd’hui, les 7, 30 ou 90 derniers jours ou tout depuis le début. Tu peux aussi indiquer un mois comme novembre 2026."}
     if not key:
         return {"message": "Je peux faire ton bilan, classer tes marques, examiner ton stock, vérifier les virements en attente ou chercher des pépites. Essaie « Mon bilan sur 30 jours »."}
     if key == "flux":
@@ -93,25 +200,20 @@ def answer(con, question, previous="", period="", today=None):
     start, end = a.isoformat() if a else None, b.isoformat()
     title = (f"Du {a:%d/%m/%y} au {b:%d/%m/%y}" if a else "Depuis le début")
     if key == "marques":
-        totals = defaultdict(list)
-        for i in carnet.items(con):
-            p = carnet.profit(i)
-            name = (i.get("brand") or "").strip().casefold()
-            if name and p is not None and (start or "0") <= (i["sold_at"] or "") <= end:
-                totals[name].append(p)
-        if not totals:
-            return reply(title + "\nAucune vente avec marque et coût connus.")
-        top = sorted(totals, key=lambda brand: sum(totals[brand]), reverse=True)[:3]
-        rows = [f"{k.title()} · {eur(sum(totals[k]))} ({len(totals[k])} vente(s))" for k in top]
-        return reply(title + "\nBénéfice cumulé par marque\n" + "\n".join(rows) + "\nVentes avec marque et coût connus uniquement.")
+        return reply(title+"\n"+brand_report(con,start,end))
     s = carnet.summary(con, start=start, end=end)
+    purchases=f"Achats enregistrés · {s['n_achats']} pour {eur(s['achats'])} de coûts connus"
     if not s["n_ventes"]:
-        return reply(title + "\nAucune vente datée sur cette période.")
+        return reply(title + "\nAucune vente datée sur cette période.\n"+purchases)
     gain = eur(s["benefice"]) if s["inconnus"] < s["n_ventes"] else "indéterminé"
+    known=s["n_ventes"]-s["inconnus"]
+    detail=f"Bénéfice moyen par pièce · {eur(s['benefice']/known)}" if known else ""
+    if s["ca_connu"]>0:
+        detail+=f" · {s['benefice']/s['ca_connu']:.1%} du CA à coûts connus".replace(".",",")
     return reply(f"{title} · {s['n_ventes']} vente(s)\nChiffre d’affaires · {eur(s['ca'])}\n"
                  f"Bénéfice sur coûts connus · {gain}\nPanier moyen · {eur(s['panier'])}\n"
                  f"Frais · {eur(s['frais'])}  /  Boosts · {eur(s['boosts'])}\n"
-                 f"Ventes exclues du bénéfice · {s['inconnus']}")
+                 f"Ventes exclues du bénéfice · {s['inconnus']}\n{detail}\n{purchases}")
 
 def insights(con, question, cfg):
     from purchase import analysis
@@ -182,8 +284,10 @@ WIDGET = r"""
  .face{width:42px;height:42px}.face svg{width:32px}
  header b{display:block;font-size:16px;letter-spacing:-.4px}small{color:#626c82;font-size:12px}
  small:before{content:"";display:inline-block;width:7px;height:7px;background:#269269;border-radius:50%;margin-right:6px}
- #close{margin-left:auto}#log{padding:20px;overflow:auto;flex:1;overscroll-behavior:contain}
+ #fresh{margin-left:auto;font-size:12px;color:#473b94;padding:6px;border:1px solid #dcd9ed;border-radius:6px}#log{padding:20px;overflow:auto;flex:1;overscroll-behavior:contain}
  h3{margin:0 0 5px;font-size:19px;letter-spacing:-.5px}p{margin:0 0 16px;color:#536078}
+ .follow{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+ .follow button{color:var(--purple);background:white;padding:6px 9px;border-radius:6px;border:1px solid #dcd9ed;font-size:12px}
  #choices{display:grid;gap:8px}
  #choices button{text-align:left;color:#41388c;border:1px solid #e4dff8;font-weight:550;border-radius:12px;padding:11px 14px}
  #choices button:hover{background:#f6f4ff}#choices button:after{content:"↗";float:right}
@@ -202,62 +306,98 @@ WIDGET = r"""
  <div id="tip"><button id="ask">Besoin d’un coup de main ?</button><button class="close" id="hide" aria-label="Masquer le conseil">×</button></div>
  <button id="launch" aria-label="Ouvrir le copilote" aria-haspopup="dialog">${avatar}</button>
  <section hidden role="dialog" aria-label="Copilote du tracker">
- <header><span class="face">${avatar}</span><div><b>Copilote</b><small>Analyse locale</small></div><button id="close" class="close" aria-label="Fermer">×</button></header>
+ <header><span class="face">${avatar}</span><div><b>Copilote</b><small>Analyse locale</small></div><button id="fresh" aria-label="Nouvelle discussion">Nouveau</button><button id="close" class="close" aria-label="Fermer">×</button></header>
  <div id="log" role="log" aria-live="polite">
- <h3>On regarde quoi ensemble ?</h3><p>Je peux analyser ton carnet de revente et repérer les bonnes affaires du flux.</p>
+ <h3>On regarde quoi ensemble ?</h3><p>Pose tes questions sur l’achat-revente, simule une marge ou analyse les ventes de ton carnet.</p>
  <div id="choices"></div>
  </div>
  <form><input aria-label="Ta question" placeholder="Pose une question…" maxlength="300" required autocomplete="off"><button aria-label="Envoyer">↑</button></form>
  <footer>Lecture seule · Données du tracker</footer>
  </section>`
  const $=s=>root.querySelector(s), panel=$('section'), log=$('#log'), input=$('input');
- let topic='',period='',busy=false;
+ let topic='',period='',busy=false,context={},history=[];
  const page=location.pathname;
+ const storage='vt-conversation-v2';
+ const turns=[];
+ function resetChat(){
+   article=null;context={};topic=period='';history=[];turns.length=0;
+   log.querySelectorAll('article').forEach(el=>el.remove());
+   $('header small').textContent='Analyse locale';
+   input.value='';input.placeholder='Pose une question…';
+   try{sessionStorage.removeItem(storage)}catch{}
+ }
+ $('#fresh').onclick=()=>{if(!busy){resetChat();input.focus()}};
+
  $('#tip').hidden=true;
  if(page==='/'){try{$('#tip').hidden=localStorage.getItem('vt-tip-off')==='1'}catch{}}
  $('#hide').onclick=()=>{$('#tip').hidden=true;try{localStorage.setItem('vt-tip-off','1')}catch{}};
  let article=null;
  const choices={
-  '/':['Mes priorités','Mon bilan ce mois','Voir les pépites'],
+  '/':['Comment faire 3 000 € ?', 'Achat 40 €, revente 90 €, frais 5 €','Mon bilan ce mois','Comment négocier un prix ?','Voir les pépites'],
   '/feed':['Voir les pépites','Mes meilleures marques sur 30 jours'],
   '/filters':['Quels filtres ajuster ?','Voir les pépites'],
   '/dashboard':['Quel stock relancer ?','Mes virements en attente','Mon bilan ce mois'],
   '/purchase':['Dernier incident','Sécurité des achats'],
   '/securite':['Sécurité des achats','Dernier incident']
  };
- const suggestions=page.startsWith('/opportunities')?['Quelles marques progressent ?','Voir les pépites']:choices[page]||choices['/'];
- for(const text of suggestions){const b=document.createElement('button');b.textContent=text;$('#choices').append(b)}
+ choices['/settings']=['À quoi sert cette page ?','Mes notifications sont-elles actives ?'];
+ choices['/dashboard'].push('Comment augmenter mon bénéfice ?');
+ const suggestions=page.startsWith('/opportunities')?['Quelle marque se vend le mieux ?','Meilleure catégorie en ce moment','Quelles niches en ce moment ?','Quelles marques progressent ?']:choices[page]||choices['/'];
+ for(const text of ['Que faire ici ?',...suggestions]){const b=document.createElement('button');b.textContent=text;$('#choices').append(b)}
  document.addEventListener('vt-question',ev=>{
-   article=String(ev.detail);$('#launch').click();ask('Analyser cet article');
+   if(busy)return;resetChat();article=String(ev.detail);$('#launch').click();ask('Analyser cet article');
    input.placeholder='Ça vaut le coup à 75 € ?';
  });
- $('#launch').onclick=$('#ask').onclick=()=>{try{localStorage.setItem('vt-tip-off','1')}catch{}$('#tip').hidden=$('#launch').hidden=true;panel.hidden=false;input.focus()};
+ $('#launch').onclick=$('#ask').onclick=()=>{try{localStorage.setItem('vt-tip-off','1')}catch{}$('#tip').hidden=$('#launch').hidden=true;panel.hidden=false;log.scrollTop=log.scrollHeight;input.focus()};
  $('#close').onclick=()=>{article=null;input.placeholder="Pose une question…";panel.hidden=true;$('#launch').hidden=false;$('#launch').focus()};
  root.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Escape'&&!panel.hidden)$('#close').click()});
  function bubble(text,mine=false){
    const el=document.createElement('article');el.textContent=text;if(mine)el.className='mine';
    log.append(el);log.scrollTop=log.scrollHeight;return el;
  }
+ try{
+   const saved=JSON.parse(sessionStorage.getItem(storage));
+   if(saved&&Date.now()-saved.at<3600000&&Array.isArray(saved.turns)){
+     topic=saved.topic;period=saved.period;context=saved.context;
+     for(const pair of saved.turns.slice(-4)){
+       if(typeof pair.q!=='string'||typeof pair.a!=='string')continue;
+       turns.push(pair);bubble(pair.q,true);bubble(pair.a);
+     }
+     history=turns.slice(-3).map(t=>t.q+' → '+t.a.slice(0,200));
+   }
+ }catch{resetChat()}
  async function ask(question){
    if(busy||!question.trim())return;
-   busy=true;$('form button').disabled=true;
+   busy=true;$('#fresh').disabled=true;$('form button').disabled=true;
    bubble(question,true);const box=bubble('Analyse en cours…');
    try{
-     const r=await fetch('/api/copilot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question,topic,period,article}),signal:AbortSignal.timeout(45000)});
+     const r=await fetch('/api/copilot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question,topic,period,article,context,history,page}),signal:AbortSignal.timeout(45000)});
      if(!r.ok)throw Error();
      const data=await r.json();box.textContent=data.message;
-     topic=data.topic||'';period=data.period||'';
+     topic=data.topic||'';period=data.period||'';context=data.context||{};
+     history=[...history,question+' → '+data.message.slice(0,200)].slice(-3);
+     turns.push({q:question,a:data.message});if(turns.length>4)turns.shift();
+     try{sessionStorage.setItem(storage,JSON.stringify({at:Date.now(),turns,topic,period,context}))}catch{}
+     $('header small').textContent=data.ai?'IA sur ce Mac':'Analyse locale';
+     if(data.suggestions){
+       const group=document.createElement('div');group.className='follow';
+       for(const text of data.suggestions){const btn=document.createElement('button');btn.textContent=text;btn.onclick=()=>ask(text);group.append(btn)}
+       box.append(group);
+     }
      for(const item of data.picks||[]){
        const url=new URL(item.url);
        if(url.protocol!=='https:'||!['vinted.fr','www.vinted.fr'].includes(url.host)||!url.pathname.startsWith('/items/'))continue;
        const a=document.createElement('a');a.textContent=item.label;a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';box.append(a);
      }
-     const paths={'/filters':'Voir mes filtres →','/opportunities/marques':'Explorer les marques →','/feed':'Ouvrir le flux →','/dashboard':'Voir le carnet →','/securite':'Centre de sécurité →'};
+     if(data.draft&&data.draft.startsWith('/filters/new?')){
+       const a=document.createElement('a');a.textContent='Préparer ce filtre →';a.href=data.draft;box.append(a);
+     }
+     const paths={'/opportunities/categories':'Comparer les catégories →','/opportunities/niches':'Voir les niches →','/opportunities/sellers?vue=pieces':'Comparer les pièces →','/filters':'Voir mes filtres →','/opportunities/marques':'Explorer les marques →','/feed':'Ouvrir le flux →','/dashboard':'Voir le carnet →','/securite':'Centre de sécurité →'};
      if(Object.hasOwn(paths,data.path)){
        const link=document.createElement('a');link.href=data.path;link.textContent=paths[data.path];box.append(link);
      }
    }catch{box.textContent='Analyse indisponible. Vérifie que le tracker est lancé et réessaie.'}
-   finally{busy=false;$('form button').disabled=false;log.scrollTop=log.scrollHeight}
+   finally{busy=false;$('#fresh').disabled=false;$('form button').disabled=false;log.scrollTop+=box.getBoundingClientRect().top-log.getBoundingClientRect().top-12}
  }
  $('#choices').onclick=e=>{if(e.target.matches('button'))ask(e.target.textContent)};
  $('form').onsubmit=e=>{e.preventDefault();if(!busy&&input.value.trim()){ask(input.value);input.value=''}};

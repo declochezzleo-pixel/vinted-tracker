@@ -217,3 +217,23 @@ La CI GitHub (`.github/workflows/tests.yml`) lance à chaque push : compilation,
 - La simulation d’achat exige au moins cinq ventes chez trois vendeurs, aucun n’en concentrant plus de la moitié. L’écart interquartile ne doit pas dépasser 60 % de la médiane. Le plafond calculé à partir du quart inférieur tient compte des frais configurés et du coefficient cible. Chaque filtre est à valider dans l’éditeur.
 - **Flux direct** consulte un index local de ventes dédoublonnées sur 30 jours, y compris les observations de marques de niche et les autres recherches. La comparaison porte sur la marque, le type, le modèle et le public reconnus. Une différence d’état renseignée exclut les références issues d’autres recherches. Le mode « Marge prudente positive » est facultatif.
 - Le dernier prix affiché avant détection d’une vente peut différer du prix négocié. Le nombre de ventes observées ne donne pas le taux de rotation. Celui-ci est calculé dans **Marques de niche** sur les échantillons suffisamment suivis.
+
+### Copilote du tracker
+
+Lance `Lancer.command` ou `python3 lancer_copilote.py`, puis ouvre le Copilote en bas de page. Le bouton **Que faire ici ?** utilise la rubrique ouverte. Dans le flux, **Demander au copilote** sélectionne une annonce.
+
+- Essaie « Comment faire 3 000 € ? », puis « En bénéfice » et « Sur 30 jours ». Sans durée, la projection prend la fin du mois comme échéance et déduit les résultats du mois. Une durée explicite démarre une nouvelle projection à partir d’aujourd’hui. Les moyennes sur 90 jours sont des hypothèses.
+- Essaie « Achat 40 €, revente 90 €, frais 5 € », puis « Et si je revends à 75 € ? ». Les frais non indiqués dans une simulation par pièce comptent pour zéro. Les résultats sont avant impôt.
+- Les prix observés sur les annonces marquées vendues peuvent différer des prix négociés. Le tracker ne mesure que les annonces de sa collecte.
+
+Les calculs sont locaux. Sur un Mac compatible avec le modèle système Apple disponible et le compilateur Swift installé, le premier appel compile le pont Swift en cache. Les questions libres peuvent prendre quelques secondes. Sans modèle disponible, les calculs directs restent utilisables. Le modèle ne dispose d’aucune commande de modification ou d’achat.
+
+Le navigateur conserve les quatre derniers échanges dans le stockage de session de l’onglet. La discussion est restaurée lors d’un changement de page pendant une heure après le dernier échange. **Nouveau** efface cette mémoire. Les relances peuvent reprendre les trois derniers échanges abrégés et les paramètres de la dernière simulation.
+
+#### Comment le Copilote compare les résultats
+
+Une question libre peut mobiliser deux sources parmi les lectures disponibles. Les calculs directs restent possibles sans génération de texte. Les montants, dates et budgets proviennent de la question ou du contexte de calcul.
+
+- **Marché**. Le classement porte sur les annonces de l’échantillon d’exploration des 14 derniers jours, contrôlées après 48 à 72 heures. Les retraits et les statuts inconnus sont exclus. Un groupe doit compter au moins 20 observations pour une marque, 25 par défaut pour une catégorie, et quatre ventes chez trois vendeurs ou plus. Aucun vendeur ne doit concentrer plus de la moitié des ventes. La borne basse de Wilson privilégie les taux étayés par davantage d’observations.
+- **Saisons et niches**. La saison restreint les types de vêtements étudiés. Elle ne prédit pas la demande future. Les résultats des niches proviennent du classement du tracker. Les pistes en observation restent distinctes des niches confirmées.
+- **Carnet**. Les bénéfices des ventes sans marque renseignée peuvent être regroupés séparément par mention probable dans le titre. Une mention ambiguë est écartée. Ces déductions ne changent aucune fiche.
