@@ -122,7 +122,7 @@ def insights(con, question, cfg):
         return dict(message=f"{heading}\n{detail}\nDossiers à vérifier · {len(pending)}", path="/securite")
     if re.search(r"\b(relancer|dormant|ancien|immobilise|invendus)\b", q):
         stock = analysis.stock_report(carnet.items(con))
-        lines = [f"Stock depuis au moins 45 jours · {len(stock['old'])}"]
+        lines = [f"Stock depuis au moins 30 jours · {len(stock['old'])}"]
         lines += [f"{name} · {age} jours" for age, name in stock["old"][:3]]
         if stock["total"]:
             lines.append("Capital immobilisé connu · " + money(stock["total"]))
@@ -173,8 +173,6 @@ WIDGET = r"""
  button:focus-visible,a:focus-visible{outline:3px solid #a798ff;outline-offset:2px}
  #launch,.face{display:grid;place-items:center;border-radius:50%;background:linear-gradient(140deg,#8175e3,#493fa3 70%)}
  #launch{width:58px;height:58px;box-shadow:0 6px 21px #34267744;border:2px solid white;transition:transform .18s}
- #panic{position:absolute;right:68px;bottom:10px;font-size:12px;background:white;color:#942d38;border:1px solid #e8cdd0;border-radius:20px;box-shadow:0 3px 14px #23195212;padding:9px 13px;white-space:nowrap;font-weight:600}
- #panic:hover{background:#fff2f3}
  #launch:hover{transform:translateY(-3px)}
  #tip{position:absolute;bottom:73px;right:0;display:flex;align-items:center;gap:12px;padding:11px 12px 11px 17px;color:white;background:var(--purple);white-space:nowrap;box-shadow:0 6px 20px #2c235328;border-radius:15px 15px 4px 15px;font-weight:550}
  #tip:after{content:"";position:absolute;bottom:-7px;right:22px;border:8px solid transparent;border-top-color:var(--purple);border-bottom:0}
@@ -200,27 +198,38 @@ WIDGET = r"""
  @media(max-height:500px){:host{bottom:10px}section{height:calc(100dvh - 20px)}header{padding:7px 12px}footer{display:none}form{margin-bottom:8px}}
  </style>
  <div id="tip"><button id="ask">Besoin d’un coup de main ?</button><button class="close" id="hide" aria-label="Masquer le conseil">×</button></div>
- <button id="panic" title="Révoquer l’autorisation de paiement">Verrouiller les achats</button>
  <button id="launch" aria-label="Ouvrir le copilote" aria-haspopup="dialog">${avatar}</button>
  <section hidden role="dialog" aria-label="Copilote du tracker">
  <header><span class="face">${avatar}</span><div><b>Copilote</b><small>Analyse locale</small></div><button id="close" class="close" aria-label="Fermer">×</button></header>
  <div id="log" role="log" aria-live="polite">
  <h3>On regarde quoi ensemble ?</h3><p>Je peux analyser ton carnet de revente et repérer les bonnes affaires du flux.</p>
- <div id="choices"><button>Mon bilan ce mois</button><button>Mes meilleures marques sur 30 jours</button><button>Analyser mon stock</button><button>Quel stock relancer ?</button><button>Voir les pépites</button><button>Mes virements en attente</button><button>Sécurité des achats</button></div>
+ <div id="choices"></div>
  </div>
  <form><input aria-label="Ta question" placeholder="Pose une question…" maxlength="300" required autocomplete="off"><button aria-label="Envoyer">↑</button></form>
  <footer>Lecture seule · Données du tracker</footer>
  </section>`
  const $=s=>root.querySelector(s), panel=$('section'), log=$('#log'), input=$('input');
  let topic='',period='',busy=false;
- try{$('#tip').hidden=localStorage.getItem('vt-tip-off')==='1'}catch{}
+ try{$('#tip').hidden=page!=='/'||localStorage.getItem('vt-tip-off')==='1'}catch{}
  $('#hide').onclick=()=>{$('#tip').hidden=true;try{localStorage.setItem('vt-tip-off','1')}catch{}};
- $('#panic').onclick=()=>{
-   const action=document.createElement('form');action.method='post';action.action='/securite/stop';
-   action.hidden=true;root.append(action);action.submit();
+ let article=null;
+ const page=location.pathname;
+ const choices={
+  '/':['Mes priorités','Mon bilan ce mois','Voir les pépites'],
+  '/feed':['Voir les pépites','Mes meilleures marques sur 30 jours'],
+  '/filters':['Quels filtres ajuster ?','Voir les pépites'],
+  '/dashboard':['Quel stock relancer ?','Mes virements en attente','Mon bilan ce mois'],
+  '/purchase':['Dernier incident','Sécurité des achats'],
+  '/securite':['Sécurité des achats','Dernier incident']
  };
- $('#launch').onclick=$('#ask').onclick=()=>{$('#tip').hidden=$('#launch').hidden=$('#panic').hidden=true;panel.hidden=false;input.focus()};
- $('#close').onclick=()=>{panel.hidden=true;$('#launch').hidden=$('#panic').hidden=false;$('#launch').focus()};
+ const suggestions=page.startsWith('/opportunities')?['Quelles marques progressent ?','Voir les pépites']:choices[page]||choices['/'];
+ for(const text of suggestions){const b=document.createElement('button');b.textContent=text;$('#choices').append(b)}
+ document.addEventListener('vt-question',ev=>{
+   article=String(ev.detail);$('#launch').click();ask('Analyser cet article');
+   input.placeholder='Ça vaut le coup à 75 € ?';
+ });
+ $('#launch').onclick=$('#ask').onclick=()=>{try{localStorage.setItem('vt-tip-off','1')}catch{}$('#tip').hidden=$('#launch').hidden=true;panel.hidden=false;input.focus()};
+ $('#close').onclick=()=>{article=null;input.placeholder="Pose une question…";panel.hidden=true;$('#launch').hidden=false;$('#launch').focus()};
  root.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Escape'&&!panel.hidden)$('#close').click()});
  function bubble(text,mine=false){
    const el=document.createElement('article');el.textContent=text;if(mine)el.className='mine';
@@ -231,7 +240,7 @@ WIDGET = r"""
    busy=true;$('form button').disabled=true;
    bubble(question,true);const box=bubble('Analyse en cours…');
    try{
-     const r=await fetch('/api/copilot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question,topic,period}),signal:AbortSignal.timeout(45000)});
+     const r=await fetch('/api/copilot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question,topic,period,article}),signal:AbortSignal.timeout(45000)});
      if(!r.ok)throw Error();
      const data=await r.json();box.textContent=data.message;
      topic=data.topic||'';period=data.period||'';
@@ -240,7 +249,7 @@ WIDGET = r"""
        if(url.protocol!=='https:'||!['vinted.fr','www.vinted.fr'].includes(url.host)||!url.pathname.startsWith('/items/'))continue;
        const a=document.createElement('a');a.textContent=item.label;a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';box.append(a);
      }
-     const paths={'/feed':'Ouvrir le flux →','/dashboard':'Voir le carnet →','/securite':'Centre de sécurité →'};
+     const paths={'/filters':'Voir mes filtres →','/opportunities/marques':'Explorer les marques →','/feed':'Ouvrir le flux →','/dashboard':'Voir le carnet →','/securite':'Centre de sécurité →'};
      if(Object.hasOwn(paths,data.path)){
        const link=document.createElement('a');link.href=data.path;link.textContent=paths[data.path];box.append(link);
      }
