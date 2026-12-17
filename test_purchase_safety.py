@@ -79,6 +79,13 @@ class PurchaseSafetyTests(unittest.TestCase):
             self.assertFalse(protection.allowed(self.con,job,self.client,self.rule,6501))
             self.assertFalse(protection.allowed(self.con,self.job,self.client,self.rule,6000))
 
+    def test_lock_does_not_extend_itself(self):
+        for i in range(4):
+            job = queue.enqueue_purchase(self.con,client_id="c",rule=self.rule,
+                item=dict(id=200+i,price=60,url=f"https://www.vinted.fr/items/{200+i}"))
+            worker._set_job(self.con,job["id"],status="action_requise",error_code="guard_locked")
+        self.assertTrue(self.reserve())
+
     def test_three_incidents(self):
         for i in range(3):
             job = queue.enqueue_purchase(self.con,client_id="c",rule=self.rule,
