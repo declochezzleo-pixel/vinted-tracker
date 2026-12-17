@@ -66,7 +66,10 @@ def claim_next_job(con, worker_id: str) -> dict | None:
     row = con.execute("""
         SELECT j.id FROM purchase_jobs j
         JOIN purchase_clients c ON c.id=j.client_id
-        WHERE j.status='queued' AND (j.next_run_at IS NULL OR j.next_run_at <= ?)
+        WHERE j.status='queued' AND j.payment_started_at IS NULL AND j.payment_confirmed_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM purchase_jobs x WHERE x.client_id=j.client_id
+                          AND x.payment_started_at IS NOT NULL AND x.payment_confirmed_at IS NULL)
+          AND (j.next_run_at IS NULL OR j.next_run_at <= ?)
           AND COALESCE(c.kill_switch,0)=0
           AND NOT EXISTS (
               SELECT 1 FROM purchase_jobs j2
@@ -82,7 +85,9 @@ def claim_next_job(con, worker_id: str) -> dict | None:
     cur = con.execute("""
         UPDATE purchase_jobs
         SET status='running', locked_at=?, locked_by=?, attempt=attempt+1, updated_at=?
-        WHERE id=? AND status='queued'
+        WHERE id=? AND status='queued' AND payment_started_at IS NULL AND payment_confirmed_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM purchase_jobs x WHERE x.client_id=purchase_jobs.client_id
+              AND (x.status='running' OR (x.payment_started_at IS NOT NULL AND x.payment_confirmed_at IS NULL)))
     """, (now, worker_id, now, job_id))
     if cur.rowcount != 1:
         con.commit()
