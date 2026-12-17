@@ -253,7 +253,10 @@ def query(con,cfg,question,article):
         if not row:
             return dict(message="Cette annonce ne figure plus dans la sélection active.",path="/feed")
         price=re.search(r"(?<![0-9])([0-9]+(?:[.,][0-9]{1,2})?)\\s*(?:€|euros?)",question.lower())
-        paid=P.cost(dict(price=float(price[1].replace(",",".")),currency="EUR"),cfg) if price else row["paid"]
+        try:
+            paid=P.cost(dict(price=price[1].replace(",","."),currency="EUR"),cfg) if price else row["paid"]
+        except (ValueError,ArithmeticError):
+            return dict(message="Indique un prix positif en euros, avec deux décimales au maximum.",path="/feed")
         detail="Estimation indisponible" if not row["floor"] else "Marge prudente · "+P.money(row["floor"]-paid)
         return dict(message=row["title"]+"\nCoût estimé · "+P.money(paid)+"\n"+detail+"\n"+
                     ("Points de vigilance au prix actuel · "+" · ".join(row["reasons"]) if row["reasons"] else f'{row["count"]} ventes comparables. Vérifie le total sur Vinted.'),path="/feed")
