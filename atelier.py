@@ -325,16 +325,35 @@ def query(con,cfg,question,article):
           ORDER BY recent-prior DESC LIMIT 3""").fetchall()
         return dict(message="Ventes observées sur 7 jours comparées à la semaine précédente\n"+"\n".join(
             f"{r[0]} · {r[1]} vs {r[2]}" for r in rows) if rows else "Pas encore de hausse assez documentée.",path="/opportunities/marques")
-    if article and any(k in text for k in ("article","coup","cette annonce","ce prix","cette piece")):
+    if article and ("€" in question or any(k in text for k in ("article","coup","cette annonce","ce prix","cette piece","plafond","maximum","delai","combien","negocier","marge","offre","prix max","confiance"))):
         row=next((x for x in P.stream(con,cfg) if str(x["id"])==str(article)),None)
         if not row:
             return dict(message="Cette annonce ne figure plus dans la sélection active.",path="/feed")
-        price=re.search(r"(?<![0-9])([0-9]+(?:[.,][0-9]{1,2})?)\\s*(?:€|euros?)",question.lower())
+        prices=list(re.finditer(r"(?<![\d.,+-])(\d+(?:[.,]\d{1,2})?)\s*(?:€|euros?\b)",question.lower()))
+        if ("€" in question or re.search(r"\beuros?\b",question.lower())) and (len(prices)!=1 or
+                re.search(r"\d\s+\d|[+-]\s*\d",question)):
+            return dict(message="Indique un seul prix au format 75,50 €.")
+        price=prices[0] if prices else None
         try:
             paid=P.cost(dict(price=price[1].replace(",","."),currency="EUR"),cfg) if price else row["paid"]
         except (ValueError,ArithmeticError):
             return dict(message="Indique un prix positif en euros, avec deux décimales au maximum.",path="/feed")
-        detail="Estimation indisponible" if not row["floor"] else "Marge prudente · "+P.money(row["floor"]-paid)
-        return dict(message=row["title"]+"\nCoût estimé · "+P.money(paid)+"\n"+detail+"\n"+
-                    ("Points de vigilance au prix actuel · "+" · ".join(row["reasons"]) if row["reasons"] else f'{row["count"]} ventes comparables. Vérifie le total sur Vinted.'),path="/feed")
+        lines=[row["title"],"Coût estimé · "+P.money(paid)]
+        if row["floor"] is not None:
+            lines.append("Revente prudente · "+P.money(row["floor"])+" · marge avant frais de revente · "+P.money(row["floor"]-paid))
+        if row.get("max_total") is not None:
+            lines.append("Plafond hors frais · "+P.money(row["max_price"])+" · total maximal · "+P.money(row["max_total"]))
+            if paid>row["max_total"] or (price and P.cents(price[1].replace(",","."))>row["max_price"]):
+                lines.append("Cette offre dépasse ton plafond.")
+        else:
+            lines.append("Pas de plafond fiable.")
+        if row.get("timing"):
+            d=row["timing"]
+            lines.append(f'Détection à vente · médiane {d["middle"]} j sur {d["n"]} ventes datées.')
+        lines.append(f'Confiance {row["confidence"].lower()} · {row["count"]} comparables · {row["sellers"]} vendeurs.')
+        if row["reasons"]:
+            lines.append("Points à vérifier au prix affiché · "+" · ".join(row["reasons"]))
+        if not row["shipping"]:
+            lines.append("Livraison comptée à 0 €.")
+        return dict(message="\n".join(lines),path="/feed")
     return copilot.insights(con,question,cfg)
