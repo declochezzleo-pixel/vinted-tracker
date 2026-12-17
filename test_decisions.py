@@ -53,6 +53,37 @@ class Decisions(unittest.TestCase):
         self.assertEqual(len(self.stock["old"]),3)
         self.assertTrue(self.evaluate()["reasons"])
 
+    def test_real_market_budget(self):
+        import tracker
+        import live
+        import filtres
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as tmp, patch.object(tracker,"DB_PATH",str(Path(tmp)/"test.db")):
+            con = tracker.db()
+            try:
+                cat = next(k for k,path in filtres.CATALOGUE if len(path)>2 and path[0]=="Hommes" and 'vestes' in path[-1].lower())
+                stamp = tracker.iso(tracker.now())
+                for i in range(1,11):
+                    con.execute("""INSERT INTO items (id,tracker,domain,title,brand,size,condition,price,currency,url,
+                        seller_id,first_seen,status,sold_at,catalog_id,live_at,live_seen,live_seq)
+                        VALUES (?, 'test', 'vinted.fr', 'Veste Barbour Beaufort', 'Barbour','M','Bon état',?,
+                        'EUR',?,?,?, ?,?,?,?,?,?)""",
+                        (i,60 if i==10 else 130+i, f"https://www.vinted.fr/items/{i}-veste",i,stamp,
+                         "active" if i==10 else "sold",None if i==10 else stamp,int(cat),stamp,int(i==10),i))
+                con.commit()
+                high = copilot.insights(con,"Pépites avec 90 €",{})
+                low = copilot.insights(con,"Pépites avec 50 €",{})
+                self.assertEqual(len(high["picks"]),1)
+                self.assertFalse(low["picks"])
+                self.assertIn("63,70 €",high["picks"][0]["label"])
+                listing = dict(con.execute("SELECT * FROM items WHERE id=10").fetchone())
+                job = dict(listing,item_id=10,price_eur=60)
+                self.assertFalse(analysis.veto(con,job,{"category":cat},6370))
+                self.assertTrue(analysis.veto(con,job,{"category":cat},14000))
+            finally:
+                con.close()
+
     def test_listing(self):
         self.con.execute("CREATE TABLE items ("+",".join(self.item)+")")
         self.con.execute("INSERT INTO items VALUES ("+",".join("?" for _ in self.item)+")",tuple(self.item.values()))
@@ -123,6 +154,11 @@ class LocalAccess(unittest.TestCase):
     def test_wrong_host(self):
         self.handler.headers.replace_header("Host","localhost.example.com")
         self.assertEqual(self.handler.do_GET(),403)
+
+    def test_invalid_purchase_origin(self):
+        self.handler.path="/purchase/toggle"
+        self.handler.headers["Origin"]="https://example.org"
+        self.assertEqual(self.handler.do_POST(),403)
 
     def test_cross_origin(self):
         self.handler.path="/securite/stop"
