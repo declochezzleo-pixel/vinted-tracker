@@ -28,7 +28,7 @@ def stock_report(items, today=None):
             age = (today-date.fromisoformat(i["added_at"])).days
         except (ValueError, KeyError, TypeError):
             continue
-        if age >= 45:
+        if age >= 30:
             old.append((age, str(i.get("name") or "Article")))
     return dict(units=units, cost=cost, total=sum(cost.values()), old=sorted(old,reverse=True),
                 missing=missing, count=len(stock))
@@ -72,11 +72,11 @@ def evaluate(item, sales, stock, paid, warning="", today=None):
     if stock["units"][brand] >= 3 or (stock["count"] >= 5 and stock["total"] > 0
                                       and stock["cost"][brand]*100 >= stock["total"]*35):
         reasons.append("Stock déjà concentré sur cette marque")
-    result = dict(reasons=reasons, count=n, sellers=len(sellers), paid=paid, floor=None, gain=None)
+    result = dict(median=None, high=None, reasons=reasons, count=n, sellers=len(sellers), paid=paid, floor=None, gain=None)
     if n >= 5:
         low, high, mid = prices[(n-1)//4], prices[3*(n-1)//4], median(prices)
         gain = low-paid
-        result.update(floor=low, gain=gain)
+        result.update(floor=low, gain=gain, median=int(mid), high=high)
         if (high-low)*100 > mid*40:
             reasons.append("Prix de revente trop dispersés")
         if gain < max(1500, paid*.25):
@@ -136,41 +136,5 @@ def veto(con, job, rule, paid):
 
 
 def shortlist(con, cfg, budget=None):
-    import carnet
-    import live
-    import market_sales
-    from .safety import cents, trusted
-    stock = stock_report(carnet.items(con))
-    groups = market_sales.index(con)
-    seen, picks, refused = set(), [], Counter()
-    cutoff = (datetime.now(timezone.utc)-timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    for row in con.execute("""SELECT * FROM items WHERE live_seen=1 AND status='active'
-            AND currency='EUR' AND live_at>=? ORDER BY live_seq DESC LIMIT 60""", (cutoff,)):
-        item = dict(row)
-        if item["id"] in seen:
-            continue
-        seen.add(item["id"])
-        try:
-            if not trusted(item["url"],item["id"]):
-                refused["Lien non vérifié"] += 1
-                continue
-            # Même protection et livraison que le flux, sans faire d'appel réseau.
-            basis = live.valuation(cfg,item["price"],item.get("total"),"EUR",
-                market_sales.comparable(con,item["tracker"],item["brand"],item["title"],item["id"],
-                    item["catalog_id"],brand_id=item.get("brand_id"),condition=item["condition"],groups=groups))
-            if not basis:
-                refused["Données de marché insuffisantes"] += 1
-                continue
-            paid = cents(basis["paid"])
-            if budget is not None and paid > budget:
-                refused["Hors budget"] += 1
-                continue
-            report = assess(con,item,stock,paid,groups)
-            if report["reasons"]:
-                refused[report["reasons"][0]] += 1
-                continue
-            picks.append(dict(report, title=item["title"], url=item["url"], shipping=basis["shipping"]))
-        except (KeyError, TypeError, ValueError):
-            refused["Données incomplètes"] += 1
-    picks.sort(key=lambda i: (i["gain"],i["sellers"],i["count"]),reverse=True)
-    return picks, refused, len(seen)
+    from pilotage import opportunities
+    return opportunities(con, cfg, budget)
