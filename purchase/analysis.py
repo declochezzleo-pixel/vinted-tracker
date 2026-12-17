@@ -116,7 +116,7 @@ def veto(con, job, rule, paid):
         if rule.get("category"):
             from filtres import CATALOGUE
             labels = dict(CATALOGUE).get(str(item["catalog_id"]), ())
-            if norm(rule["category"]) not in {norm(v) for v in labels}:
+            if not labels or norm(rule["category"]) not in {str(item["catalog_id"]), *(norm(v) for v in labels)}:
                 return "Catégorie de la règle non vérifiée"
         keywords = norm(rule.get("keywords")).split()
         if not set(keywords).issubset(set(norm(item["title"]).split())):
