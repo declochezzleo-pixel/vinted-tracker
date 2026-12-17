@@ -70,6 +70,7 @@ def decorate(body,url):
     if path not in ("/","/feed"):
         body = re.sub(r'<a class="btn pri quick-add".*?</a>',"",body,count=1)
         body = body.replace('<a class="btn pri" href="/filters/new">Nouveau filtre</a></header>',"</header>",1)
+    body = banner(body)
     body = body.replace('<form method="post" action="/run">','<form method="post" action="/run" hidden>',1)
     body = body.replace("</head>",'<link rel="stylesheet" href="/atelier.css"></head>',1)
     lock = '<form id="lock-now" action="/securite/stop" method="post"><button id="panic">Verrouiller les achats</button></form>'
@@ -160,10 +161,10 @@ def filter_detail(con,cfg,name):
         reason,count = why.most_common(1)[0]
         result += f" Premier motif d’exclusion · {reason} ({count})."
     url = quote(name,safe="")
-    intro = f"""<section class="card"><h2>{e(name)}</h2><p>{e(result)}</p>
-      <div class="work-tools"><a href="/filters/edit?name={url}" class="btn pri">Modifier</a>
-      <a href="/feed?recherche={url}" class="btn">Voir les annonces</a>
-      <a href="/purchase?filtre={url}" class="btn">Préparer une règle</a></div></section>"""
+    intro = f"""<div class="top"><div><p class="crumb"><a href="/filters">← Filtres</a></p><h1>{e(name)}</h1><p class="sub">{e(result)}</p></div>
+      <div class="tactions"><a href="/feed?recherche={url}" class="btn">Voir les annonces</a>
+      <a href="/purchase?filtre={url}" class="btn">Préparer une règle</a>
+      <a href="/filters/edit?name={url}" class="btn pri">Modifier</a></div></div>"""
     before,rest = html.split("<main>",1)
     inner,tail = rest.split("</main>",1)
     return before+"<main>"+intro+'<details class="card"><summary>Statistiques et gestion du filtre</summary>'+inner.replace("Prix médian vendu","Dernier prix médian affiché")+"</details></main>"+tail
@@ -179,9 +180,34 @@ def ribbon():
       <g fill="none" stroke="url(#vt-silk)" stroke-width=".85">{lines}</g></svg>"""
 
 
+TOP = re.compile(r"""<div class=(["'])top\b([^"']*)\1>""")
+
+
+def banner(body):
+    """Bandeau violet unique : le premier en-tête de page devient le bandeau."""
+    if "<main>" not in body:
+        return body
+    head,main = body.split("<main>",1)
+    if "vt-mast" in main:
+        return body
+    found = TOP.search(main)
+    if found:
+        q = found.group(1)
+        main = main[:found.start()]+f"<div class={q}top vt-mast{found.group(2)}{q}>"+ribbon()+main[found.end():]
+    else:
+        title = re.search(r'<span class="location">([^<]*)</span>',head)
+        if not title:
+            return body
+        top = f'<div class="top vt-mast">{ribbon()}<div><h1>{title.group(1)}</h1></div></div>'
+        msg = re.match(r'\s*<div class="msg[^"]*"[^>]*>.*?</div>',main,re.S)
+        cut = msg.end() if msg else 0
+        main = main[:cut]+top+main[cut:]
+    return head+"<main>"+main
+
+
 def mast(title, sub, href, action):
-    return f"""<div class="vt-mast">{ribbon()}<div><h1>{e(title)}</h1><p>{e(sub)}</p></div>
-        <a href="{e(href)}" class="btn">{e(action)} <span aria-hidden="true">→</span></a></div>"""
+    return f"""<div class="top vt-mast">{ribbon()}<div><h1>{e(title)}</h1><p class="sub">{e(sub)}</p></div>
+        <a href="{e(href)}" class="btn pri">{e(action)} <span aria-hidden="true">→</span></a></div>"""
 
 
 def movement(recent, prior):

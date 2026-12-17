@@ -72,6 +72,8 @@ def page(con,cfg):
               '<code>python3 -m purchase.reconcile ID_DOSSIER</code>. En cas de doute, garde le verrou.</div></article>') if pending else ""
     cap = money(guard["ceiling"]) if guard.get("ceiling") and guard.get("expires",0)>time.time() and not guard.get("used") else "—"
     return f"""
+    <div class="top"><div><h1>Centre de sécurité</h1>
+    <p class="sub">Verrou des paiements, budgets et règles d’achat automatique.</p></div></div>
     <style>
     #guard{{max-width:1060px;margin:auto;color:var(--ink);overflow-wrap:anywhere}}
     #guard article{{background:white;padding:20px;border:1px solid var(--line);border-radius:16px;margin:12px 0}}

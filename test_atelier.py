@@ -24,6 +24,17 @@ class Atelier(unittest.TestCase):
         self.con = tracker.db()
         self.addCleanup(self.con.close)
 
+    def test_banner(self):
+        import atelier
+        page = '<header class="workspace-head"><span class="location">Filtres</span></header><main>%s</main>'
+        html = atelier.banner(page % '<div class="top"><div><h1>Filtres</h1></div></div><div class="top">x</div>')
+        self.assertEqual(html.count("vt-mast"),1)
+        self.assertIn('<div class="top vt-mast"><svg class="vt-ribbon"',html)
+        html = atelier.banner(page % "<section>vide</section>")
+        self.assertIn('<div class="top vt-mast">',html)
+        self.assertIn("<h1>Filtres</h1>",html)
+        self.assertEqual(atelier.banner(page % atelier.mast("A","b","/","c")).count("vt-ribbon"),1)
+
     def test_cost(self):
         cfg = {"niche_livraison_eur":3.55}
         item = dict(price=60,currency="EUR")

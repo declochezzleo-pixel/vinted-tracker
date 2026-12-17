@@ -62,14 +62,24 @@ main .btn.pri:hover,.workspace-head .btn.pri:hover{background:var(--acc2)}
 .work-kpis a:first-child b{color:#47329e}
 main .work-kpis .kpi:hover,main .work-card:focus-within{border-color:#b0a7e8}
 .taskline:hover,.vt-name:hover strong{text-decoration:underline;text-underline-offset:3px}
-.vt-mast{background:radial-gradient(ellipse at 90% 135%,#a594fc 0%,transparent 49%),linear-gradient(110deg,#231949,#432e9a 54%,#6950da);position:relative;overflow:hidden;isolation:isolate;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;padding:32px;margin:0 0 22px;border-radius:20px;box-shadow:0 5px 20px #2117430a}
+.vt-mast{background:radial-gradient(ellipse at 90% 135%,#a594fc 0%,transparent 49%),linear-gradient(110deg,#231949,#432e9a 54%,#6950da);position:relative;overflow:hidden;isolation:isolate;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;padding:32px;margin:0 0 22px;border-radius:20px;box-shadow:0 5px 20px #2117430a;color:white}
 .vt-ribbon{position:absolute;width:74%;height:100%;inset:0 0 0 auto;z-index:-1;opacity:.5;pointer-events:none}
-.vt-mast h1{font-size:clamp(26px,2.6vw,36px);color:white;letter-spacing:-.04em}
-.vt-mast p{margin:8px 0 0;color:#f1eeff;font-size:14px}
-.vt-mast .btn{color:#38267e;background:white;border:0;border-radius:10px;box-shadow:0 3px 14px #20106322;gap:10px;min-height:42px}
+.top.vt-mast>div:not(.tactions,.cpills){min-width:0;flex:0 1 auto}
+.top.vt-mast h1{font-size:clamp(26px,2.6vw,36px);color:white;letter-spacing:-.04em;margin:0;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.vt-mast p,.vt-mast .sub{margin:8px 0 0;color:#f1eeff;font-size:14px;max-width:75ch}
+.vt-mast .crumb{margin:0 0 6px;font-size:13px}
+main .vt-mast a:not(.btn){color:white;text-decoration:underline;text-underline-offset:3px;text-decoration-color:#ffffff80}
+.vt-mast :is(.tactions,form,div[style]){display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0}
+.vt-mast .btn{color:white;background:transparent;border:1.5px solid #ffffffb8;border-radius:10px;box-shadow:none;gap:10px;min-height:42px;display:inline-flex;align-items:center;justify-content:center}
+.vt-mast .btn:hover{background:#ffffff1f;border-color:white}
+main .vt-mast .btn.pri{color:#38267e;background:white;border-color:white;box-shadow:0 3px 14px #20106322}
+main .vt-mast .btn.pri:hover{background:#f2efff}
+.vt-mast .btn.dan{color:white;background:#c03a4b;border-color:#c03a4b}
+.vt-mast .btn.dan:hover{background:#a32b39;border-color:#a32b39}
+.vt-mast .btn:disabled{opacity:.6}
 .vt-mast .btn span,.vt-create span{font-size:18px;line-height:1}
-.vt-mast .btn:hover{background:#f2efff}
-.vt-mast .btn:focus-visible{outline:2px solid white}
+main .vt-mast :is(a,button):focus-visible{outline:2px solid white;outline-offset:3px}
+.top.vt-mast>#nf-auto{flex:0 1 auto;color:#e6e1ff;align-self:flex-end}
 @media(min-width:901px){
  body>.app>aside.masthead{background:linear-gradient(170deg,#1f1d3c,#16162c 60%);padding-inline:13px}
  .masthead .logo{min-height:72px;letter-spacing:-.035em;font-size:17px}
@@ -130,9 +140,13 @@ main .vt-create:hover{background:#e5dfff;color:#36258b}
  .vt-market .vt-price{white-space:normal}
  .vt-market .vt-stamp{width:33px;height:33px}
  .vt-market .vt-name{gap:10px}
- .vt-mast{margin-bottom:15px;padding:22px 18px;gap:14px}
- .vt-mast p{font-size:13px}.vt-ribbon{width:55%;opacity:.27}
+ .vt-mast{margin-bottom:15px;padding:22px 18px;gap:14px;align-items:flex-start}
+ .top.vt-mast h1{font-size:26px}
+ .vt-mast p,.vt-mast .sub{font-size:13px}.vt-ribbon{width:55%;opacity:.27}
  .vt-mast .btn{min-height:39px;font-size:13px}
+ .vt-mast :is(.tactions,form,div[style]){width:100%}
+ .vt-mast .tactions>*{flex:1 1 auto}
+ .vt-mast .tactions form .btn{width:100%}
  .vt-market .work-fold{padding-inline:16px}
 }
 @media(max-width:650px){
