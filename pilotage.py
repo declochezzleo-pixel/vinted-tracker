@@ -6,6 +6,7 @@ from statistics import median
 from urllib.parse import urlsplit, urlencode
 import math
 import carnet
+import estimation_revente as E
 from purchase.analysis import evaluate, norm, stock_report
 from purchase.safety import trusted, cents
 
@@ -52,15 +53,107 @@ def history(items):
     result = {}
     for brand, rows in groups.items():
         margin = [carnet.profit(i) for i in rows]
-        errors = [(i["sale_price"]*100-i["forecast"])/i["forecast"] for i in rows
-                  if i.get("forecast") and i["forecast"]>0 and i["sale_price"]>0]
+        errors = []
+        for i in rows:
+            try:
+                raw=int(i.get("forecast") or 0)
+                if 0<raw<=99999999 and i["sale_price"]>0:
+                    errors.append((i["sale_price"]*100-raw)/raw)
+            except (TypeError,ValueError,OverflowError):
+                continue
         # Ne jamais augmenter le prix de référence sur la seule foi du carnet.
         discount = min(.25,max(0,-median(errors))) if len(errors)>=5 else 0
         result[brand] = (len(rows),sum(m>0 for m in margin),discount)
     return result
 
 
-def compare(con, row, groups, stock, personal, cfg, today):
+def targets(cfg):
+    amount=max(1500,round(Decimal(str(cfg.get("alerte_marge_min_eur",15)))*100))
+    rate=max(Decimal(25),Decimal(str(cfg.get("alerte_marge_min_pct",25))))
+    if not rate.is_finite() or rate>10000:
+        raise ValueError("Objectif invalide")
+    return amount,rate
+
+
+def ceilings(floor,cfg):
+    """Plafond tout compris et prix de l'annonce, arrondis par défaut au centime."""
+    amount,rate=targets(cfg)
+    total=max(0,min(floor-amount,int(Decimal(floor)*100/(100+rate))))
+    lo,hi=0,total
+    while lo<hi:
+        mid=(lo+hi+1)//2
+        if cost(dict(price=Decimal(mid)/100,currency="EUR"),cfg)<=total:
+            lo=mid
+        else:
+            hi=mid-1
+    return total,lo
+
+
+def adjusted(row,sales,stock,paid,warning,today,cfg,personal,feedback):
+    """Conserver les refus du contrôle initial, même si le sous-groupe paraît meilleur."""
+    base=evaluate(row,sales,stock,paid,warning,today)
+    key,matching=E.precision(row,sales,today)
+    report=evaluate(row,matching,stock,paid,warning,today)
+    reasons=report["reasons"]
+    brand=norm(row["brand"])
+    n,won,discount=personal.get(brand,(0,0,0))
+    fit=feedback.get((brand,key)) or feedback.get((brand,""))
+    if fit:
+        discount=max(discount,min(.25,-fit["bias"]))
+        if fit["bias"]<-.25:
+            reasons.append("Écart habituel supérieur à 25 % · estimation à revoir")
+    if E.DEFECT.search(norm(row["title"])):
+        if not any(r.startswith("Défaut") for r in reasons):
+            reasons.append("Défaut ou lot à vérifier")
+    if " / " in key:
+        reasons.append("Plusieurs modèles dans le titre")
+    if base["floor"] is not None and report["floor"] is not None:
+        report["floor"]=min(report["floor"],base["floor"])
+    apply_margin(report,paid,discount,cfg)
+    for reason in base["reasons"]:
+        if reason not in reasons and not (reason.startswith("Marge") and any(r.startswith("Marge") for r in reasons)):
+            reasons.append(reason)
+    if warning or not row.get("seller_id") or " / " in key:
+        report.update(gain=None,median=None,floor=None,high=None)
+    note=f"{won} ventes rentables sur {n} dans ton carnet pour cette marque." if n>=3 else ""
+    if discount:
+        note+=f" Décote prudente de {discount:.0%} selon tes écarts passés."
+    report.update(model=key,personal=note.strip(),familiar=n>=3 and won*3>=n*2,
+                  feedback=fit,discount=round(discount*100,1),base_count=base["count"],
+                  examples=[(s["sold_at"][:10],cents(s["price"])) for s in matching[:5]])
+    return report,matching
+
+
+def decision(report,cfg):
+    # Le prix plafond ne donne jamais l'autorisation de passer commande.
+    hard=any(not r.startswith("Marge") for r in report["reasons"])
+    floor=report["floor"]
+    level="Faible"
+    total=listed=None
+    if floor is not None and not hard:
+        level="Modérée"
+        if (report["model"] and report["count"]>=10 and report["sellers"]>=5
+            and (report["high"]-floor)*100<=report["median"]*25):
+            level="Élevée"
+        total,listed=ceilings(floor,cfg)
+    amount,pct=targets(cfg)
+    report.update(confidence=level,max_total=total,max_price=listed,
+                  goal=amount,roi=float(pct),
+                  fixed=max(0,round(float(cfg.get("frais_protection_fixe",.7))*100)),
+                  rate_bp=max(0,round(float(cfg.get("frais_protection_pct",5))*100)))
+    if total is None:
+        report["action"]="À vérifier"
+    elif not listed:
+        report["action"]="Marge insuffisante"
+    elif report["paid"]>total or report["price"]>listed or report["reasons"]:
+        report["action"]="À négocier"
+        if not report["reasons"]:
+            report["reasons"].append("Marge trop juste avec les frais configurés")
+    else:
+        report["action"]="Dans tes objectifs"
+
+
+def compare(con, row, groups, stock, personal, cfg, today,feedback=None,seasons=None):
     import live
     import market_sales
     paid = cost(row,cfg)
@@ -69,46 +162,23 @@ def compare(con, row, groups, stock, personal, cfg, today):
     kind, warning = live.classify(row["title"],row["brand"],row["catalog_id"])
     sales = market_sales.comparable(con,row["tracker"],row["brand"],row["title"],row["id"],
         row["catalog_id"],brand_id=row.get("brand_id"),condition=row["condition"],groups=groups)
-    report = evaluate(row,sales,stock,paid,warning or not kind,today)
-    n,won,discount = personal.get(norm(row["brand"]),(0,0,0))
-    apply_margin(report,paid,discount,cfg)
-    evidence, durations = {}, []
-    for s in sales:
-        try:
-            sold = date.fromisoformat(s["sold_at"][:10])
-            if not (0 <= (today-sold).days <= 30 and s.get("id") and s.get("seller_id")
-                    and str(s["seller_id"])!=str(row.get("seller_id"))
-                    and norm(s["brand"])==norm(row["brand"]) and s["catalog_id"]==row["catalog_id"]
-                    and norm(s["condition"])==norm(row["condition"])):
-                continue
-            evidence[str(s["id"])] = (sold,cents(s["price"]))
-        except (ValueError,TypeError,KeyError):
-            continue
-    for sid,(sold,_) in list(evidence.items())[:12]:
-        first = con.execute("SELECT MIN(first_seen) FROM items WHERE id=? AND status='sold'",(sid,)).fetchone()[0]
-        if first:
-            try:
-                span = (sold-date.fromisoformat(first[:10])).days
-                if span>=0:
-                    durations.append(span)
-            except ValueError:
-                pass
-    if not trusted(row.get("url"),row["id"]):
+    report,matching=adjusted(row,sales,stock,paid,warning or not kind,today,cfg,personal,feedback or {})
+    valid=trusted(row.get("url"),row["id"])
+    if not valid:
         report["reasons"].append("Lien non vérifié")
-    note = f"{won} ventes rentables sur {n} dans ton carnet pour cette marque." if n>=3 else ""
-    if discount:
-        note += f" Décote prudente de {discount:.0%} selon tes écarts passés."
-    if warning or not kind:
-        report.update(gain=None,median=None,floor=None,high=None)
+    timing=season=None
+    if report["floor"] is not None and report["sellers"]>=3:
+        timing=E.elapsed(con,matching)
+        season=E.seasonal(con,row,today,report["model"],seasons if seasons is not None else {})
     photo = row.get("photo") or ""
     if not photo.startswith("https://") or not (urlsplit(photo).hostname or "").endswith((".vinted.net",".vinted.fr",".vinted.com")):
         photo = ""
     report.update(id=row["id"],title=row["title"] or "Sans titre",brand=row["brand"] or "",
         size=row.get("size") or "",condition=row.get("condition") or "",tracker=row["tracker"],
-        url=row["url"] if trusted(row.get("url"),row["id"]) else "",photo=photo,
-        shipping=cfg.get("niche_livraison_eur",0),seen=row["live_at"],price=cents(row["price"]),
-        personal=note, familiar=n>=3 and won*3>=n*2, days=round(median(durations)) if len(durations)>=5 else None,
-        examples=[(s.isoformat(),p) for s,p in list(evidence.values())[:5]])
+        url=row["url"] if valid else "",photo=photo,kind=kind or "",
+        shipping=float(cfg.get("niche_livraison_eur",0)),seen=row["live_at"],price=cents(row["price"]),
+        timing=timing,days=timing["middle"] if timing else None,season=season)
+    decision(report,cfg)
     return report
 
 
@@ -130,13 +200,14 @@ def stream(con,cfg,hours=24,limit=60,tracker=None):
         return []
     repeats = server.repost_ids(con,rows)
     groups = market_sales.index(con)
+    feedback, seasons = E.calibration(items,now.date()), {}
     result, known = [], set()
     for r in rows:
         if r["id"] in known:
             continue
         known.add(r["id"])
         try:
-            entry = compare(con,dict(r),groups,stock,personal,cfg,now.date())
+            entry = compare(con,dict(r),groups,stock,personal,cfg,now.date(),feedback,seasons)
         except (ValueError,TypeError,KeyError,ArithmeticError):
             continue
         if not entry:
@@ -144,6 +215,8 @@ def stream(con,cfg,hours=24,limit=60,tracker=None):
         if r["id"] in repeats:
             entry["reasons"].append("Republication possible")
         entry["repeat"] = r["id"] in repeats
+        if entry["repeat"]:
+            decision(entry,cfg)
         result.append(entry)
     return result
 
@@ -194,9 +267,9 @@ def reconcile(con):
 
 def apply_margin(report,paid,discount,cfg):
     if report["floor"] is not None:
-        report["floor"] = math.floor(report["floor"]*(1-discount))
+        report["floor"] = math.floor(Decimal(report["floor"])*(1-Decimal(str(discount))))
         report["gain"] = report["floor"]-paid
-        if report["gain"] < max(1500,paid*.25,round(float(cfg.get("alerte_marge_min_eur",15))*100),
-                                paid*float(cfg.get("alerte_marge_min_pct",25))/100):
+        amount,rate=targets(cfg)
+        if report["gain"] < max(amount,paid*rate/100):
             if not any(x.startswith("Marge") for x in report["reasons"]):
                 report["reasons"].append("Marge sous ton objectif")
