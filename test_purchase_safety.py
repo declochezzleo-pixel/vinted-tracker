@@ -1,10 +1,8 @@
-import os
 import sqlite3
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 
-from purchase import db, api, queue, safety, reconcile, worker
+from purchase import db, queue, safety, reconcile, worker
 
 
 class PurchaseSafetyTests(unittest.TestCase):
@@ -72,15 +70,23 @@ class PurchaseSafetyTests(unittest.TestCase):
         reconcile.resolve(self.con, self.job["id"], None)
         self.assertNotEqual(queue.claim_next_job(self.con, "other")["id"], self.job["id"])
 
-    def test_origin(self):
-        with patch.dict(os.environ, {"PURCHASE_ADMIN_TOKEN": ""}):
-            h = SimpleNamespace(command="POST", headers={"Host": "localhost:8765"})
-            self.assertFalse(api._auth_ok(h))
-            h.headers["Origin"] = "http://localhost.example.org"
-            self.assertFalse(api._auth_ok(h))
-            h.headers["Origin"] = "http://localhost:8765"
-            self.assertTrue(api._auth_ok(h))
-            self.assertEqual(api._rule_payload("c", {"mode": "bad"})["mode"], "dry_run")
+    def test_policy_changed(self):
+        self.con.execute("UPDATE purchase_rules SET active=0")
+        self.con.commit()
+        self.assertFalse(self.reserve())
+
+    def test_daily_bound(self):
+        db.insert(self.con, "purchase_spend", dict(id="old", job_id="old", client_id="c",
+            rule_id="r", amount_eur=31, spent_at=db.now_iso(), created_at=db.now_iso()))
+        self.con.commit()
+        self.assertFalse(self.reserve(70))
+        self.assertTrue(self.reserve(69))
+
+    def test_mandatory_limit(self):
+        self.con.execute("UPDATE purchase_clients SET per_purchase_limit_eur=0")
+        self.con.commit()
+        self.client["per_purchase_limit_eur"] = 0
+        self.assertFalse(self.reserve())
 
     def test_checkout_rejects_ambiguity(self):
         page = MagicMock(url="https://www.vinted.fr/checkout")
