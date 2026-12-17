@@ -18,7 +18,8 @@ class CopilotHandler(server.Handler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
-        self.send_header("Referrer-Policy", "no-referrer")
+        # same-origin : sans cela, le navigateur envoie « Origin: null » sur les formulaires et le contrôle d’origine les refuse.
+        self.send_header("Referrer-Policy", "same-origin")
         if not self.path.startswith("/assets/"):
             self.send_header("Cache-Control", "no-store")
         super().end_headers()
@@ -127,7 +128,7 @@ class CopilotHandler(server.Handler):
             return self.send_json({"error": "local uniquement"}, 403)
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 4096:
+            if not 0 < size <= 12288:
                 raise ValueError()
             payload = json.loads(self.rfile.read(size))
             if not isinstance(payload, dict):
@@ -139,9 +140,8 @@ class CopilotHandler(server.Handler):
             return self.send_json({"error": "Question invalide"}, 400)
         con = server.T.db()
         try:
-            result = atelier.query(con,server.T.load_config(),question,payload.get("article"))
-            if result is None:
-                result = copilot.answer(con, question, str(payload.get("topic", "")), str(payload.get("period", "")))
+            import coach
+            result = coach.respond(con, server.T.load_config(), payload)
             return self.send_json(result)
         finally:
             con.close()

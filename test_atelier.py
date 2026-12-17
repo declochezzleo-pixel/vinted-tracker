@@ -210,6 +210,19 @@ class Atelier(unittest.TestCase):
             save.assert_not_called()
             self.assertEqual(h.send_json.call_args.args[1],403)
 
+    def test_forms_keep_origin(self):
+        # « no-referrer » fait envoyer « Origin: null » aux formulaires, refusés ensuite.
+        h = self.handler("/")
+        sent = {}
+        h.send_header = lambda k,v: sent.__setitem__(k,v)
+        with patch.object(server.Handler,"end_headers"):
+            h.end_headers()
+        self.assertEqual(sent["Referrer-Policy"],"same-origin")
+        h = self.handler("/filters/save")
+        h.headers["Origin"] = "null"
+        h.do_POST()
+        self.assertEqual(h.send_json.call_args.args[1],403)
+
     def test_invalid_budget(self):
         h = self.handler("/atelier/preferences")
         h.headers["Origin"] = "http://"+h.headers["Host"]
