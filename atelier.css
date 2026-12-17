@@ -168,3 +168,18 @@ main .vt-create:hover{background:#e5dfff;color:#36258b}
  .vt-market .vt-tools .btn{grid-column:1}
 }
 @media(min-width:341px) and (max-width:900px){body>.app>aside.masthead .logo{font-size:15px;gap:8px}}
+
+/* Analyse d’une annonce */
+.work-panel{width:min(490px,94vw)}
+.vt-verdict{background:#f4f2ff;border:1px solid #e8e4fc;border-radius:16px;padding:16px;margin:16px 0 10px}
+.vt-verdict>b{color:#44349a;font-size:16px;margin-right:10px}
+.vt-verdict>span{display:inline-block;font-size:13px;color:#53516c}
+.vt-verdict .work-numbers{margin:12px 0;background:white;gap:12px;padding:12px;font-size:12px}
+.vt-verdict strong{font-size:16px;margin-top:3px}
+.vt-verdict p{font-weight:620;margin:8px 0 2px}
+.work-analysis .work-fold{border-bottom:1px solid var(--line);padding-bottom:6px;margin:8px 0}
+.work-analysis small{font-size:13px;line-height:1.55}
+.vt-whatif output{display:block;color:var(--ink);font-weight:600;margin:8px 0}
+.vt-whatif .work-tools label{flex:1;min-width:125px}
+.vt-whatif .work-tools input[type=number]{width:100%;font-size:16px}
+@media(max-width:480px){.work-analysis{padding:16px}.vt-verdict{padding:12px}.vt-verdict .work-numbers{gap:9px;padding:9px}.vt-verdict strong{font-size:14px}}
