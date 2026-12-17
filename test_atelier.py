@@ -77,6 +77,75 @@ class Atelier(unittest.TestCase):
         self.assertEqual(P.history(rows[:4])["acme"][2],0)
         self.assertAlmostEqual(P.history(rows)["acme"][2],.2)
 
+    def test_exact_cap(self):
+        for price in (1250,1700,2750,13000,15999,150000):
+            for shipping in (0,3.55,9.99):
+                for pct in (25,33.33,55,100):
+                    cfg={"niche_livraison_eur":shipping,"alerte_marge_min_pct":pct}
+                    total,offer=P.ceilings(price,cfg)
+                    if offer:
+                        self.assertLessEqual(P.cost(dict(price=offer/100,currency="EUR"),cfg),total)
+                        self.assertGreaterEqual(price-total,1500)
+                        self.assertGreaterEqual((price-total)*10000,total*round(pct*100))
+                    self.assertGreater(P.cost(dict(price=(offer+1)/100,currency="EUR"),cfg),total)
+                    if total:
+                        self.assertTrue(price-total-1<1500 or (price-total-1)*10000<(total+1)*round(pct*100))
+
+    def test_specific_comparables(self):
+        from datetime import date
+        import estimation_revente as E
+        item=dict(id=999,title="Veste Barbour Beaufort",brand="Barbour",size="M",catalog_id=1,
+                  condition="Bon état",seller_id=99,status="active",currency="EUR")
+        sales=[dict(item,id=i,price=130,seller_id=i,sold_at=date.today().isoformat()) for i in range(1,11)]
+        for sale,change in zip(sales,[dict(size="XS"),dict(title="Barbour Bedale"),dict(seller_id=99),
+                                      dict(title="Veste Barbour Beaufort trouée"),dict(condition="Neuf"),
+                                      dict(currency="GBP")]):
+            sale.update(change)
+        model,selected=E.precision(item,sales+sales,date.today())
+        self.assertEqual(model,"beaufort")
+        self.assertEqual(len(selected),4)
+        report,_=P.adjusted(item,sales,P.stock_report([]),6500,False,date.today(),{},{},{})
+        report.update(price=6000)
+        P.decision(report,{})
+        self.assertIsNone(report["max_price"])
+        self.assertEqual(report["action"],"À vérifier")
+
+    def test_model_calibration(self):
+        from datetime import date
+        import estimation_revente as E
+        today=date.today()
+        rows=[dict(status="vendu",brand="Barbour",sold_at=today.isoformat(),name="Barbour Beaufort",
+                   forecast=10000,sale_price=p) for p in (80,80,80,90,120)]
+        rows.extend(dict(rows[0],name="Barbour Bedale",sale_price=100) for _ in range(8))
+        data=E.calibration(rows,today)
+        self.assertEqual(data["barbour","beaufort"]["error"],2000)
+        self.assertAlmostEqual(data["barbour","beaufort"]["bias"],-.20)
+        self.assertEqual(data["barbour",""]["bias"],0)
+
+    def test_seasonal_and_time(self):
+        from datetime import timedelta
+        import estimation_revente as E
+        import filtres
+        cat=int(next(k for k,path in filtres.CATALOGUE if len(path)>2 and path[0]=="Hommes" and 'vestes' in path[-1].lower()))
+        now=tracker.now()
+        item=dict(id=999,title="Veste Barbour Beaufort",brand="Barbour",size="M",catalog_id=cat,
+                  condition="Bon état",seller_id=999)
+        cache={}
+        self.assertIsNone(E.seasonal(self.con,item,now.date(),"beaufort",cache))
+        sales=[]
+        for i in range(24):
+            sold=now-timedelta(days=365+90*(i//8-1))
+            stamp=tracker.iso(sold)
+            sales.append(dict(id=i+1,sold_at=stamp))
+            self.con.execute("""INSERT INTO items(id,tracker,domain,brand,title,size,condition,catalog_id,
+                price,currency,first_seen,sold_at,status,seller_id)
+                VALUES(?,'test','vinted.fr','Barbour','Veste Barbour Beaufort','M','Bon état',?,
+                ?,'EUR',?,?,'sold',?)""",(i+1,cat,120 if i//8==1 else 100,
+                tracker.iso(sold-timedelta(days=i+1)),stamp,i+1))
+        self.assertEqual(E.seasonal(self.con,item,now.date(),"beaufort",{}),dict(delta=20,n=24))
+        self.assertIsNone(E.elapsed(self.con,sales[:4]))
+        self.assertEqual(E.elapsed(self.con,sales[:9]),dict(n=9,low=3,high=7,middle=5))
+
     def test_stream(self):
         import filtres
         cat = next(k for k,path in filtres.CATALOGUE if len(path)>2 and path[0]=="Hommes" and 'vestes' in path[-1].lower())
@@ -93,6 +162,12 @@ class Atelier(unittest.TestCase):
         self.assertFalse(P.opportunities(self.con,{},5000)[0])
         self.assertFalse(P.opportunities(self.con,{"alerte_marge_min_eur":120})[0])
         import atelier
+        listing=P.stream(self.con,{})[0]
+        self.assertEqual(listing["model"],"beaufort")
+        self.assertEqual(listing["max_total"],10640)
+        self.assertEqual(listing["confidence"],"Modérée")
+        self.assertIn("dépasse",atelier.query(self.con,{},"Et à 120 € ?",10)["message"])
+        self.assertIn("Plafond",atelier.query(self.con,{},"Quel prix maximum ?",10)["message"])
         view=atelier.brands(self.con,{},{"q":"barbour","tri":"hausse"})
         self.assertIn("9 vs 0",view)
         self.assertIn("Peu de recul",view)
