@@ -1,5 +1,11 @@
 """Lancement facultatif : python3 lancer_copilote.py à la place de python3 server.py."""
 import json
+import time
+import math
+from urllib.parse import parse_qs
+import hashlib
+import atelier
+import pilotage
 
 import copilot
 import server
@@ -24,32 +30,86 @@ class CopilotHandler(server.Handler):
     def do_GET(self):
         if not self.local():
             return self.send_json({"error": "Hôte non autorisé"}, 403)
-        if self.path != "/securite":
+        path,q = atelier.view(self.path)
+        if path in ("/atelier.css", "/atelier.js"):
+            data = (atelier.ROOT / path[1:]).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", ("text/css" if path.endswith("css") else "text/javascript")+"; charset=utf-8")
+            self.send_header("Content-Length",str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if path not in ("/opportunities/marques","/securite","/","/feed","/atelier/flux","/t","/settings","/purchase"):
             return super().do_GET()
         con = server.T.db()
         try:
-            body = centre.page(con, server.T.load_config())
-            self.send_html(server.layout(con, "__guard", "Centre de sécurité", body))
+            cfg = server.T.load_config()
+            if path=="/atelier/flux":
+                from live import STATE, feed_revision
+                if q.get("alertes")=="1":
+                    STATE["browser_notif_at"]=time.time()
+                latest = con.execute("SELECT MAX(live_seq) FROM items WHERE live_seen=1").fetchone()[0]
+                stamp = (feed_revision, latest, int(time.time()//45), cfg.get("niche_livraison_eur"),
+                         cfg.get("frais_protection_pct"), cfg.get("frais_protection_fixe"),
+                         cfg.get("alerte_marge_min_eur"), cfg.get("alerte_marge_min_pct"))
+                version = hashlib.sha256(repr(stamp).encode()).hexdigest()[:20]
+                response = dict(version=version, status=server.live_status(), notify=bool(cfg.get("notifications",True)))
+                if version!=q.get("version"):
+                    response["rows"]=pilotage.stream(con,cfg)
+                return self.send_json(response)
+            if path=="/t":
+                content = atelier.filter_detail(con,cfg,q.get("name",""))
+                if not content:
+                    return self.redirect("/filters")
+            else:
+                if path=="/securite":
+                    key,title,body="__guard","Centre de sécurité",centre.page(con,cfg)
+                elif path=="/opportunities/marques":
+                    key,title,body="__market","Explorer",atelier.brands(con,cfg,q)
+                elif path=="/feed":
+                    key,title,body="__feed","Flux direct",atelier.feed(cfg)
+                elif path=="/purchase":
+                    import ui_achat
+                    key,title,body="__purchase","Auto Buy",ui_achat.page_purchase(con,cfg,q)
+                elif path=="/settings":
+                    key,title,body="__settings","Réglages",atelier.preferences(con,cfg)
+                else:
+                    key,title,body="__home","Accueil",atelier.home(con,cfg)
+                content=server.layout(con,key,title,body)
+            if q.get("msg"):
+                content=content.replace("<main>",'<main><div class="msg">'+atelier.e(q["msg"])+'</div>',1)
+            self.send_html(content)
         finally:
             con.close()
 
     def send_html(self, body, code=200):
         if code == 200 and "</body>" in body:
-            marker = 'href="/purchase"><span class="t">'
-            if marker in body:
-                pos = body.rfind("<a ",0,body.index(marker))
-                if pos >= 0:
-                    body = body[:pos] + '<a class="nav" href="/securite"><span class="t">Centre de sécurité</span></a>' + body[pos:]
-            head, _, tail = body.rpartition("</body>")
-            body = head + copilot.WIDGET + "</body>" + tail
+            body=atelier.decorate(body,self.path)
         return super().send_html(body, code)
 
     def do_POST(self):
         if not self.local():
             return self.send_json({"error": "Hôte non autorisé"}, 403)
-        if self.path in ("/securite/stop", "/api/copilot") or self.path.startswith("/purchase/"):
+        if self.path.startswith(("/securite/", "/atelier/", "/purchase/", "/filters/", "/carnet/")) or self.path == "/api/copilot":
             if self.headers.get_all("Origin", []) != ["http://" + self.headers["Host"]]:
                 return self.send_json({"error": "Origine refusée"}, 403)
+        if self.path == "/atelier/preferences":
+            try:
+                n=int(self.headers.get("Content-Length","0"))
+                if not 0<n<=2048:
+                    raise ValueError()
+                data=parse_qs(self.rfile.read(n).decode(),max_num_fields=6)
+                settings={}
+                for key,minimum in (("niche_livraison_eur",0),("frais_protection_pct",0),("frais_protection_fixe",0),
+                                    ("alerte_marge_min_eur",15),("alerte_marge_min_pct",25)):
+                    value=float(data[key][0])
+                    if not math.isfinite(value) or not minimum<=value<=(100 if key.endswith("pct") else 10000):
+                        raise ValueError()
+                    settings[key]=round(value,2)
+            except (KeyError,ValueError):
+                return self.redirect("/settings","Vérifie les montants.","err")
+            server.T.save_config(settings)
+            return self.redirect("/settings","Préférences enregistrées")
         if self.path in ("/securite/stop", "/purchase/toggle"):
             con = server.T.db()
             try:
@@ -79,7 +139,7 @@ class CopilotHandler(server.Handler):
             return self.send_json({"error": "Question invalide"}, 400)
         con = server.T.db()
         try:
-            result = copilot.insights(con, question, server.T.load_config())
+            result = atelier.query(con,server.T.load_config(),question,payload.get("article"))
             if result is None:
                 result = copilot.answer(con, question, str(payload.get("topic", "")), str(payload.get("period", "")))
             return self.send_json(result)
