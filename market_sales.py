@@ -164,7 +164,8 @@ def pieces(con, cfg, mine, big, *, seller=None, brand="", days=30, groups=None):
                    type=kind, detail=model, buy=cap or None, price=mid, floor=floor,
                    high=high, sold=len(sample), sellers=len(sellers), recent=sum(s["sold_at"]>=recent for s in sample),
                    latest=sample[0]["sold_at"], diverse=diverse, stable=stable,
-                   examples=sample[:6], vendors=list(sellers)[:6], own=sellers[seller] if seller else 0)
+                   examples=sample[:6], vendors=list(sellers)[:6], own=sellers[seller] if seller else 0,
+                   catalogs=N.catalogs([dict(s, status="sold") for s in sample]) or list(N.kind_catalogs(kind, sex)))
         row["create"], row["vinted"] = N.links(row)
         out.append(row)
     # La fiabilité du prix précède le volume. Une marque ne monopolise pas la sélection.

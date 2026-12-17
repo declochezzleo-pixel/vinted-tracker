@@ -158,7 +158,7 @@ def page_categories(con, cfg, rows, q, counts, days, niches=None):
 <td><a class="btn" href="{esc(link)}">Voir</a></td></tr>""")
     table = ("<div class='table-scroll'><table class='otable'><thead><tr><th class='n'>Rang</th><th>Catégorie</th><th>Dernières ventes</th>"
              "<th class='n'>Vendues en 48 h</th><th class='n'>Vendues en 7 j</th><th class='n'>Ventes repérées</th>"
-             "<th class='n'>Prix vendu médian</th><th class='n'>Délai médian</th><th>Marques de niche</th><th></th></tr></thead><tbody>"
+             "<th class='n'>Prix médian avant vente</th><th class='n'>Délai médian</th><th>Marques de niche</th><th></th></tr></thead><tbody>"
              + "".join(trs) + "</tbody></table></div>") if rows else \
         '<div class="empty">Pas encore assez de données. Les premières vérifications arrivent 48 h après le passage de l\'exploration.</div>'
     return CSS + head("Catégories", "Les types de vêtements qui se vendent le mieux : vitesse, volume et prix.") + kpis + form + f"""
@@ -203,17 +203,14 @@ def page_category(con, cfg, row, days, niches=(), others=()):
   <div class="kpi hl"><span>Vendues en 48 h</span><b>{pct(row['rate'])}</b><small>{row['sold48']} sur {row['sample']} annonces vérifiées</small></div>
   <div class="kpi"><span>Vendues en 7 jours</span><b>{pct(row['rate7'])}</b><small>{row['sample7']} annonces suivies 7 jours</small></div>
   <div class="kpi"><span>Ventes repérées</span><b>{row['sales']}</b><small>{num(row['per_day'])} par jour sur {days} jours</small></div>
-  <div class="kpi"><span>Prix vendu médian</span><b>{eur(row['price'])}</b><small>prix demandé médian {eur(row['asked'])}</small></div>
+  <div class="kpi"><span>Prix médian avant vente</span><b>{eur(row['price'])}</b><small>prix demandé médian {eur(row['asked'])}</small></div>
   <div class="kpi"><span>Délai médian</span><b>{days_txt(row['delay'])}</b><small>de la mise en ligne à la vente</small></div></div>"""
     return CSS + f"""<div class="top"><div><p class="crumb"><a href="/opportunities/categories?jours={days}">← Catégories</a></p>
 <h1>{esc(title)}</h1><p class="sub">Ce qui se vend dans cette catégorie sur les {days} derniers jours.</p></div>
 <div class="tactions"><a class="btn" href="{esc(search)}" target="_blank" rel="noopener">Voir sur Vinted</a>
 <a class="btn pri" href="/filters/new?{urlencode({'discover': row['kind']})}">+ Créer un filtre</a></div></div>{kpis}
-<div class="mk-grid"><section class="card"><h2>Marques de niche dans cette catégorie</h2>
-<p class="h2s">Celles de la page Marques de niche qui se vendent ici.</p>{niche_rows}</section>
-<section class="card"><h2>Autres marques peu connues qui se vendent ici</h2>
-<p class="h2s">Ni grand public, ni dans tes filtres, ni déjà en Marques de niche. « Analyser » les fait passer en priorité dans
-l'analyse des niches.</p>{other_rows}</section></div>
+<section class="card"><h2>Marques à découvrir</h2>
+<p class="h2s">Pièces observées et autres pistes à vérifier.</p>{niche_rows}{other_rows}</section>
 <div class="mk-grid"><section class="card"><h2>Marques les plus vendues</h2>{brand_rows}</section>
 <section class="card"><h2>Modèles qui se vendent</h2><p class="h2s">Mots du titre qui reviennent dans au moins 2 ventes d'une marque.</p>{model_rows}</section></div>
 <section class="card"><h2>Dernières ventes</h2>{photos(ph) if ph else '<p class="mk-wait">Aucune vente repérée.</p>'}</section>

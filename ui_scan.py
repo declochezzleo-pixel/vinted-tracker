@@ -255,7 +255,7 @@ def page_scan(con, cfg, row, tab, reposts, st, ov, niches_, models_, fav_scan, f
   <p class="sub">{st['n']} annonces analysées · {esc(period_txt)} · {status_badge}</p>
   <div class="cpills">{criteria_pills(con, c)}</div></div>
   <div class="tactions"><a class="btn pri" href="/filters/new">+ Créer un filtre</a></div></div>{actions}
-<div class="stabs">{tabs((("overview", "Overview", q(tab="overview")), ("niche", "Niche", q(tab="niche")), ("modeles", "Modèles", q(tab="modeles"))), tab)}
+<div class="stabs">{tabs((("overview", "Synthèse", q(tab="overview")), ("niche", "Niche", q(tab="niche")), ("modeles", "Modèles", q(tab="modeles"))), tab)}
   <label class="swl small"><span class="switch"><input type="checkbox" id="reposts" {"checked" if reposts else ""}
   onchange="location.href=this.checked?'{q(reposts='1')}':'{'/opportunities/scan/view?' + urlencode({'name': name, 'tab': tab})}'"><span class="slider"></span></span>
   <span><b>Inclure les republications</b><small>même vendeur, même titre : comptées une fois sinon</small></span></label></div>"""
@@ -372,11 +372,15 @@ def models_tab(con, cfg, row, models_, niches_, fav_keys):
 # ================================================================ Top Vendeurs
 
 def seller_tabs(active):
-    return tabs((("selection", "Découverte", "/opportunities/sellers"),
-                 ("pieces", "Pièces vendues", "/opportunities/sellers?vue=pieces"),
-                 ("catalogue", "Profils à vérifier", "/opportunities/sellers?vue=catalogue"),
-                 ("ventes", "Ventes observées", "/opportunities/sellers?vue=ventes"),
-                 ("rythme", "Rythme des profils", "/opportunities/sellers?vue=rythme")), active)
+    if active=="pieces":
+        return ""
+    return (tabs((("selection","Découverte","/opportunities/sellers"),
+                 ("pieces","Pièces vendues","/opportunities/sellers?vue=pieces")),active)
+        + '<details class="work-fold" '+("open" if active!="selection" else "")+'><summary>Mesures détaillées</summary>'
+        + tabs((("ventes","Ventes observées","/opportunities/sellers?vue=ventes"),
+                ("rythme","Rythme des ventes","/opportunities/sellers?vue=rythme"),
+                ("catalogue","Vérifications en cours","/opportunities/sellers?vue=catalogue")),active)
+        + '<a href="/opportunities/traces">Vendeurs suivis</a></details>')
 
 
 def page_sellers(con, cfg, rows, total, q, cats_opts, brand_opts, traced):
@@ -447,16 +451,16 @@ def _page_seller(con, cfg, p, tab, fav_on):
     period = p["period"]
     q = lambda **kw: "/opportunities/seller?" + urlencode({"id": p["id"], "period": period, "tab": tab, **kw})
     per = "".join(f'<a class="{"on" if k == period else ""}" href="{esc(q(period=k))}">{esc(lab)}</a>' for k, (lab, _) in V.PERIODS.items())
-    trace_btn = ('<a class="btn" href="/opportunities/traces">Trace posée ✓</a>' if p["trace"] else
+    trace_btn = ('<a class="btn" href="/opportunities/traces">Suivi activé</a>' if p["trace"] else
                  f'<form method="post" action="/opportunities/traces/new"><input type="hidden" name="profile" value="{esc(p["url"])}">'
-                 f'<button class="btn pri" type="submit">Poser une trace</button></form>')
+                 f'<button class="btn pri" type="submit">Suivre ce vendeur</button></form>')
     top = f"""<div class="top"><div><p class="crumb"><a href="/opportunities/sellers">← Top Vendeurs</a></p>
 <h1><span class="av big">{esc(p['login'][:1].upper())}</span> {esc(p['login'])} {p['flag']}{' <span class="obadge pro">Pro</span>' if p['pro'] else ''}</h1>
 <p class="sub">Vendeur vu dans ta collecte · <a href="{esc(p['url'])}" target="_blank" rel="noopener">Voir sur Vinted ↗</a></p></div>
 <div class="tactions">{star('vendeur', str(p['id']), p['login'], fav_on, {'href': '/opportunities/seller?id=' + str(p['id'])})}{trace_btn}
 <a class="btn" href="/opportunities/sellers?vue=pieces&amp;vendeur={p['id']}">Comparer ses ventes</a>
 <a class="btn pri" href="/filters/new">+ Créer un filtre</a></div></div>
-<div class="stabs">{tabs((("overview", "Overview", q(tab="overview")), ("niche", "Niche", q(tab="niche")), ("flux", "Flux", q(tab="flux"))), tab)}
+<div class="stabs">{tabs((("overview", "Synthèse", q(tab="overview")), ("niche", "Niche", q(tab="niche")), ("flux", "Flux", q(tab="flux"))), tab)}
 <nav class="periods" aria-label="Période">{per}</nav></div>"""
     c, d = p["cur"], p["delta"]
     if tab == "niche":
@@ -482,6 +486,9 @@ def _page_seller(con, cfg, p, tab, fav_on):
     fast = p["fastest"]
     big = p["biggest"]
     g = p["growth"]
+    lead = p["top_brands"][0] if p["top_brands"] else None
+    if lead:
+        top += f'<div class="work-flags">Première marque observée · {esc(lead["name"])} · {lead["sales"]} vente(s). <a href="/opportunities/sellers?vue=pieces&amp;vendeur={p["id"]}">Voir les modèles comparables →</a></div>'
     return top + f"""<div class="kpis">
 <div class="kpi hl"><span>CA estimé</span><b>{eur(c['ca'])}</b><small>{delta_pct(d['ca'])} vs période précédente</small></div>
 <div class="kpi"><span>Ventes</span><b>{c['sales']}</b><small>{num(c['per_day'])}/jour · {delta_pct(d['sales'])}</small></div>
@@ -492,7 +499,7 @@ def _page_seller(con, cfg, p, tab, fav_on):
 {linechart({'CA estimé (€)': list(p['daily_ca'].values()), 'Publications (×10 €)': [x * 10 for x in p['daily_pub'].values()]}, labels, w=1100)}</section>
 <div class="two"><section class="card"><h2>Top marques</h2><p class="h2s">Ventes et CA estimé · déplie pour voir les catégories</p>{topblock(p['top_brands'], 'catégories de cette marque')}</section>
 <section class="card"><h2>Top catégories</h2><p class="h2s">Ventes et CA estimé · déplie pour voir les marques</p>{topblock(p['top_cats'], 'marques de cette catégorie')}</section></div>
-<div class="two"><section class="card"><h2>Analyse des publications</h2>{'' if p['trace'] else '<p class="warn">Pose une trace pour suivre ses publications : sans trace, seules les annonces vues par tes autres trackers sont comptées.</p>'}
+<details class="card"><summary>Publications et estimations détaillées</summary><div class="two"><section class="card"><h2>Analyse des publications</h2>{'' if p['trace'] else '<p class="warn">Pose une trace pour suivre ses publications : sans trace, seules les annonces vues par tes autres trackers sont comptées.</p>'}
 <div class="mstats"><div><b>{num(p['events_day'].get('nouvelle', 0))}</b><span>nouvelles annonces/jour</span></div>
 <div><b>{num(p['events_day'].get('baisse', 0))}</b><span>modifications de prix/jour</span></div>
 <div><b>{p['events'].get('republication', 0)}</b><span>republications</span></div></div></section>
@@ -501,14 +508,14 @@ def _page_seller(con, cfg, p, tab, fav_on):
 <div><b>{dur(p['fastest_days'])}</b><span>vente la plus rapide{(' · ' + esc(fast['brand'])) if fast else ''}</span></div>
 <div><b>{('+' + eur(g['gain'])) if g and g['gain'] > 0 else '—'}</b><span>plus forte croissance{(' · ' + esc(g['brand'])) if g and g['gain'] > 0 else ''}</span></div></div></section></div>
 <div class="two"><section class="card"><h2>CA par marque</h2>{linechart(p['brand_series'], labels, w=500)}</section>
-<section class="card"><h2>CA par catégorie</h2>{linechart(p['cat_series'], labels, w=500)}</section></div>"""
+<section class="card"><h2>CA par catégorie</h2>{linechart(p['cat_series'], labels, w=500)}</section></div></details>"""
 
 
 # ================================================================ Traces
 
 def page_traces(con, cfg, cards, err=""):
     form = f"""<form class="card tbar traceform" method="post" action="/opportunities/traces/new">
-<b>Poser une trace</b><input name="profile" placeholder="Login ou URL du profil Vinted (…/member/123456-login)" aria-label="Login ou URL du profil" required>
+<b>Suivre ce vendeur</b><input name="profile" placeholder="Login ou URL du profil Vinted (…/member/123456-login)" aria-label="Login ou URL du profil" required>
 <input name="tag" placeholder="Tag (facultatif)" maxlength="30" aria-label="Tag"><button class="btn pri" type="submit">Poser la trace</button></form>
 {f'<div class="msg err">{esc(err)}</div>' if err else ''}"""
     if not cards:
@@ -522,13 +529,30 @@ def page_traces(con, cfg, cards, err=""):
 <div class="trm"><b>{c['sold_24']}</b><span>ventes sur 24 h</span></div><div class="trp">{photos}</div>
 <div class="trf"><span>Créée le {date(c['created'])}</span><span>{c['changes']} changement(s) détecté(s) sur 7 j</span></div></a>""")
         grid = f'<div class="trgrid">{"".join(out)}</div>'
-    return head("Traces", "Suis un vendeur ou une niche dans le temps : ventes, nouvelles annonces, baisses de prix.") + form + grid + \
+    return head("Suivis", "Suis un vendeur ou une niche dans le temps : ventes, nouvelles annonces, baisses de prix.") + form + grid + \
         '<p class="foot">Trace de niche = un de tes filtres (sa fiche). Trace vendeur = son dressing public relu régulièrement, dans une file séparée qui ne ralentit pas le flux direct. Changements d\'une niche = nouvelles annonces sur 7 jours.</p>'
 
 
 # ================================================================ Favoris
 
 KIND_LABELS = {"scan": "Scan", "niche": "Niche", "modele": "Modèle", "vendeur": "Vendeur"}
+
+
+def favorite_trends(con):
+    """Deux périodes glissantes, une seule observation par annonce."""
+    from collections import defaultdict
+    counts = defaultdict(lambda: [0, 0])
+    rows = con.execute("""SELECT id,brand,seller_id,julianday('now')-julianday(MAX(sold_at)) AS age
+        FROM items WHERE status='sold' AND sold_at>=strftime('%Y-%m-%dT%H:%M:%SZ','now','-14 days')
+        GROUP BY id""")
+    for _, brand, seller, age in rows:
+        if age is None or not 0 <= age < 14:
+            continue
+        if brand:
+            counts[("marque",brand.strip().casefold())][int(age>=7)] += 1
+        if seller:
+            counts[("vendeur",str(seller))][int(age>=7)] += 1
+    return counts
 
 
 def page_favorites(con, cfg, favs, folders, current):
@@ -545,12 +569,30 @@ def page_favorites(con, cfg, favs, folders, current):
     shown = [f for f in favs if current is None or (f["folder"] or "") == current]
     opts = lambda cur: "".join(f'<option value="{esc(x)}" {"selected" if x == cur else ""}>{esc(x or "Sans dossier")}</option>' for x in [""] + folders)
     cards = []
+    from urllib.parse import urlsplit, parse_qs
+    counts = favorite_trends(con) if shown else {}
     for f in shown:
         data = json.loads(f["data"] or "{}")
+        href = data.get("href") or ""
+        if not href.startswith("/opportunities/") or "\\" in href:
+            href = "#"
+        target = urlsplit(href)
+        params = parse_qs(target.query)
+        change = ""
+        key = None
+        if target.path == "/opportunities/seller" and params.get("id"):
+            key = ("vendeur",params["id"][0])
+        elif target.path == "/opportunities/niches" and params.get("marque"):
+            key = ("marque",params["marque"][0].strip().casefold())
+        if key and key in counts:
+            recent, previous = counts[key]
+            change = f'<p>Sur 7 jours · {recent} ventes observées pour cette marque, contre {previous} les 7 jours précédents.</p>'
+            if key[0]=="vendeur":
+                change = change.replace("cette marque","ce vendeur")
         cards.append(f"""<div class="favc"><div class="favh"><span class="obadge niche">{esc(KIND_LABELS.get(f['kind'], f['kind']))}</span>
-<a href="{esc(data.get('href') or '#')}"><b>{esc(f['label'])}</b></a></div>
+<a href="{esc(href)}"><b>{esc(f['label'])}</b></a></div>
 <small class="foot">{esc(data.get('sub') or '')} · ajouté le {date(f['created_at'])}</small>
-<div class="favact"><form method="post" action="/opportunities/favorites/move"><input type="hidden" name="id" value="{f['id']}">
+{change}<div class="favact"><form method="post" action="/opportunities/favorites/move"><input type="hidden" name="id" value="{f['id']}">
 <select name="folder" onchange="this.form.submit()" aria-label="Dossier">{opts(f['folder'] or '')}</select></form>
 <form method="post" action="/opportunities/favorites/delete"><input type="hidden" name="id" value="{f['id']}"><button class="btn dan" type="submit">Retirer</button></form></div></div>""")
     grid = f'<div class="favgrid">{"".join(cards)}</div>' if cards else '<div class="empty">Aucun favori ici. Ajoute des scans, niches, modèles ou vendeurs avec ☆.</div>'

@@ -81,12 +81,13 @@ def menu(d):
                 f'{eur(d["reco"]["price"])}</button></form>')
     return f"""<details class="menu"><summary aria-label="Actions pour {esc(d['name'])}">⋯</summary><div class="mlist">
       <a href="/filters/edit?name={n}">Modifier</a>
+      <a href="/purchase?filtre={n}">Préparer une règle</a>
       <a href="/t?name={n}">Statistiques</a>
       <a href="{esc(d['url'])}" target="_blank" rel="noopener">Ouvrir sur Vinted ↗</a>
       <button type="button" data-copy="{esc(d['url'])}">Copier l'URL Vinted</button>
       <a href="/filters/export.json?name={n}" download>Exporter (JSON)</a>
       {reco}
-      <form method="post" action="/filters/sync">{hidden()}<button type="submit">Renvoyer aux bots</button></form>
+      <form method="post" action="/filters/sync">{hidden()}<button type="submit">Synchroniser les destinations</button></form>
       <form method="post" action="/filters/duplicate">{hidden()}<button type="submit">Dupliquer</button></form>
       <form method="post" action="/filters/delete" data-confirm="Supprimer « {esc(d['name'])} » et ses données ?">{hidden()}
       <button type="submit" class="dan">Supprimer</button></form></div></details>"""
@@ -101,7 +102,7 @@ def row_html(con, d):
     search = " ".join([d["name"], d["folder"], d["c"].get("search_text") or ""]).lower()
     return f"""<div class="frow{'' if d['active'] else ' inactive'}" data-name="{esc(d['name'])}" data-search="{esc(search)}"
       data-active="{1 if d['active'] else 0}" data-fallen="{d['fallen']['total']}" data-updated="{esc(d['updated'])}">
-      <div><label class="switch" title="Actif (collecte, direct et bots)"><input type="checkbox" data-toggle="active"
+      <div><label class="switch" title="Activer la collecte et les destinations configurées"><input type="checkbox" data-toggle="active"
         {'checked' if d['active'] else ''} aria-label="Activer {esc(d['name'])}"><span class="slider"></span></label></div>
       <div class="fname"><a href="/filters/edit?name={quote(d['name'])}">{esc(d['name'])}</a>
         {'<span class="badge-new">Nouveau</span>' if d['new'] else ''}</div>
@@ -190,9 +191,17 @@ def page_list(con, cfg):
     groups = {}
     for d in datas:
         groups.setdefault(d["folder"], []).append(d)
+    signatures = {}
+    overlap=[]
+    for d in datas:
+        fingerprint = F.url_from_criteria(d["c"])
+        if fingerprint in signatures:
+            overlap.append(esc(d["name"])+" et "+esc(signatures[fingerprint]))
+        signatures[fingerprint]=d["name"]
+    hint = ('<details class="work-flags"><summary>Recherches identiques · '+str(len(overlap))+'</summary>'+'<br>'.join(overlap)+'</details>') if overlap else ""
     order = sorted((g for g in groups if g), key=str.lower) + ([""] if "" in groups else [])
     head = ('<div class="frow fhead"><div>Actif</div><div>Nom</div><div>Critères</div><div class="num">Prix max</div>'
-            '<div class="num">Revente</div><div>Bots</div><div class="num" title="Annonces tombées sur 7 jours">7 jours</div>'
+            '<div class="num">Revente</div><div>Direct</div><div class="num" title="Annonces tombées sur 7 jours">7 jours</div>'
             '<div></div></div>')
     sections = []
     for g in order:
@@ -219,22 +228,22 @@ def page_list(con, cfg):
       <div style="margin-top:14px;display:flex;gap:8px;justify-content:center"><button class="btn" data-open-imp>Importer</button>
       <a class="btn pri" href="/filters/new">+ Nouveau filtre</a></div></div>"""
     body = f"""<div class="top"><div><h1>Filtres</h1>
-      <p class="sub">Tes recherches Vinted suivies, et les annonces tombées sur 7 jours.</p></div>
+      <p class="sub">Tes recherches Vinted suivies, et les annonces détectées sur 7 jours.</p></div>
       <div class="tactions">
       <button class="btn" type="button" data-open-imp>Importer</button>
       <a class="btn pri" href="/filters/new">+ Nouveau filtre</a></div></div>
     <div class="kpis">
       <div class="kpi"><span>Filtres actifs</span><b>{n_act}<small class="of"> / {len(datas)}</small></b><small>collecte, direct et bots</small></div>
-      <div class="kpi hl"><span>Tombées · 7 jours</span><b>{total_fallen}</b><small>{esc(prov)}</small></div>
+      <div class="kpi hl"><span>Annonces · 7 jours</span><b>{total_fallen}</b><small>{esc(prov)}</small></div>
       <div class="kpi"><span>Prix à ajuster</span><b>{recos}</b><small>d'après la revente constatée</small></div>
     </div>
-    <div class="ftools">
+    {hint}<div class="ftools">
       <div class="tabs" role="tablist">
         <button role="tab" data-tab="all" aria-selected="true">Tous <span>{len(datas)}</span></button>
         <button role="tab" data-tab="on" aria-selected="false">Actifs <span>{n_act}</span></button>
         <button role="tab" data-tab="off" aria-selected="false">Inactifs <span>{len(datas) - n_act}</span></button></div>
       <input id="fq" type="search" placeholder="Rechercher un filtre, un dossier, un mot-clé…" aria-label="Rechercher">
-      <select id="fsort" aria-label="Trier"><option value="fallen">Tombées 7 j ↓</option><option value="name">Nom A→Z</option>
+      <select id="fsort" aria-label="Trier"><option value="fallen">Annonces sur 7 j ↓</option><option value="name">Nom A→Z</option>
         <option value="updated">Modifiés récemment</option></select>
       <button class="btn" type="button" id="fexp">Tout replier</button>
       <details class="menu exp"><summary class="btn">Exporter ▾</summary><div class="mlist">
@@ -344,7 +353,8 @@ def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None, hea
     size_opts = "".join(f'<option value="{esc(n)} #{esc(i)}">' for i, n in F.suggestions(con, "size"))
     selected = [str(x) for x in c.get("catalog") or []]
     cat_labels = F.labels(con, "catalog")
-    cat_opts = [(i, cat_labels.get(i, "#"+i)) for i in selected]
+    tree = dict(F.CATALOGUE)
+    cat_opts = [(i, cat_labels.get(i) or (" › ".join(tree[i]) if i in tree else "#"+i)) for i in selected]
     catalog_json = json.dumps(F.CATALOGUE, ensure_ascii=False).replace("<", "\\u003c")
     pays = "".join(f'<option value="{d}" {"selected" if c.get("domain") == d else ""}>{esc(n)}</option>' for d, n in F.PAYS)
 
@@ -365,7 +375,7 @@ def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None, hea
         coef = min(4.0, max(1.5, float(coef)))
     except (TypeError, ValueError):
         coef = 2.0
-    fees = {"pct": float(cfg.get("frais_protection_pct", 5)), "fix": float(cfg.get("frais_protection_fixe", 0.7)), "coef": coef}
+    fees = {"shipping":float(cfg.get("niche_livraison_eur",0)), "pct": float(cfg.get("frais_protection_pct", 5)), "fix": float(cfg.get("frais_protection_fixe", 0.7)), "coef": coef}
     reco_html = ""
     if row:
         r = F.recommend(con, cfg, row)
@@ -394,21 +404,21 @@ def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None, hea
       <input type="hidden" name="has_catalog" value="1"><input type="hidden" name="has_brand" value="1">
       <input type="hidden" name="has_status" value="1"><input type="hidden" name="has_size" value="1">
       <input type="hidden" name="has_color" value="1">
-      <div class="step"><span>1</span>Importer une recherche Vinted <em>(optionnel)</em></div>
+      <details class="work-fold"><summary>Importer une recherche Vinted</summary>
       <div class="improw"><input id="impurl" placeholder="Colle l'URL d'une page de résultats Vinted" inputmode="url">
         <button class="btn" type="button" id="impbtn">Importer</button></div>
       <p class="h2s" id="impmsg">Remplit les champs ci-dessous ; les critères avancés de l'URL (sous-catégorie, matière…) sont conservés.</p>
-      <div class="step"><span>2</span>Identité</div>
+      </details><div class="step">Recherche</div>
       <div class="filter-form-grid">
         <div><label for="fn">Nom</label><input id="fn" name="name" value="{esc(data['name'])}" maxlength="60" required placeholder="ex. Carhartt Detroit"></div>
         <div><label for="fd">Dossier</label><input id="fd" name="folder" value="{esc(data['folder'])}" list="folders" maxlength="40" placeholder="ex. Workwear">
           <datalist id="folders">{folder_opts}</datalist></div>
       </div>
-      <div class="swgrid">
+      <details class="work-fold" id="delivery"><summary>Activation et diffusion</summary><div class="swgrid">
         {sw('active', 'Actif', data['active'], 'collecte, direct et bots')}
         {sw('live', 'Flux direct local', data.get('live', True), 'notifications de cet outil')}
       </div>
-      <div class="step"><span>3</span>Critères</div>
+      </details><div class="step">Critères</div>
       <label for="fs">Mots-clés</label><input id="fs" name="search_text" value="{esc(c.get('search_text') or '')}" placeholder="ex. veste detroit">
       <style>#cat-picker{{border:1px solid #cbd1de;border-radius:10px;padding:10px 12px}}#cat-picker summary{{cursor:pointer;font-weight:600}}#cat-levels{{max-height:230px;overflow:auto}}#cat-levels .cat-row{{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #eee;gap:6px;padding:3px 0}}#cat-levels label{{display:flex;align-items:center;gap:8px;margin:0;flex:1;padding:5px}}#cat-picker input[type=checkbox]{{width:auto;margin:0}}#cat-picks{{display:flex;gap:5px;flex-wrap:wrap;margin:6px 0}}#cat-picks button{{border:0;border-radius:16px;background:#eeedff;color:#403783;padding:5px 10px;cursor:pointer}}#cat-back{{margin:5px 0}}</style>
       <label>Catégories</label><div id="cat-picks">{_picks('catalog',cat_opts,selected)}</div>
@@ -424,14 +434,15 @@ def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None, hea
       <label for="st">Tailles</label>
       <div class="tagbox" data-name="size">{_tags(con, 'size', c.get('size') or [], meta)}
         <input id="st" list="sizes" placeholder="{'Tape une taille…' if size_opts else 'Importe une URL Vinted pour récupérer les tailles'}"><datalist id="sizes">{size_opts}</datalist></div>
+      <div><label for="fmax">Prix affiché maximum (€ hors frais)</label><input id="fmax" name="price_to" inputmode="decimal"
+           value="{'' if c.get('price_to') is None else f"{c['price_to']:g}"}" placeholder="ex. 60"></div>
+      <details class="work-fold" {'open' if c.get('color') or c.get('price_from') or c.get('domain') not in (None,'www.vinted.fr') else ''}><summary>Couleurs, pays et prix minimum</summary>
       <label>Couleurs</label><div class="picks">{_picks('color', F.COULEURS, [str(x) for x in c.get('color') or []])}</div>
       <div class="filter-form-grid">
         <div><label for="fp">Pays (site Vinted)</label><select id="fp" name="domain">{pays}</select></div>
         <div class="prices"><div><label for="fmin">Prix min (€)</label><input id="fmin" name="price_from" inputmode="decimal"
           value="{'' if c.get('price_from') is None else f"{c['price_from']:g}"}"></div>
-          <div><label for="fmax">Prix max (€)</label><input id="fmax" name="price_to" inputmode="decimal"
-          value="{'' if c.get('price_to') is None else f"{c['price_to']:g}"}" placeholder="ex. 60"></div></div>
-      </div>
+        </div></div></details>
       <div class="formact"><button class="btn pri" type="submit">{'Enregistrer' if editing else 'Créer le filtre'}</button>
         <a class="btn" href="/filters">Annuler</a></div>
     </form>
@@ -439,9 +450,9 @@ def page_form(con, cfg, data=None, editing=None, errors=None, warnings=None, hea
       <div id="pv"><p class="h2s">Ce filtre suivra… (l'aperçu se met à jour pendant la saisie)</p></div>
       <div class="pvnow" id="pvnow" hidden></div>
       <div class="objbox" id="objbox" hidden><div class="ob"><span>Ton objectif <b id="objv">x{coef:g}</b></span>
-        <span>Prix d'achat max conseillé <b id="objp">—</b></span></div>
+        <span>Prix affiché max conseillé <b id="objp">—</b></span></div>
         <input type="range" id="objc" min="1.5" max="4" step="0.1" value="{coef:g}" aria-label="Coefficient de revente visé">
-        <p class="h2s" id="objw">Revente médiane de la niche ÷ objectif, frais de protection acheteur déduits.</p>
+        <p class="h2s" id="objw">Revente médiane de la niche ÷ objectif, protection et livraison estimées déduites.</p>
         <button class="btn" type="button" id="objapply">Appliquer au prix max</button></div>
       <script type="application/json" id="fees">{json.dumps(fees)}</script>
       {reco_html}
@@ -508,7 +519,17 @@ $$('.tagbox').forEach(box=>{const inp=box.querySelector('input');sync(box);
   if(ev.key==='Backspace'&&!inp.value){const l=box.querySelectorAll('.tag');if(l.length){l[l.length-1].remove();sync(box);}}});
  inp.addEventListener('change',()=>{if(/#\d+$/.test(inp.value)){addTag(box,inp.value);inp.value='';}});
  inp.addEventListener('blur',()=>{if(inp.value.trim()){addTag(box,inp.value);inp.value='';}});});
+let autoName=!$('#fn').value;
+$('#fn').addEventListener('input',()=>{autoName=!$('#fn').value});
+function suggestName(){
+ if(!autoName)return;
+ const tags=[...f.querySelectorAll('.tagbox .tag')].map(t=>t.dataset.v.split(' #')[0]).slice(0,4);
+ const parts=[...tags,$('#fs').value.trim(),$('#fmax').value?$('#fmax').value+' €':''].filter(Boolean);
+ if(tags.length||$('#fs').value.trim())$('#fn').value=parts.join(' · ').slice(0,60);
+}
+f.addEventListener('submit',suggestName,true);
 async function preview(){
+ suggestName();
  previewRequest?.abort();
  const request=previewRequest=new AbortController();
  try{const response=await fetch('/api/filters/preview',{method:'POST',body:new URLSearchParams(new FormData(f)),signal:request.signal});
@@ -533,7 +554,7 @@ async function preview(){
  resale=n.median_sold??null;objDraw();}catch(_){if(!request.signal.aborted){pv.textContent='Aperçu indisponible. Modifie un critère pour réessayer.';$('#pvnow').hidden=true;resale=null;objDraw();}}}
 let resale=null;const fees=JSON.parse($('#fees').textContent),ls=parseFloat(localStorage.getItem('vt-objectif'));
 if(ls>=1.5&&ls<=4)$('#objc').value=ls;
-function objBuy(){const k=parseFloat($('#objc').value);if(!resale)return null;const p=Math.floor((resale/k-fees.fix)/(1+fees.pct/100));return p>0?p:null;}
+function objBuy(){const k=parseFloat($('#objc').value);if(!resale)return null;const p=Math.floor((resale/k-fees.fix-fees.shipping)/(1+fees.pct/100));return p>0?p:null;}
 function objDraw(){const k=parseFloat($('#objc').value);$('#objv').textContent='x'+String(k).replace('.',',');$('#objbox').hidden=!resale;
  const p=objBuy();$('#objp').textContent=p==null?'—':p+' €';$('#objapply').disabled=p==null;
  $('#objw').textContent=resale?`Revente médiane ${Math.round(resale)} € ÷ ${String(k).replace('.',',')}, frais de protection acheteur déduits (${String(fees.pct).replace('.',',')} % + ${fees.fix.toFixed(2).replace('.',',')} €).`:'';}
@@ -660,4 +681,3 @@ margin-bottom:6px;cursor:text}
 .frow>div:nth-child(5){grid-area:r;text-align:left}.frow>div:nth-child(6){grid-area:b;justify-self:end}.frow>div:nth-child(7){grid-area:f}
 .frow>div:nth-child(8){grid-area:m}.newgrid.wide{grid-template-columns:1fr}.swgrid{grid-template-columns:1fr}.top{flex-direction:column}.tactions{justify-content:flex-start}}
 """
-

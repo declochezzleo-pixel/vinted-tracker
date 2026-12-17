@@ -198,7 +198,12 @@ class Tables(unittest.TestCase):
             self.assertIn(k, b)
         self.assertEqual(b["stage"], "confirmed")
         self.assertEqual(b["buy"], 27)
-        self.assertIn("niche_catalog=5", b["create"])
+        # Les vraies catégories Vinted du type de pièce, dans le bon rayon, plutôt que tout le rayon Hommes.
+        import filtres as F
+        from urllib.parse import parse_qs, urlsplit
+        cats = parse_qs(urlsplit(b["create"]).query)["niche_catalog"][0].split(",")
+        tree = dict(F.CATALOGUE)
+        self.assertTrue(cats and all(tree[c][0] == "Hommes" and len(tree[c]) > 2 for c in cats), cats)
         self.assertIn("niche_max=27", b["create"])
 
 
