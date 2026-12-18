@@ -140,8 +140,8 @@ class CopilotHandler(server.Handler):
             return self.send_json({"error": "Question invalide"}, 400)
         con = server.T.db()
         try:
-            import coach
-            result = coach.respond(con, server.T.load_config(), payload)
+            import ia_locale
+            result = ia_locale.respond(con, server.T.load_config(), payload)
             return self.send_json(result)
         finally:
             con.close()
