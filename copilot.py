@@ -193,6 +193,10 @@ WIDGET = r"""
  form{border:1px solid #dcd9ed;margin:10px 15px 0;border-radius:15px;padding:6px 6px 6px 12px}
  form:focus-within{border-color:var(--purple);box-shadow:0 0 0 3px #efedfc}
  input{flex:1;min-width:0;outline:none}form button{width:36px;height:36px;border-radius:11px;background:var(--purple);color:white;font-size:21px}
+ #mic{flex:none;color:var(--purple);background:#f1effd;display:grid;place-items:center}
+ #mic[aria-pressed=true]{color:white;background:#b82747}
+ .option{display:inline-block;background:white;color:#41388c;border:1px solid #d5d1f6;border-radius:10px;padding:8px 11px;font-size:13px;font-weight:600;margin:8px 5px 0 0}
+ .option:disabled{display:none}
  button:disabled{opacity:.55;cursor:wait}footer{text-align:center;color:#616c82;padding:9px 0 12px;font-size:11px}
  @media(max-width:640px){:host{right:14px;bottom:calc(76px + env(safe-area-inset-bottom))}section{height:min(540px,calc(100dvh - 100px - env(safe-area-inset-bottom)))}input{font-size:16px}#launch{width:52px;height:52px}}
  @media(max-width:650px){:host{bottom:calc(10px + env(safe-area-inset-bottom));right:14px}section{margin-bottom:62px}#tip{display:none}}
@@ -204,18 +208,18 @@ WIDGET = r"""
  <section hidden role="dialog" aria-label="Copilote du tracker">
  <header><span class="face">${avatar}</span><div><b>Copilote</b><small>Analyse locale</small></div><button id="fresh" class="close" aria-label="Nouvelle conversation" title="Nouvelle conversation">↺</button><button id="close" class="close" aria-label="Fermer">×</button></header>
  <div id="log" role="log" aria-live="polite">
- <h3>On regarde quoi ensemble ?</h3><p>Je peux analyser ton carnet de revente et repérer les bonnes affaires du flux.</p>
+ <h3>On regarde quoi ensemble ?</h3><p>Parle-moi de tes ventes ou demande-moi de chercher une pièce, préparer un filtre ou ajouter un article au carnet.</p>
  <div id="choices"></div>
  </div>
- <form><input aria-label="Ta question" placeholder="Pose une question…" maxlength="300" required autocomplete="off"><button aria-label="Envoyer">↑</button></form>
- <footer>Lecture seule · Données du tracker</footer>
+ <form><button type="button" id="mic" aria-label="Dicter une demande" aria-pressed="false" title="Dicter en français"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M9 22h6"/></svg></button><input aria-label="Ta question" placeholder="Pose une question…" maxlength="300" required autocomplete="off"><button type="submit" id="send" aria-label="Envoyer">↑</button></form>
+ <footer>Micro local · Aucun achat automatique par le chat</footer>
  </section>`
  const $=s=>root.querySelector(s), panel=$('section'), log=$('#log'), input=$('input');
  let topic='',period='',context={},busy=false;
  const initial='Analyse locale';
  $('#fresh').onclick=()=>{
    if(busy)return;
-   topic=period='';context={};article=null;
+   voiceStop();topic=period='';context={};article=null;
    log.querySelectorAll('article').forEach(el=>el.remove());
    $('header small').textContent=initial;
    input.value='';input.placeholder='Pose une question…';input.focus();
@@ -241,7 +245,7 @@ WIDGET = r"""
    input.placeholder='Ça vaut le coup à 75 € ?';
  });
  $('#launch').onclick=$('#ask').onclick=()=>{try{localStorage.setItem('vt-tip-off','1')}catch{}$('#tip').hidden=$('#launch').hidden=true;panel.hidden=false;input.focus()};
- $('#close').onclick=()=>{article=null;input.placeholder="Pose une question…";panel.hidden=true;$('#launch').hidden=false;$('#launch').focus()};
+ $('#close').onclick=()=>{voiceStop();article=null;input.placeholder="Pose une question…";panel.hidden=true;$('#launch').hidden=false;$('#launch').focus()};
  root.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Escape'&&!panel.hidden)$('#close').click()});
  function bubble(text,mine=false){
    const el=document.createElement('article');el.textContent=text;if(mine)el.className='mine';
@@ -249,7 +253,9 @@ WIDGET = r"""
  }
  async function ask(question){
    if(busy||!question.trim())return;
-   busy=true;$('#fresh').disabled=$('form button').disabled=true;
+   voiceStop();
+   log.querySelectorAll('.option').forEach(el=>el.disabled=true);
+   busy=true;mic.disabled=$('#fresh').disabled=$('#send').disabled=true;
    bubble(question,true);const box=bubble('Analyse en cours…');
    try{
      const r=await fetch('/api/copilot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question,topic,period,article,context}),signal:AbortSignal.timeout(45000)});
@@ -261,6 +267,11 @@ WIDGET = r"""
        context=data.context||{};topic=data.topic||'';period=data.period||'';
        if(data.path!=='/feed'){article=null;input.placeholder='Pose une question…'}
      }
+     for(const label of (data.options||[]).slice(0,5)){
+       const b=document.createElement('button');b.textContent=label;b.className='option';
+       b.onclick=()=>ask(label);box.append(b);
+     }
+     if(data.action)navigate(data.action);
      for(const item of data.picks||[]){
        const url=new URL(item.url);
        if(url.protocol!=='https:'||!['vinted.fr','www.vinted.fr'].includes(url.host)||!url.pathname.startsWith('/items/'))continue;
@@ -271,9 +282,159 @@ WIDGET = r"""
        const link=document.createElement('a');link.href=data.path;link.textContent=paths[data.path];box.append(link);
      }
    }catch{box.textContent='Analyse indisponible. Vérifie que le tracker est lancé et réessaie.'}
-   finally{busy=false;$('#fresh').disabled=$('form button').disabled=false;log.scrollTop=log.scrollHeight}
+   finally{busy=false;mic.disabled=$('#fresh').disabled=$('#send').disabled=false;log.scrollTop=log.scrollHeight}
  }
  $('#choices').onclick=e=>{if(!busy&&e.target.matches('button')){context={};topic=period='';article=null;ask(e.target.textContent)}};
  $('form').onsubmit=e=>{e.preventDefault();if(!busy&&input.value.trim()){ask(input.value);input.value=''}};
+ const pages={home:'/',feed:'/feed',filters:'/filters',explore:'/opportunities/marques',
+   niches:'/opportunities/niches',models:'/opportunities/sellers?vue=pieces',
+   sellers:'/opportunities/sellers',categories:'/opportunities/categories',favorites:'/opportunities/favorites',
+   stock:'/dashboard?tab=stock',sales:'/dashboard?tab=ventes',ledger:'/dashboard',transfers:'/dashboard?tab=virements',
+   boosts:'/dashboard?tab=boost',settings:'/settings',security:'/securite'};
+ const destinations={search:'/feed',item:'/dashboard',filter:'/filters/new',transfer:pages.transfers};
+ const transferKey='vt.copilote.trajet';
+ let changed=false;
+ document.addEventListener('input',ev=>{
+   if(ev.isTrusted && ev.target.closest?.('form[method="post"]'))changed=true;
+ },true);
+ function fill(el,val){
+   if(!el||typeof val!=='string'||val.length>200)return;
+   el.value=val;
+   el.dispatchEvent(new Event('input',{bubbles:true}));
+ }
+ function applyAction(action){
+   const f=action.fields;
+   if(!f||typeof f!=='object')return false;
+   if(action.kind==='search'){
+     const query=document.getElementById('work-query');
+     if(!query)return false;
+     fill(query,f.query);
+     fill(document.getElementById('work-budget'),f.budget||'');
+     fill(document.getElementById('work-min'),f.min_gain||'');
+     if(f.min_gain)document.getElementById('work-min')?.closest('details')?.setAttribute('open','');
+     context={key:'brouillon',kind:'search',fields:f};
+     return true;
+   }
+   if(action.kind==='filter'){
+     const el=document.querySelector('form#ff[action="/filters/save"]');
+     if(!el||el.elements.editing?.value||el.elements.search_text.value||el.elements.name.value)return false;
+     fill(el.elements.name,f.search_text);
+     fill(el.elements.search_text,f.search_text);
+     fill(el.elements.price_to,f.price_to);
+     el.elements.search_text.focus();
+   }else if(action.kind==='item'){
+     const el=document.querySelector('form#itemform[action="/carnet/item"]');
+     if(!el||el.closest('dialog')?.open||!f.name)return false;
+     document.getElementById('additem').click();
+     if(!el.closest('dialog')?.open||el.elements.id.value)return false;
+     for(const k of ['name','buy_price','sale_price','fees','sold_at','added_at','brand','boost_paid'])fill(el.elements[k],f[k]);
+     if(['aucun','reel'].includes(f.boost_mode))fill(el.elements.boost_mode,f.boost_mode);
+     el.elements.buy_unknown.checked=!f.buy_price;
+     if(f.sale_price)el.elements.status.value='vendu';
+     el.elements.name.focus();
+   }else if(action.kind==='transfer'){
+     const el=document.querySelector('form[action="/carnet/transfer"]');
+     if(!el||el.elements.amount.value)return false;
+     fill(el.elements.amount,f.amount);
+     fill(el.elements.date,f.date);
+     el.elements.amount.focus();
+   }else return false;
+   $('#close').click();
+   changed=true;
+   return true;
+ }
+ function navigate(action){
+   if(changed||document.querySelector('dialog[open]')){
+     bubble('Termine le formulaire déjà ouvert pour éviter de perdre tes modifications.');return;
+   }
+   if(action.kind==='page'){
+     if(Object.hasOwn(pages,action.view))location.assign(pages[action.view]);
+     return;
+   }
+   if(!Object.hasOwn(destinations,action.kind))return;
+   const dest=destinations[action.kind];
+   if(location.pathname+location.search===dest){
+     if(!applyAction(action))bubble('Je ne peux pas remplir ce formulaire sans risquer de remplacer ta saisie.');
+     return;
+   }
+   try{
+     sessionStorage.setItem(transferKey,JSON.stringify({action,until:Date.now()+30000}));
+     location.assign(dest);
+   }catch{bubble('Le navigateur bloque le transfert du brouillon entre les pages.')}
+ }
+ function resume(){
+   try{
+     const raw=sessionStorage.getItem(transferKey);
+     if(!raw)return;
+     sessionStorage.removeItem(transferKey);
+     const {action,until}=JSON.parse(raw);
+     if(until<Date.now()||!Object.hasOwn(destinations,action.kind)||destinations[action.kind]!==location.pathname+location.search)return;
+     if(!applyAction(action)){
+       $('#launch').click();bubble('Le formulaire n’est pas disponible ou contient déjà des données.');
+     }
+   }catch{}
+ }
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',resume,{once:true});else resume();
+ let speech=null, waiting=false, voiceToken=0;
+ const mic=$('#mic'),voiceLabel=$('footer'),voiceDefault=voiceLabel.textContent;
+ function voiceStop(){
+   voiceToken++;waiting=false;
+   const prior=speech;speech=null;
+   if(prior)prior.abort();
+   mic.setAttribute('aria-pressed','false');
+   voiceLabel.textContent=voiceDefault;
+ }
+ function voiceFallback(){
+   voiceStop();
+   input.focus();
+   bubble('La reconnaissance locale du français est indisponible ici. Tu peux dicter dans le champ avec la dictée de ton clavier, puis envoyer.');
+ }
+ mic.onclick=async()=>{
+   if(speech||waiting){voiceStop();return}
+   if(busy)return;
+   const Speech=window.SpeechRecognition||window.webkitSpeechRecognition;
+   if(!Speech||!('processLocally' in Speech.prototype)||typeof Speech.available!=='function')return voiceFallback();
+   const token=++voiceToken;
+   const settings={langs:['fr-FR'],processLocally:true};
+   waiting=true;voiceLabel.textContent='Vérification du français sur cet appareil…';
+   try{
+     const status=await Speech.available(settings);
+     if(token!==voiceToken)return;
+     if(status==='downloadable'&&typeof Speech.install==='function'){
+       voiceStop();
+       const line=bubble('Le module français du navigateur est nécessaire pour dicter sur cet appareil.');
+       const b=document.createElement('button');b.className='option';b.textContent='Installer le français';
+       b.onclick=async()=>{
+         b.disabled=true;
+         try{line.textContent=await Speech.install(settings)?'Français installé. Appuie sur le micro.':'Installation indisponible.'}
+         catch{line.textContent='Installation impossible sur ce navigateur.'}
+       };
+       line.append(b);return;
+     }
+     if(status!=='available')return voiceFallback();
+     const r=new Speech();
+     r.processLocally=true;
+     if(r.processLocally!==true)return voiceFallback();
+     r.lang='fr-FR';r.continuous=false;r.interimResults=false;
+     speech=r;waiting=false;mic.setAttribute('aria-pressed','true');
+     voiceLabel.textContent='Je t’écoute · appuie pour annuler';
+     r.onresult=ev=>{
+       if(token!==voiceToken)return;
+       const t=ev.results[0]?.[0]?.transcript?.trim();voiceStop();
+       if(!t)return;
+       if(t.length>300){bubble('Ta demande dépasse 300 caractères. Peux-tu la raccourcir ?');return}
+       if(input.value.trim()){input.value=(input.value+' '+t).slice(0,300);input.focus();return}
+       ask(t);
+     };
+     r.onerror=ev=>{
+       if(token!==voiceToken)return;
+       voiceStop();
+       bubble(ev.error==='not-allowed'?'Autorise le micro pour dicter ou écris ta demande.':'Je n’ai pas entendu la demande. Réessaie ou écris-la.');
+     };
+     r.onend=()=>{if(token===voiceToken)voiceStop()};
+     r.start();
+   }catch{if(token===voiceToken)voiceFallback()}
+ };
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)voiceStop()});
 })();
 </script>"""
