@@ -28,7 +28,7 @@ if ! python3 -c "import curl_cffi, cryptography, playwright" >/dev/null 2>&1; th
 fi
 
 # Le service privé est lancé seulement après activation sur ce Mac.
-unset VT_QWEN_LOCAL
+unset VT_QWEN_LOCAL VT_VISION_READY
 vt_ollama_pid=""
 vt_stop_ollama() {
   if [ -n "$vt_ollama_pid" ]; then
@@ -99,7 +99,18 @@ vt_start_ollama() {
     fi
   fi
   export VT_QWEN_LOCAL=1
-  echo "Copilote Qwen3 prêt · lecture seule."
+  echo "Copilote Qwen3 prêt · modifications locales sur confirmation."
+  if "$bin" show gemma3:4b >/dev/null 2>&1; then
+    export VT_VISION_READY=1
+  elif [ "${VT_VISION:-0}" = 1 ]; then
+    read -r -p "Télécharger Gemma 3 pour les photos (environ 3,4 Go) ? [o/N] " choice
+    case "$choice" in
+      o|O|oui|Oui|OUI)
+        if "$bin" pull gemma3:4b; then export VT_VISION_READY=1
+        else echo "Vision indisponible. Le dialogue reste utilisable."; fi ;;
+    esac
+  fi
+  return 0
 }
 if ! vt_start_ollama; then
   vt_stop_ollama
