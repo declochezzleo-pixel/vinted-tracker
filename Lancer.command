@@ -89,6 +89,15 @@ vt_start_ollama() {
   echo "Vérification du modèle sur une question fictive…"
   python3 ia_locale.py || return 1
   mkdir -p "$state" && touch "$state/qwen3-4b"
+  if [ ! -f "$state/verification-fr-v1" ]; then
+    echo "Essai de cinq questions en français sans données du carnet…"
+    python3 ia_locale.py --verifier
+    local result=$?
+    if [ "$result" -lt 2 ]; then touch "$state/verification-fr-v1"; fi
+    if [ "$result" -ne 0 ]; then
+      echo "Certaines formulations restent incertaines. Vérifie la période et le chiffre affichés."
+    fi
+  fi
   export VT_QWEN_LOCAL=1
   echo "Copilote Qwen3 prêt · lecture seule."
 }
