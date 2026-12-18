@@ -211,7 +211,7 @@ WIDGET = r"""
  <footer>Lecture seule · Données du tracker</footer>
  </section>`
  const $=s=>root.querySelector(s), panel=$('section'), log=$('#log'), input=$('input');
- let topic='',period='',busy=false;
+ let topic='',period='',context={},busy=false;
  const page=location.pathname;
  $('#tip').hidden=true;
  if(page==='/'){try{$('#tip').hidden=localStorage.getItem('vt-tip-off')==='1'}catch{}}
@@ -228,7 +228,8 @@ WIDGET = r"""
  const suggestions=page.startsWith('/opportunities')?['Quelles marques progressent ?','Voir les pépites']:choices[page]||choices['/'];
  for(const text of suggestions){const b=document.createElement('button');b.textContent=text;$('#choices').append(b)}
  document.addEventListener('vt-question',ev=>{
-   article=String(ev.detail);$('#launch').click();ask('Analyser cet article');
+   if(busy)return;
+   context={};topic=period='';article=String(ev.detail);$('#launch').click();ask('Analyser cet article');
    input.placeholder='Ça vaut le coup à 75 € ?';
  });
  $('#launch').onclick=$('#ask').onclick=()=>{try{localStorage.setItem('vt-tip-off','1')}catch{}$('#tip').hidden=$('#launch').hidden=true;panel.hidden=false;input.focus()};
@@ -243,10 +244,13 @@ WIDGET = r"""
    busy=true;$('form button').disabled=true;
    bubble(question,true);const box=bubble('Analyse en cours…');
    try{
-     const r=await fetch('/api/copilot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question,topic,period,article}),signal:AbortSignal.timeout(45000)});
+     const r=await fetch('/api/copilot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question,topic,period,article,context}),signal:AbortSignal.timeout(45000)});
      if(!r.ok)throw Error();
      const data=await r.json();box.textContent=data.message;
-     topic=data.topic||'';period=data.period||'';
+     if(!data.clarify){
+       context=data.context||{};topic=data.topic||'';period=data.period||'';
+       if(data.path!=='/feed'){article=null;input.placeholder='Pose une question…'}
+     }
      for(const item of data.picks||[]){
        const url=new URL(item.url);
        if(url.protocol!=='https:'||!['vinted.fr','www.vinted.fr'].includes(url.host)||!url.pathname.startsWith('/items/'))continue;
@@ -259,7 +263,7 @@ WIDGET = r"""
    }catch{box.textContent='Analyse indisponible. Vérifie que le tracker est lancé et réessaie.'}
    finally{busy=false;$('form button').disabled=false;log.scrollTop=log.scrollHeight}
  }
- $('#choices').onclick=e=>{if(e.target.matches('button'))ask(e.target.textContent)};
+ $('#choices').onclick=e=>{if(!busy&&e.target.matches('button')){context={};topic=period='';article=null;ask(e.target.textContent)}};
  $('form').onsubmit=e=>{e.preventDefault();if(!busy&&input.value.trim()){ask(input.value);input.value=''}};
 })();
 </script>"""
