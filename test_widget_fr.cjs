@@ -6,7 +6,7 @@ function el(props={}) {
     append(v){this.children.push(v)},click(){return this.onclick?.()},setAttribute(k,v){this[k]=v},
     addEventListener(){},focus(){},dispatchEvent(){},querySelectorAll(){return []}},props)
 }
-function run(path="/",storage=new Map(),local=true){
+function run(path="/",storage=new Map(),local=true,rich=false){
   const nodes={},node=k=>nodes[k]??=el(),opened=[],requests=[],microphones=[];
   const root=el({querySelector:node});
   const form=el({elements:new Proxy({},{get:(_,k)=>node("field:"+k)}),closest:()=>node("dlg")});
@@ -20,12 +20,21 @@ function run(path="/",storage=new Map(),local=true){
     start(){assert.equal(this.local,true);microphones.push(this)}
     abort(){}
   }
-  let response={};
+  let response={};const speeches=[];
   const globals={document,window:{SpeechRecognition:local?Speech:null},AbortSignal,URL,Event,
     location:{pathname:path.split("?")[0],search:path.includes("?")?"?"+path.split("?")[1]:"",assign:dst=>opened.push(dst)},
     sessionStorage:{setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k),removeItem:k=>storage.delete(k)},
     localStorage:{getItem(){},setItem(){}},
     fetch:async(url,params)=>{assert.equal(url,"/api/copilot");requests.push(JSON.parse(params.body));return {ok:true,json:async()=>response}}};
+  if(rich){
+    globals.window.crypto=require('node:crypto').webcrypto;
+    globals.window.setTimeout=fn=>setImmediate(fn);
+    globals.window.SpeechSynthesisUtterance=class{constructor(text){this.text=text}};
+    globals.window.speechSynthesis={
+      getVoices:()=>[{lang:'fr-FR',localService:false},{lang:'fr-FR',localService:true}],
+      speak:u=>speeches.push(u),cancel:()=>{}
+    };
+  }
   vm.runInNewContext(code,globals);
   const tick=()=>new Promise(r=>setImmediate(r));
   async function speak(q,data){
@@ -37,7 +46,7 @@ function run(path="/",storage=new Map(),local=true){
   async function type(q,data){
     response=data;node("input").value=q;node("form").onsubmit({preventDefault(){}});await tick();
   }
-  return {node,opened,requests,microphones,speak,type}
+  return {node,opened,requests,microphones,speak,type,speeches,tick,setResponse:v=>{response=v}}
 }
 (async()=>{
   let storage=new Map(),app=run("/",storage);
@@ -78,5 +87,36 @@ function run(path="/",storage=new Map(),local=true){
   await feed.type("Cherche",{action:{kind:"search",fields:{query:"manteau",budget:"90"}}});
   assert.equal(feed.node("work-query").value,"manteau");
   assert.equal(feed.node("work-budget").value,"90");
+  const store=new Map(), hands=run('/feed',store,true,true);
+  hands.node('#launch').click();
+  hands.node('#talk').click();await hands.tick();
+  hands.setResponse({message:'Virement de 30 €',ticket:'ticket-demo',code:'4321'});
+  hands.microphones.at(-1).onresult({results:[[{transcript:'Ajoute un virement de 30 euros'}]]});
+  await hands.tick();
+  assert.ok(hands.speeches[0].voice.localService);
+  assert.ok(!hands.speeches[0].text.includes('4321'));
+  hands.speeches[0].onend();await hands.tick();await hands.tick();
+  assert.equal(hands.microphones.length,2);
+  hands.setResponse({message:'Enregistré et vérifié.'});
+  hands.microphones.at(-1).onresult({results:[[{transcript:'Confirme 4321'}]]});
+  await hands.tick();
+  assert.equal(hands.requests.at(-1).ticket,'ticket-demo');
+  assert.match(hands.requests.at(-1).client,/^[a-f0-9]{32}$/);
+  hands.node('#talk').click();
+  assert.equal(hands.node('#talk')['aria-pressed'],'false');
+  await hands.type('mes ventes',{context:{key:'sales',brand:'nike',period:'3 jours'},topic:'sales',message:'Deux ventes'});
+  await hands.type('ouvre mon stock',{action:{kind:'page',view:'stock'}});
+  const other=run('/dashboard?tab=stock',store,true,true);
+  await other.type('et le bénéfice ?', {message:'Test'});
+  assert.equal(other.requests[0].context.brand,'nike');
+  assert.equal(other.requests[0].context.period,'3 jours');
+  assert.equal(other.requests[0].ticket,'');
+  const sim=run('/purchase');
+  sim.node('r_mode').value='dry_run';
+  await sim.type('simulation',{action:{kind:'simulation',fields:{keywords:'parka',cap:'70'}}});
+  assert.equal(sim.node('r_price').value,'70');
+  assert.equal(sim.node('r_mode').value,'dry_run');
+  assert.equal(sim.node('s_consent').checked,undefined);
+  console.log("OK · mains libres, retour audio local, confirmation, contexte et simulation");
   console.log("OK · dictée locale simulée, annulation, navigation, brouillons, flux et transfert unique");
 })().catch(err=>{console.error(err);process.exitCode=1});
