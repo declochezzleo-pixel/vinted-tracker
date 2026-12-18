@@ -28,8 +28,14 @@ QUESTIONS = {
     "annonce": "Ouvre une annonce dans le flux puis clique sur Analyser et Demander au copilote. On pourra simuler ton prix d’achat.",
     "inconnu": "Je ne suis pas sûr d’avoir compris. Tu veux analyser tes ventes, tes invendus ou une annonce précise ?",
 }
+ANALYSES = {
+    "briefing":"mon briefing", "stagnation":"quels articles liquider",
+    "rotation":"ma meilleure marque par jour", "objectif":"mon objectif mensuel",
+    "diagnostic":"pourquoi mon bénéfice baisse", "selection":"selon ma stratégie habituelle",
+    "impact_boost":"mes boosts sont ils rentables", "reinvestissement":"combien réinvestir",
+}
 FIELDS = {
-    "intent": list(METRICS) + list(REPORTS) + list(QUESTIONS) + ["suite"],
+    "intent": list(METRICS) + list(REPORTS) + list(QUESTIONS) + list(ANALYSES) + ["suite"],
     "scope": ["standard", "classement", "pires", "toutes", "impossible"],
     "mode": ["simple", "evolution", "definition"],
 }
@@ -42,6 +48,9 @@ ratio=bénéfice/CA, fees=frais, boost=coût des boosts, purchases=achats, pendi
 received=virements reçus, summary=bilan ou plusieurs chiffres, stock=invendus ou argent immobilisé,
 listed=en ligne, draft=à publier, relancer=invendus à travailler, priorites=actions du jour,
 filtres=diagnostic des filtres, marche=marques en progression sur le marché.
+briefing=priorités du jour, stagnation=quels invendus liquider, rotation=marques rentables par jour et par euro,
+objectif=progression vers l'objectif de bénéfice, diagnostic=expliquer les variations du bénéfice,
+selection=annonces selon la stratégie mémorisée, impact_boost=rentabilité des boosts, reinvestissement=scénarios de réinvestissement.
 suite=reprendre la mesure précédente, argent=montant ambigu, annonce=prix d'une pièce,
 critere=filtre ou période non reconnu, inconnu=hors sujet ou action. Ne devine jamais un filtre.
 scope: standard par défaut, classement pour les meilleures marques du carnet, pires pour les moins bonnes,
@@ -262,6 +271,11 @@ def execute(con, cfg, rows, prev, previous, brand, brands, window, plan, today):
         return clarify(QUESTIONS["critere"])
     if intent in QUESTIONS:
         return clarify(QUESTIONS[intent])
+    if intent in ANALYSES:
+        if brand or window or scope!="standard" or mode!="simple":
+            return clarify(QUESTIONS["critere"])
+        import analyste_local
+        return analyste_local.respond(con,cfg,{"question":ANALYSES[intent]},today) or clarify(QUESTIONS["inconnu"])
     if intent in REPORTS:
         if brand or window or scope != "standard":
             return clarify(QUESTIONS["critere"])
