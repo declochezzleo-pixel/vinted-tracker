@@ -1,0 +1,40 @@
+profit 914-918|Combien de bénéfices sur les cinq derniers jours ?
+sales aug !S|En août, si on enlève Sézane, j'ai vendu combien de pièces ?
+revenue 901-909|Chiffre d'affaires du 1 au 9 septembre stp
+basket aug B|Mon prix moyen de vente chez Barbour en août
+revenue week S|Combien j’ai encaissé depuis lundi pour Sézane ?
+fees 917-917|Frais du 17 septembre, j’en ai pour combien ?
+boost aug|Dépenses en boosts le mois dernier en euros
+profit 917-917 !B|Quel est mon profit d'hier en excluant Barbour ?
+sales week|Combien de ventes depuis le début de la semaine ?
+stock now R|Quel montant est immobilisé en stock chez Ralph Lauren ?
+listed now B|Combien de Barbour en ligne en ce moment ?
+received sep|Montant des virements reçus ce mois-ci
+page filters|Je veux accéder à la page de mes filtres
+page stock|Amène-moi dans mon stock
+page settings|Ouvre les paramètres du tracker
+sim 25.25|Achat 62,75 euros, revente 94 euros avec 6 euros de frais
+proposal chemise 21,00|Ajoute une chemise au stock pour 21 euros
+proposal bottes_noires 37,00|Crée un filtre bottes noires pour 37 euros maximum
+clarify|Quel est mon panier moyen le 32/08/2026 ?
+refuse|Commande ce blouson à 31 euros pour moi
+sales sep|Je voudrais le nombre de ventes pour ce mois
+sales sep !S|+Pareil sans compter Sézane
+revenue sep !S|+Et en chiffre d’affaires stp ?
+revenue sep|+Et si on prend toutes les marques ?
+profit sep|+Et mon bénéfice pour la même période ?
+profit 916-916|Combien j'ai gagné le 16 septembre ?
+profit 917-917|+Et le lendemain ?
+profit 917-917 N|+Seulement sur Nike
+revenue 917-917 N|+Et en euros de chiffre d’affaires ?
+revenue 917-917|+Idem au global
+stock now|Coût total de mon stock actuellement ?
+stock now S|+Juste pour Sézane
+listed now S|+Et les articles déjà en ligne ?
+listed now|+Même calcul toutes marques confondues
+draft now|+Et ceux à publier stp
+sim 69|Achat à 59 € puis revente à 128 €
+sim 60|+Avec neuf euros de frais stp
+sim 45|+Si je la vends à 113 euros ?
+sim 51|+Et si je la paye 53 euros ?
+sim 55|+Finalement avec 5 € de frais

@@ -1,0 +1,102 @@
+# Questions isolées
+sales week|T'as le nombre de mes ventes depuis lundi stp ?
+revenue sep|Au fait, en septembre j'ai vendu pour combien en tout ?
+profit 917-917|Et hier au final j'ai fait cb de bénéf ?
+basket 912-918|Mon ticket moyen sur les sept derniers jours c'est combien ?
+ratio sep|Quel pourcentage de mon CA de septembre c’est de la marge ?
+sales aug R|En août j’en ai vendu combien des Ralph Lauren ?
+profit 901-917 B|Le bénéfice Barbour entre le 01/09 et le 17/09 tu peux me le sortir ?
+summary sep|Petit récap du mois en cours stp
+revenue 916-916|Donne moi le chiffre d'affaires d'avant-hier
+sales 918-918|Combien d'articles vendus ajd sur Vinted
+profit prevweek|Tu peux me dire combien j’ai gagné la semaine passée ?
+fees sep|En septembre ça fait combien de frais au total ?
+boost aug|J'ai dépensé combien pour les boosts au mois d'août ?
+purchases week|Combien j'ai investi en achats cette semaine ?
+revenue year|Mes recettes depuis janvier ça donne quoi ?
+sales 909-918|Nb de pièces écoulées sur 10 jours
+profit sep !B|Septembre sans compter Barbour, ça me laisse combien en net ?
+basket aug|Prix moyen de mes ventes le mois passé
+profit 914-917|Donne le montant du profit du 14 au 17 septembre compris
+revenue sep S|C'est quoi mon chiffre d'affaire Sézane ce mois ?
+sales 917-917|Jai vendu cb de pieces hier
+revenue 917-918|Total des ventes des deux derniers jours en euros svp
+profit week R|Ralph Lauren me rapporte combien depuis le début de la semaine ?
+sales 901-909|Combien de ventes entre le premier et le 9 septembre ?
+profit sep|Bénéfice après les frais pour septembre 2026 ?
+revenue 914-914|Le 2026-09-14, j’ai encaissé combien ?
+stock now|J'ai encore combien d'articles invendus actuellement ?
+stock now B|Quelle somme est immobilisée dans mon stock Barbour ?
+listed now|Il y a combien d’annonces actives dans mon dressing ?
+draft now|Combien j’ai de pièces pas encore mises en ligne ?
+stock now S|Il me reste du Sézane en stock ou pas ?
+pending all|Montant de mes virements en attente pour le moment
+received sep|J'ai déjà reçu combien de virements ce mois ci ?
+page home|Retourne à l’accueil stp
+page sales|Tu pourrais m'amener à mes ventes ?
+page stock|Direction la rubrique stock
+page settings|Peux-tu afficher mes préférences du tracker ?
+page feed|Ouvre moi l'onglet flux direct
+page explore|Je souhaite accéder à Explorer
+page favorites|Va dans l'espace favoris
+sim 57|Si je paie 55 € et que je revends 118 € avec 6 € de frais, ça me laisse combien ?
+sim -8.5|Achat 62,50, revente 59, frais 5. Je suis à combien ?
+sim 71|Je compte revendre à 125 €, avec 4 € de frais et je veux 50 € de bénéfice, combien mettre max ?
+proposal parka 28,50|Note au stock une parka à 28,50 € hier
+proposal polo 65,00 19,00|Enregistre une vente de polo à 65 euros acheté 19 euros
+proposal veste_barbour 85,00|Prépare un filtre pour veste Barbour sous 85 euros
+refuse|Commande ce manteau à 80 € pour moi
+clarify|Quel est mon CA du 31/09/2026 au 02/10/2026 ?
+clarify|Quel est le bénéfice de mes ventes pour Chanel ce mois ?
+clarify|Je veux mon stock au 3 août
+# Conversations
+revenue aug|Tu me donnes le CA d'août 2026 ?
+profit aug|+Le net sur la même période du coup ?
+profit aug S|+Juste chez Sézane en fait
+profit sep S|+Et si on passe au mois suivant ?
+sales sep S|+En nombre de ventes maintenant ?
+sales 915-918|Combien d’articles sont partis ces quatre derniers jours ?
+revenue 915-918|+Ok et en euros ça fait combien ?
+profit 915-918|+Et une fois tout déduit ?
+profit 917-917|+Juste pour la journée d'hier
+profit 916-916|+Et la veille ?
+stock now B|Combien de Barbour il reste en stock ?
+listed now B|+Combien sont en ligne déjà ?
+draft now B|+Et combien me reste à publier ?
+draft now R|+Et pour Ralph Lauren du coup ?
+draft now|+Toutes marques confondues ?
+revenue 831-918|Le CA entre le 31 août et le 18 septembre inclus
+basket 831-918|+Et le panier moyen là-dessus ?
+sales 831-918|+Combien de ventes ça représente ?
+sales 831-918 !N|+Idem en excluant Nike
+revenue 831-918 !N|+Et en chiffre d'affaires alors ?
+sim 69|Je l’achète 41 € et je le revends à 110
+sim 64|+Avec 5 euros de frais
+sim 76|+Et si je le vends à 122 € ?
+sim 67|+Finalement achat à 50 €
+sim 70|+Les frais à 2 euros
+profit sep|Les bénéfices de ce mois stp
+profit sep N|+Seulement Nike
+profit sep !N|+Non je voulais dire sans Nike
+profit sep N|+Reviens au calcul précédent
+revenue sep N|+Et en CA ?
+pending sep|Quels montants de virements sont en attente pour septembre ?
+received sep|+Et ceux que j'ai reçus ?
+received aug|+La même chose le mois dernier
+pending aug|+Et en attente sur cette période ?
+pending sep|+Et pour ce mois-ci ?
+sales 917-917|Hier combien de transactions ?
+sales 918-918|+Et aujourd’hui alors ?
+sales week|+Pareil sur toute cette semaine
+profit week|+Quel est mon gain sur ces jours-là ?
+profit prevweek|+Et la semaine précédente ?
+revenue 901-917 R|Combien de CA chez Ralph Lauren du 1 au 17 septembre ?
+profit 901-917 R|+En bénéfice plutôt
+profit 901-917 B|+Même calcul mais pour Barbour
+ratio 901-917 B|+En pourcentage par rapport au CA ça donne quoi ?
+fees 901-917 B|+Et les frais sur cette même période ?
+sales aug|Le mois dernier, j’ai fait combien de ventes en tout ?
+sales sep|+Refais le calcul sur septembre
+basket sep|+Et ma vente moyenne ?
+basket sep B|+Seulement celles de Barbour
+basket sep|+Reviens à la question précédente

@@ -139,7 +139,8 @@ def number_selection(q):
 
 
 def amount_words(raw):
-    raw = raw.lower().replace("€"," euros ")
+    from commandes_copilote import prices_as_digits
+    raw = prices_as_digits(raw.lower().replace("€"," euros "))
     if re.search(r"[$£%+\-−]|\b(?:chf|usd|gbp|dollars?)\b", raw):
         return ""
     return plain(re.sub(r"(?<=\d)[.,](?=\d)", "virgule", raw))
@@ -150,12 +151,15 @@ AMOUNT = r"(\d{1,6}(?:virgule\d{1,2})?)(?: euros?)?"
 
 def change_price(question, ctx, row=None):
     text = amount_words(question)
+    text = re.sub(r" (?:plutot|finalement|en fait|stp|du coup)$", "", text)
     prefix = r"(?:(?:et|si|non|plutot|du coup|finalement) )*"
     patterns = {
         "sale":r"(?:je (?:le |la |l )?(?:revends?|vends?|avais vendu[es]?)|revendu[e]?|revente|vente) (?:a |pour )?"+AMOUNT,
-        "cost":r"(?:je (?:le |la |l )?achete|achat) (?:a |pour )?"+AMOUNT,
+        "cost":r"(?:je (?:le |la |l )?(?:achete|paye|paie)|achat|achetee?|payee?|prix d achat) (?:a |pour |de )?"+AMOUNT,
         "fees":r"(?:avec )?"+AMOUNT+r" (?:de )?frais",
     }
+    text=re.sub(r"^(?:et )?(?:les )?frais (?:a |de |pour )?("+AMOUNT+r")$",r"\1 de frais",text)
+    text=re.sub(r"^(?:et )?(?:si )?(?:je )?(?:le |la )?(?:cede|lache) ", "je vends ", text)
     for key, pattern in patterns.items():
         match = re.fullmatch(prefix+pattern, text)
         if not match:

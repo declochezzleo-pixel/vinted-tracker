@@ -1,0 +1,60 @@
+sales sep|J’ai écoulé combien de pièces en septembre sur Vinted ?
+profit week|Le bénéf de cette semaine ça donne combien pour moi ?
+revenue 916-918|Combien d’euros de chiffre d’affaires sur les 3 derniers jours stp
+basket sep R|Tu pourrais me dire le prix moyen de mes ventes Ralph Lauren en septembre ?
+profit 913-917|Tu peux calculer mon gain du 13 au 17 septembre ?
+revenue aug !S|Mon chiffre brut du mois dernier hors Sézane, c’est combien ?
+sales prevweek|Tu me dis le nombre de transactions de la semaine dernière ?
+profit 917-917 B|Sur Barbour hier combien j'ai gagné au final ?
+fees aug|J'ai eu combien de frais en août 2026 ?
+revenue 918-918|Ce que j'ai encaissé aujourd'hui en euros ?
+ratio week|Ma marge en pourcentage du CA depuis lundi ?
+sales 901-916|Tu as mes ventes du 01/09/26 au 16/09/26 en nombre d'articles ?
+summary aug|Fais-moi le bilan de mon activité pour août
+boost week|Depuis lundi j'ai payé combien pour mes boosts ?
+purchases sep|Mes achats de septembre, ça m’a coûté combien ?
+profit 917-918|Combien j'ai fait de benef en deux jours ?
+basket 917-917|Le panier moyen de la journée d'hier stp
+stock now|Il reste combien de capital bloqué dans le stock au total ?
+listed now S|Combien de Sézane déjà en ligne ?
+draft now B|T'as combien de pièces Barbour à poster ?
+received aug|C’est combien les virements reçus le mois passé ?
+pending all|Il me reste combien en virements en attente ?
+page settings|Amène moi dans les paramètres stp
+page explore|Tu peux me montrer la page Explorer ?
+page stock|Retourne dans l'onglet de mon stock
+page transfers|Je voudrais consulter la page des virements
+page sales|Ouvre l’espace ventes s'il te plaît
+sim 81.5|Achetée pour 43,50 €, revendue à 130 € avec 5 € de frais, bénéfice ?
+sim 37|Je revends à 90 et je veux gagner 45 avec 8 euros de frais. Achat maximum ?
+proposal trench 47,00|Ajoute au stock un trench à 47 euros
+proposal jean 78,00 22,00|Note une vente de jean à 78 euros achat 22 euros
+proposal blouson_cuir 58,00|Crée un filtre blouson cuir avec 58 € max
+clarify|Mes ventes du 29 février 2026 ça donne quoi ?
+refuse|Achète-moi la deuxième annonce de la liste
+clarify|Combien de CA j'ai réalisé chez Patagonia en septembre ?
+revenue sep|Salut, total de mes ventes en euros pour ce mois-ci ?
+profit sep|+Et combien dans ma poche après les frais ?
+profit sep R|+Pour Ralph Lauren uniquement cette fois
+profit aug R|+Pareil mais le mois dernier
+profit aug|+OK et si on prend toutes les marques confondues ?
+sales 914-918|Dis-moi combien de ventes du 14/09 au 18/09 inclus
+revenue 914-918|+Et le CA sur ces jours-là ?
+basket 914-918|+En panier moyen maintenant ?
+basket 917-917|+Non, uniquement pour hier
+basket 914-918|+Retour au calcul précédent
+stock now R|Quel montant est immobilisé chez Ralph Lauren dans le stock ?
+stock now B|+La même chose côté Barbour
+draft now B|+Combien de ces pièces sont encore à publier ?
+listed now B|+Et en ligne alors ?
+listed now|+Et si on regarde toutes marques confondues ?
+sim 42|J'achète à 27 et je revends à 69 euros. Je gagne combien ?
+sim 38|+Et avec 4 euros de frais ?
+sim 58|+Et si je la revends pour 89 euros ?
+sim 50|+Achat à 35 € plutôt
+sim 48|+Avec 6 € de frais
+revenue 917-917|Je peux avoir mon chiffre d'affaires du 17 septembre 2026 ?
+revenue 916-916|+Même calcul le jour d'avant
+profit 916-916|+En bénéfice ça donne quoi ?
+profit 916-916 R|+Et si tu gardes juste Ralph Lauren ?
+profit sep R|+Et pour tout septembre maintenant ?

@@ -8,6 +8,7 @@ import assistant_actions as actions
 import coach
 import conversation_fr
 import ia_locale
+import lecture_fr
 from copilot import plain
 
 HELP = """Dis « mon briefing » pour les priorités, « retiens mon budget de 90 € » pour ta stratégie ou « ajoute une vente pull à 60 €, achat 20 € ». Pour une correction, nomme la fiche ou le filtre.
@@ -48,6 +49,10 @@ def dispatch(con,cfg,payload,today):
         return ia_locale.respond(con,cfg,payload,today)
     if re.search(r"\b(?:puis|et aussi|ensuite)\b",q):
         parts=re.split(r"\s+(?:puis|et aussi|ensuite)\s+",q)
+        if len(parts)==2 and re.match(r"(?:(?:je |la )?(?:revends?|revente|revendre|vente)|avec \d+ (?:euros? )?de frais)\b", parts[1]):
+            estimate=coach.simulate(payload["question"])
+            if estimate and not payload.get("article"):
+                return estimate
         if 2<=len(parts)<=3:
             lines=[]
             scope=payload["context"]
@@ -60,7 +65,7 @@ def dispatch(con,cfg,payload,today):
                 lines.append(obj["message"])
                 scope=obj.get("context",{})
             return actions.message("\n\n".join(lines),context=scope,topic=obj.get("topic",""))
-    resolved=conversation_fr.resolve(con,cfg,payload,today)
+    resolved=lecture_fr.resolve(con,cfg,payload,today) or conversation_fr.resolve(con,cfg,payload,today)
     if resolved:
         return resolved
     result=analyste_local.respond(con,cfg,payload,today)

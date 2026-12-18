@@ -109,6 +109,9 @@ def compare_brands(con,q,prev,today):
 
 def relative_period(q,prev,today):
     """« Le jour d'avant » est relatif à la dernière réponse, pas à aujourd'hui."""
+    q=re.sub(r"\b(?:la )?veille\b","jour d avant",q)
+    q=re.sub(r"\b(?:le )?lendemain\b","jour suivant",q)
+    q=re.sub(r"^(?:la )?meme (?:question|demande|chose) (?:pour |sur )?","et ",q)
     step=re.search(r"\b(?:le )?(jour|mois|semaine) (d avant|d apres|suivante?|precedente?)\b",q)
     if not step or not frame(prev,today,allow_pair=True):
         return q
@@ -129,7 +132,8 @@ def relative_period(q,prev,today):
              f"au {sunday.day} {coach.MONTHS[sunday.month-1]} {sunday.year}")
     else:
         tag=f"{anchor.day} {coach.MONTHS[anchor.month-1]} {anchor.year}"
-    return "et "+q[:step.start()]+tag+q[step.end():]
+    prefix=re.sub(r"\b(?:si (?:on|tu) passes?|passons|passe|on passe|va) (?:a|au|a la) $","",q[:step.start()])
+    return "et "+prefix+tag+q[step.end():]
 
 
 def resolve(con,cfg,payload,today):
@@ -147,7 +151,7 @@ def resolve(con,cfg,payload,today):
         if saved["brand"] and not any(plain(r.get("brand") or "")==saved["brand"] for r in rows):
             return ask("La marque de ce calcul ne figure plus dans le carnet.")
         return coach.respond(con,cfg,dict(question="idem",context=saved),today)
-    if re.search(r"\b(?:impots?|cotisations?|urssaf|tva|net apres|fiscalite|supprime|efface|active|desactive|commande|envoie|confirme|modifie|ajoute|cree|note|enregistre|cherche|trouve|ouvre|affiche|va|montre|amene|emmene|aller|retourne|prepare|annule|mets|corrige|remplace|automatique)\b",q):
+    if re.search(r"\b(?:impots?|cotisations?|urssaf|tva|net apres|fiscalite|supprime|efface|active|desactive|commande|envoie|confirme|modifie|ajoute|cree|note|enregistre|cherche|trouve|ouvre|affiche|va|montre|amene|emmene|aller|retourne|prepare|direction|acceder|consulter|afficher|ramene|redirige|conduis|annule|mets|corrige|remplace|automatique)\b",q):
         return None
     if re.search(r"\b(?:ou|versus|vs|compare|comparer|entre)\b",q):
         pair=compare_brands(con,q,prev,today)

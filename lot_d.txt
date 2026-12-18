@@ -1,0 +1,50 @@
+revenue 909-918|Tu me donnes mon chiffre d’affaires sur les dix derniers jours ?
+profit aug R|Chez Ralph Lauren j'ai fait combien de bénéfice en août ?
+basket prevweek|Panier moyen de la semaine passée en euros ?
+sales 916-916|Avant-hier, combien de pièces vendues au total ?
+profit week !S|Mon bénéfice depuis lundi hors Sézane stp
+revenue 903-914|CA entre le 3 et le 14 septembre inclus ?
+fees aug|En août j'ai eu combien de frais ?
+boost week|Total des boosts de la semaine en cours
+sales sep !R|Nombre de ventes en septembre sans Ralph Lauren
+revenue 917-917 N|Ça donne quoi mon CA Nike le 17/09/2026 ?
+draft now|Il reste combien d'articles à publier ?
+listed now S|En ligne pour Sézane j’ai combien d’articles ?
+pending all|Il me reste combien en virements en attente ?
+received aug|En août quel montant en virements reçus ?
+page sales|Emmène-moi sur la page des ventes
+page stock|Ouvre la rubrique stock stp
+page favorites|Je veux aller dans mes favoris
+page explore|Direction Explorer
+sim 27.1|Achat 28,90 € et revente 61 euros, frais 5 €
+sim 38|Je paie 52 euros puis je revends à 90 euros
+proposal manteau 57,00|Ajoute un manteau à 57 euros dans mon stock
+proposal sac_cuir 65,00|Crée un filtre sac cuir à 65 euros max
+clarify|Quel bénéfice j’ai fait le 31/11/2026 ?
+refuse|Achète-moi les baskets à 19 € tout de suite
+revenue week|Mon CA de la semaine en cours en euros
+revenue week R|+Et uniquement Ralph Lauren ?
+profit week R|+Combien de bénéfice sur cette période ?
+profit aug R|+Et le mois précédent ?
+profit aug|+Toutes les marques ensemble ?
+profit 913-918|Bénéfice du 13 au 18 septembre 2026 stp
+profit 913-918 !N|+En retirant Nike ?
+revenue 913-918 !N|+Et le chiffre d'affaires correspondant ?
+revenue 913-918 B|+Pour Barbour seulement
+sales 913-918 B|+Et en nombre de ventes du coup ?
+stock now B|Valeur de mon stock Barbour en ce moment
+listed now B|+Combien sont déjà en ligne ?
+draft now B|+Et à publier ?
+draft now R|+Même chose pour Ralph Lauren
+draft now|+Toutes marques confondues maintenant
+sim 83|J’achète 42 € et je revends 125 €
+sim 76|+Et avec sept euros de frais ?
+sim 61|+Finalement je revends à 110 €
+sim 57|+Achat à 46 euros plutôt
+sim 62|+Frais de 2 euros
+sales 917-917|Le 17 septembre j’ai vendu combien de pièces ?
+sales 916-916|+Même question pour la veille
+revenue 916-916|+Quel CA ce jour-là ?
+revenue sep|+Et ce mois-ci ?
+basket sep|+Et le panier moyen pour le mois ?
+basket sep S|+Juste Sézane stp

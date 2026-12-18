@@ -121,9 +121,12 @@ def respond(con,payload,today):
         return None
     destination=re.sub(r"^(?:est ce que |stp |s il te plait )?(?:tu peux |peux tu |on peut |peut on |je voudrais |j aimerais |je veux |est ce que tu peux )?", "", q)
     destination=re.sub(r"^(?:tu m ouvres|tu ouvres|m ouvrir|ouvrir|ouvre moi)\b","ouvre",destination)
-    destination=re.sub(r"^aller\b","va",destination)
+    destination=re.sub(r"^(?:(?:est ce que )?(?:tu peux |tu pourrais |on pourrait |je voudrais |j aimerais |je souhaite |je veux |je peux |peux tu |pourrais tu )?)(?:me |m )?(?:aller|irais|voir|consulter|acceder|retourner|basculer|diriger|direction|emmener|amener|conduire|ouvrir|afficher|montrer|mener|rendre)\b","va",destination)
+    destination=re.sub(r"^(?:ramene|conduis|retour|affiches|direction|passe|mets|redirige|emmene|amene)(?: moi)?\b","va",destination)
+    destination=re.sub(r"^(?:va|ouvre|affiche|montre)(?: moi)?(?: vers| a| au| aux| dans| sur)? (?:l |la |le |les |ma |mon |mes )?(?:espace|menu|vue|ecran|partie|section|page|onglet|rubrique)(?: de la| de l| des| du| d| de)? ","va ",destination)
+    destination=re.sub(r"\b(?:mes |mon |les |le )?(?:parametres|preferences) du tracker$","reglages",destination)
+    destination=re.sub(r"\b(?:flux live|direct|flux en direct)$","flux",destination) if "flux direct" not in destination else destination
     destination=re.sub(r"\b(?:(?:la|l|le) )?(?:page|onglet|section|rubrique) (?:des |de |du |d )?", "", destination)
-    destination=re.sub(r"flux en direct\b","flux direct",destination)
     destination=re.sub(r" (?:s il te plait|svp)$","",destination)
     target=re.fullmatch(r"(?:(?:peux tu|tu peux) )?(?:(?:ouvre|affiche|montre|emmene|amene|va|retourne)(?: moi)?(?: sur| dans| a| au)? )?(?:(?:mon|ma|mes|le|la|les|l|des|aux) )?(.+?)(?: stp)?",destination)
     if target and target[1] in PAGES and (re.search(r"\b(?:ouvre|affiche|montre|emmene|amene|va|retourne)\b",destination) or q=="explorer"):
@@ -189,7 +192,7 @@ def respond(con,payload,today):
         budget=re.search(r"(?:sous |a moins de |moins de |jusqu'a |budget(?: de| maximum)? |max(?:imum)? |a |pour )?"+PRICE+r"(?: max(?:imum)?)?$",query)
         if budget and ("€" in budget[0] or re.search(r"[a-z]",budget[0])):
             fields["budget" if search else "price_to"]=money(budget[1])
-            query=query[:budget.start()].rstrip(" ,")
+            query=re.sub(r"\s+(?:avec|pour|a|de)$","",query[:budget.start()].rstrip(" ,"))
         if not query or len(query)>60 or re.search(r"€|\b(?:euros?|budget|moins de|marge|minimum|entre)\b",query):
             return answer("Indique les mots-clés et un plafond, par exemple « crée un filtre veste wax sous 90 € ».")
         fields["query" if search else "search_text"]=query

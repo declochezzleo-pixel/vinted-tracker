@@ -1,0 +1,50 @@
+sales sep|Tu me fais le total en nombre de ventes pour septembre ?
+profit 916-918|Combien de bénéfices sur les trois derniers jours, toutes marques confondues ?
+revenue aug B|Mon CA sur Barbour en août 2026 c'est quoi ?
+basket week|Prix moyen par vente depuis lundi ?
+revenue 901-918 !N|CA du 1er au 18 septembre sans compter Nike
+sales 913-917|Tu peux me dire combien d’articles j’ai vendus du 13 au 17 septembre 2026 ?
+profit 917-917 N|J'ai gagné combien hier chez Nike ?
+fees week|Frais de cette semaine en euros stp
+boost sep|Combien de dépenses en boosts pour septembre ?
+stock now|Capital immobilisé dans les invendus ça représente combien en euros ?
+draft now R|Mes Ralph Lauren à publier, j’en ai combien ?
+listed now|Nombre de pièces en ligne actuellement
+received week|Virements reçus depuis lundi, quel montant ?
+pending sep|Je voudrais le total des virements en attente de septembre
+page filters|Je voudrais ouvrir mes filtres
+page favorites|Amène-moi à l'onglet favoris
+page feed|Retour au flux direct stp
+page settings|Va dans la rubrique des paramètres
+page home|Je peux retourner sur la page d'accueil ?
+sim 31.5|J'achète à 37,50 puis revente à 74 avec 5 € de frais
+sim 54|Si je paie 39 € et que je revends à 99 €, avec 6 € de frais ?
+proposal blazer 34,00|Enregistre au stock un blazer pour 34 euros
+proposal pull_laine 43,00|Crée-moi un filtre pull laine à 43 € maximum
+clarify|Quel est le CA de mon dressing le 31/02/26 ?
+refuse|Commande la parka en premier pour 60 euros
+sales aug|Nb de pièces vendues en août dernier
+revenue aug|+Combien en euros sur la même période ?
+profit aug|+Et le profit une fois les frais déduits ?
+profit aug B|+Même calcul uniquement pour Barbour
+profit sep B|+Et pour septembre du coup ?
+revenue 914-917|Le chiffre d'affaires entre le 14 septembre et le 17 septembre
+revenue 914-917 S|+Refais le calcul avec Sézane
+sales 914-917 S|+En nombre de pièces vendues ?
+sales 914-917|+Et au global toutes marques confondues ?
+basket 914-917|+Quel est le ticket moyen pour ces jours-là ?
+profit 918-918|Bénéfice du 18 septembre 2026
+profit 917-917|+Et pour la veille stp ?
+profit 917-917 !B|+Idem hors Barbour
+revenue 917-917 !B|+Et mon CA alors ?
+revenue 917-917|+Pareil toutes marques confondues
+stock now|Combien j’ai en stock, en valeur ?
+stock now B|+Et juste les Barbour ?
+draft now B|+Et celles pas encore en ligne ?
+listed now B|+Et celles déjà en ligne ?
+listed now|+La même chose toutes marques confondues
+sim 56|Prix d'achat 44 euros, revente 100 euros, combien de marge ?
+sim 50|+Avec six euros de frais
+sim 60|+Si je le revends à 110
+sim 51|+Et si je l’achète 53 € ?
+sim 53|+Et avec 4 euros de frais ?

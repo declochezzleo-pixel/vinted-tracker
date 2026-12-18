@@ -132,7 +132,7 @@ def normalize(text):
     q = re.sub(r"\bpas par rapport (?:a|au) (?:le )?mois dernier\b","",q)
     q = re.sub(r"\b(?:du|des) coup\b","",q)
     q = re.sub(r"\bdernieres?\s+j", "derniers j", q)
-    q = re.sub(r"\b(\d+)\s*(?:derniers?\s+)?(?:j|jr|jrs|jours?)\b",r"\1 jours",q)
+    q = re.sub(r"\b(\d+)\s*(?:derniers?\s+)?(?:j(?! (?:ai|en|avais|aimerais|aurais|achete|etais|y|attends|investis)\b)|jr|jrs|jours?)\b",r"\1 jours",q)
     q = re.sub(r"\b(?:benef|benefs|benefice|benefices|bnf)\b","benefice",q)
     q = re.sub(r"\b(?:cb|cmb|cbien|combient)\b","combien",q)
     q=re.sub(r"\b(?:stp|svp|dcp|du coup|dis moi|donne moi|est ce que|peux tu|tu peux|j aimerais savoir|je veux savoir|je voudrais savoir|je souhaiterais savoir|en fait|s il te plait|grosso modo)\b"," ",q).strip()
@@ -309,19 +309,25 @@ def render(k,s):
 def simulate(question):
     """Simulation isolée en euros. Les tarifs et les frais ne sont jamais supposés."""
     raw=question.lower().replace("’","'").replace("€"," euros ")
-    if not re.search(r"\d",raw) or not re.search(r"\b(?:revends?|revendu[e]?|revendant|revente)\b",raw):
+    if not re.search(r"\d",raw) or not re.search(r"\b(?:revends?|revendre|revendu[e]?|revendant|revente|vends?|vendue?|vente)\b",raw):
         return None
-    if not re.search(r"ach[eè]t[eé]|pay[eé]|achat|mettre|maximum|\bmax\b|\bde b[eé]n[eé]f|\bde marge",raw):
+    if not re.search(r"\b(?:revends?|revendre|revendue?|revendant|revente)\b",raw) and len(re.findall(r"\d+(?:[.,]\d+)?",raw))<2:
+        return None
+    if not re.search(r"ach[eè]t[eé]|pay[eé]|paie|achat|mettre|maximum|\bmax\b|\bde b[eé]n[eé]f|\bde marge",raw):
         return None
     invalid=dict(clarify=True,topic="simulation",
                  message="Précise les montants en euros, par exemple « achat 90 €, revente 150 €, frais 5 € ». Je peux aussi calculer ton prix d’achat maximum pour un bénéfice cible.")
-    if re.search(r"[$£%+\-]|\b(?:usd|dollars?|gbp|chf|livres?|chacun|par piece)\b",raw):
+    if re.search(r"[$£%+−\-]|\b(?:usd|dollars?|gbp|chf|livres?|chacun|par piece)\b",raw):
         return invalid
     raw=re.sub(r"(?<=\d)[.,](?=\d)","virgule",raw)
     text=plain(raw)
     amount=r"(\d{1,6}(?:virgule\d{1,2})?)\b"
-    sale=re.search(r"\b(?:revends?|revendu[e]?|revendant|revente) (?:a |pour |de )?"+amount,text)
-    cost=re.search(r"\b(?:achetee?|payee?|achat) (?:a |pour |de )?"+amount,text)
+    sale=re.search(r"\b(?:revends?|revendre|revendu[e]?|revendant|revente|vends?|vendue?|vente) (?:a |pour |de )?"+amount,text)
+    cost=re.search(r"\b(?:achetee?|payee?|paie|achat) (?:a |pour |de )?"+amount,text)
+    if not cost:
+        cost=re.search(r"\b"+amount+r" (?:euros? )?(?:d |a l )?achat\b",text)
+    if not sale:
+        sale=re.search(r"\b"+amount+r" (?:euros? )?(?:de |a la )?(?:revente|vente)\b",text)
     goal=re.search(r"\b"+amount+r" (?:euros? )?(?:de )?(?:benef(?:ice)?s?|marge|profit)\b",text)
     if not goal:
         goal=re.search(r"\b(?:je veux|je voudrais|j aimerais) (?:gagner|degager|faire un benefice de) "+amount,text)
@@ -395,7 +401,7 @@ def respond(con,cfg,payload,today=None):
         return dict(message=message,clarify=True)
     if has("achete moi|achete le|achete la|passe commande|envoie|supprime|efface|active|desactive|deverrouille|achete cette"):
         return clarify("Je suis en lecture seule. Je peux simuler un prix ou analyser une annonce, sans rien modifier.")
-    if has("impots?|cotisations?|urssaf|tva|net apres|fiscalite"):
+    if has("impots?|cotisations?|urssaf|tva|fiscalite") or (has("net apres") and not has("apres (?:les |mes )?(?:frais|couts|achats|boosts)")):
         return clarify("Je peux calculer le bénéfice du carnet avant impôts et cotisations. Je ne connais pas ton montant après impôts.")
     if not article:
         simulation=simulate(question)
