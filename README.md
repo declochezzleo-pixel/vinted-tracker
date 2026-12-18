@@ -35,12 +35,37 @@ Autres exemples de questions
 
 Le libellé sous Copilote indique comment la dernière réponse a été obtenue. « Qwen3 · local » indique une interprétation par le modèle, « Calcul local » un traitement direct. Le mode classique fonctionne sans Ollama. Le modèle peut se tromper de sujet. Vérifie l’indicateur, la période et la marque affichés. Le tracker calcule les chiffres et signale les coûts manquants. Les comparaisons du mois en cours portent sur les jours communs aux deux mois et celles de la semaine en cours sur les mêmes jours de la semaine précédente.
 
+### Piloter le tracker à la voix ou au clavier
+
+Ouvre le copilote et appuie sur le micro pour une demande en français. Une seconde pression annule l’écoute. Une fois la phrase reconnue, elle part au copilote local. Si tu as déjà commencé à écrire, la dictée complète ton texte et te laisse l’envoyer. Le bouton ↺ démarre une nouvelle conversation.
+
+Le bouton utilise la reconnaissance vocale du navigateur seulement s’il sait traiter le français sur cet appareil. Si un module est disponible au téléchargement, le bouton d’installation te laisse choisir. Sinon, saisis la demande au clavier ou utilise la dictée de ton système selon tes propres réglages. Le tracker ne conserve pas d’enregistrement sonore.
+
+| Pour… | Dis par exemple… |
+| --- | --- |
+| Changer de page | « Ouvre mon stock », « va sur Explorer », « ouvre les virements » |
+| Chercher dans le flux | « Cherche une veste en cuir sous 90 euros avec une marge de 25 euros » |
+| Ajuster une recherche | « Budget 80 » |
+| Préparer un filtre | « Crée un filtre veste wax sous quatre-vingt-dix euros » |
+| Préparer une vente | « Ajoute une vente manteau à 150 euros, achat 90 euros, frais 5 euros » |
+| Corriger le brouillon | « Mets la vente à 140 », « marque Nike », « sans boost » |
+| Ajouter au stock | « Ajoute au stock un pull à 35 euros » |
+| Préparer un virement en attente | « Ajoute un virement de 50 euros hier » |
+| Identifier une pièce | « Le blouson aviateur m’a rapporté combien ? » puis « le deuxième » |
+| Comparer et simuler | « Ça fait beaucoup ? » puis « et si je l’avais vendu 175 euros ? » |
+| Examiner les invendus | « Combien de stock dort depuis plus de 30 jours ? » |
+| Repérer les pertes | « Combien j’ai perdu sur les ventes à perte ? » |
+
+**Un brouillon ne modifie rien.** Dis « ouvre le formulaire » ou « annule le brouillon ». Vérifie les informations dans le formulaire habituel, dont les dates, les frais et le boost, avant d’enregistrer. Si tu vends une pièce existante, modifie sa fiche dans le stock pour éviter un doublon. Le copilote ne commande rien sur Vinted. Les mots-clés du flux portent sur la sélection disponible. Son plafond vise le coût total estimé. Pour un nouveau filtre, le plafond concerne le prix affiché hors frais.
+
+Les échanges restent sur la page en cours. Pour préremplir une autre page, le navigateur conserve un brouillon dans le stockage de session de l’onglet, le lit une seule fois à l’arrivée et refuse de l’appliquer après 30 secondes. Les recherches et changements de page sont limités à des vues du tracker. Les estimations restent dépendantes des informations du carnet. Pour un titre approchant, vérifie le nom affiché. La comparaison d’une vente porte sur la médiane des autres ventes à coût connu, toutes périodes et marques confondues.
+
 ### Fonctionnement et limites
 
 - Le service Ollama lancé par le tracker écoute sur `127.0.0.1:11435`, avec le cloud désactivé. Il s'arrête avec le lanceur. Aucun abonnement ou clé d’API de génération requis. Les fonctions de collecte Vinted du tracker restent distinctes.
 - L’interprétation transmet à ce service local la question, le type d’indicateur précédent et des repères indiquant la présence de filtres. Évite de saisir des secrets. Le modèle ne reçoit ni le fichier du carnet, ni la configuration, ni les réponses précédentes. Il choisit une analyse dans une liste fermée. Il ne peut ni modifier le carnet ni commander des articles.
 - Pour démarrer sans modèle, utilise `VT_SANS_IA=1 bash Lancer.command`. Pour proposer l’activation sur un autre Mac compatible, utilise `VT_ACTIVER_IA=1 bash Lancer.command`. Lancer directement `python3 lancer_copilote.py` conserve le mode classique par défaut.
-- Les tests `python3 -m unittest test_ia_locale test_coach test_dialogue_fr` utilisent une base temporaire et un service simulé. Le test du lanceur interroge le vrai modèle local sans consulter le carnet.
+- Les tests `python3 -m unittest test_ia_locale test_coach test_dialogue_fr test_commandes_fr` utilisent une base temporaire et un service simulé. Avec Node.js, `node test_widget_fr.cjs` simule le navigateur et la dictée. Le test du lanceur interroge le vrai modèle local sans consulter le carnet.
 
 ## Utilisation
 
