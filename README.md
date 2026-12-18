@@ -20,11 +20,18 @@ python3 -m pip install -r requirements.txt
 
 1. Sur le Mac personnel, installe [Ollama pour macOS](https://ollama.com/download/mac) en le glissant dans Applications. Le lanceur peut aussi ouvrir le site officiel si Ollama est absent.
 2. Ferme l’ancien tracker puis double-clique sur `Lancer.command`. Depuis le dossier du projet, `bash Lancer.command` fonctionne aussi. Sur M5, réponds **o** pour activer le modèle local. Le premier lancement télécharge [Qwen3 4B](https://ollama.com/library/qwen3:4b) si nécessaire (environ 2,5 Go).
-3. Le lanceur vérifie le modèle sur une question fictive. L’activation est mémorisée sur ce Mac après un test réussi. En cas d’échec, le mode classique reste disponible. Relance le tracker pour réessayer.
+3. Le lanceur vérifie le modèle sur une question fictive. Lors du premier démarrage de cette version, il évalue aussi cinq formulations en français et affiche le nombre de réponses correctement interprétées. Ce contrôle s’exécute sur ton Mac, sans lire ton carnet. Pour le rejouer pendant que le tracker et son modèle tournent, lance `python3 ia_locale.py --verifier` depuis le dossier du projet. L’activation est mémorisée sur ce Mac après un test réussi. En cas d’échec, le mode classique reste disponible. Relance le tracker pour réessayer.
 
 ### Essai en trois questions
 
 Dans la même conversation, demande « Combien de ventes ces 3 derniers jours ? », « Il me reste quoi dans la poche ? », puis « Et je fais mieux qu’avant ? ». Tu peux aussi essayer « Combien dort dans mes placards ? » ou « Compare mes ventes cette semaine et la semaine dernière ». Le bouton ↺ efface les messages et le contexte de la page.
+
+Autres exemples de questions
+
+- « J’ai vendu pour combien hier ? » donne le montant des ventes. « Combien de ventes hier ? » donne le nombre.
+- « Mes ventes sur trois jours », puis « Et comparé aux trois jours d’avant ? » compare deux périodes. Si les coûts sont incomplets, la comparaison des bénéfices est signalée comme indisponible.
+- « Combien de bénéfice par mois ? » détaille au maximum les 12 derniers mois. La moyenne exclut le mois en cours. Les mois sans vente entre deux mois actifs comptent dans la moyenne.
+- « Achat 90 €, revente 150 €, frais 5 € » calcule un bénéfice estimé. « Je veux 60 € de bénéfice en revendant 150 €, frais 5 €, combien mettre max ? » donne un plafond de 85 €. Les simulations ne passent aucune commande et ne modifient pas le carnet.
 
 Le libellé sous Copilote indique comment la dernière réponse a été obtenue. « Qwen3 · local » indique une interprétation par le modèle, « Calcul local » un traitement direct. Le mode classique fonctionne sans Ollama. Le modèle peut se tromper de sujet. Vérifie l’indicateur, la période et la marque affichés. Le tracker calcule les chiffres et signale les coûts manquants. Les comparaisons du mois en cours portent sur les jours communs aux deux mois et celles de la semaine en cours sur les mêmes jours de la semaine précédente.
 
@@ -33,7 +40,7 @@ Le libellé sous Copilote indique comment la dernière réponse a été obtenue.
 - Le service Ollama lancé par le tracker écoute sur `127.0.0.1:11435`, avec le cloud désactivé. Il s'arrête avec le lanceur. Aucun abonnement ou clé d’API de génération requis. Les fonctions de collecte Vinted du tracker restent distinctes.
 - L’interprétation transmet à ce service local la question, le type d’indicateur précédent et des repères indiquant la présence de filtres. Évite de saisir des secrets. Le modèle ne reçoit ni le fichier du carnet, ni la configuration, ni les réponses précédentes. Il choisit une analyse dans une liste fermée. Il ne peut ni modifier le carnet ni commander des articles.
 - Pour démarrer sans modèle, utilise `VT_SANS_IA=1 bash Lancer.command`. Pour proposer l’activation sur un autre Mac compatible, utilise `VT_ACTIVER_IA=1 bash Lancer.command`. Lancer directement `python3 lancer_copilote.py` conserve le mode classique par défaut.
-- Les tests `python3 -m unittest test_ia_locale test_coach` utilisent une base temporaire et un service simulé. Le test du lanceur interroge le vrai modèle local sans consulter le carnet.
+- Les tests `python3 -m unittest test_ia_locale test_coach test_dialogue_fr` utilisent une base temporaire et un service simulé. Le test du lanceur interroge le vrai modèle local sans consulter le carnet.
 
 ## Utilisation
 
