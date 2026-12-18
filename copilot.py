@@ -193,6 +193,11 @@ WIDGET = r"""
  form{border:1px solid #dcd9ed;margin:10px 15px 0;border-radius:15px;padding:6px 6px 6px 12px}
  form:focus-within{border-color:var(--purple);box-shadow:0 0 0 3px #efedfc}
  input{flex:1;min-width:0;outline:none}form button{width:36px;height:36px;border-radius:11px;background:var(--purple);color:white;font-size:21px}
+ #photo{background:transparent;color:var(--purple);flex:none;font-size:19px;width:28px;display:grid;place-items:center}
+ #talk{font-size:12px;padding:7px 9px;border-radius:12px;color:#41388c;background:#f1effd;white-space:nowrap;margin-left:auto}
+ #talk[aria-pressed=true],.confirm{background:var(--purple);color:white}
+ .verify{font-size:12px;margin:9px 0 0}.option.confirm{display:block;color:white;background:var(--purple)}
+ #fresh{margin-left:0}form{gap:6px;padding-left:7px}
  #mic{flex:none;color:var(--purple);background:#f1effd;display:grid;place-items:center}
  #mic[aria-pressed=true]{color:white;background:#b82747}
  .option{display:inline-block;background:white;color:#41388c;border:1px solid #d5d1f6;border-radius:10px;padding:8px 11px;font-size:13px;font-weight:600;margin:8px 5px 0 0}
@@ -206,22 +211,116 @@ WIDGET = r"""
  <div id="tip"><button id="ask">Besoin d’un coup de main ?</button><button class="close" id="hide" aria-label="Masquer le conseil">×</button></div>
  <button id="launch" aria-label="Ouvrir le copilote" aria-haspopup="dialog">${avatar}</button>
  <section hidden role="dialog" aria-label="Copilote du tracker">
- <header><span class="face">${avatar}</span><div><b>Copilote</b><small>Analyse locale</small></div><button id="fresh" class="close" aria-label="Nouvelle conversation" title="Nouvelle conversation">↺</button><button id="close" class="close" aria-label="Fermer">×</button></header>
+ <header><span class="face">${avatar}</span><div><b>Copilote</b><small>Analyse locale</small></div><button id="talk" aria-pressed="false" title="Dicter et écouter plusieurs demandes de suite">Mains libres</button><button id="fresh" class="close" aria-label="Nouvelle conversation" title="Nouvelle conversation">↺</button><button id="close" class="close" aria-label="Fermer">×</button></header>
  <div id="log" role="log" aria-live="polite">
  <h3>On regarde quoi ensemble ?</h3><p>Parle-moi de tes ventes ou demande-moi de chercher une pièce, préparer un filtre ou ajouter un article au carnet.</p>
  <div id="choices"></div>
  </div>
- <form><button type="button" id="mic" aria-label="Dicter une demande" aria-pressed="false" title="Dicter en français"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M9 22h6"/></svg></button><input aria-label="Ta question" placeholder="Pose une question…" maxlength="300" required autocomplete="off"><button type="submit" id="send" aria-label="Envoyer">↑</button></form>
- <footer>Micro local · Aucun achat automatique par le chat</footer>
+ <form><button type="button" id="photo" aria-label="Analyser une photo" title="Analyser une photo"><svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path d="M3 6h4l2-3h6l2 3h4v14H3Z"/><circle cx="12" cy="13" r="4"/></svg></button><button type="button" id="mic" aria-label="Dicter une demande" aria-pressed="false" title="Dicter en français"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M9 22h6"/></svg></button><input aria-label="Ta question" placeholder="Pose une question…" maxlength="300" required autocomplete="off"><button type="submit" id="send" aria-label="Envoyer">↑</button></form>
+ <input id="imageFile" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+ <footer>Micro local · Achats bloqués dans le chat</footer>
  </section>`
  const $=s=>root.querySelector(s), panel=$('section'), log=$('#log'), input=$('input');
  let topic='',period='',context={},busy=false;
- const initial='Analyse locale';
+ const memoryKey='vt.dialog.v2';
+ let client='',ticket='',loop=false,turns=0,spoken=null,recover=null;
+ let selectedPhoto=null;
+ function newClient(){
+   return window.crypto?.getRandomValues?Array.from(window.crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''):'';
+ }
+ client=newClient();
+ if(client)try{
+   const stored=JSON.parse(sessionStorage.getItem(memoryKey)||'null');
+   if(stored?.until>Date.now()&&/^[a-f0-9]{32}$/.test(stored.client)){
+     client=stored.client;context=stored.context||{};topic=stored.topic||'';period=stored.period||'';
+   }else sessionStorage.removeItem(memoryKey);
+ }catch{}
+ function remember(){
+   if(!client)return;
+   try{sessionStorage.setItem(memoryKey,JSON.stringify({client,context,topic,period,until:Date.now()+1200000}))}catch{}
+ }
+ function endLoop(){
+   loop=false;turns=0;
+   $('#talk').setAttribute('aria-pressed','false');$('#talk').textContent='Mains libres';
+   if(spoken){spoken=null;window.speechSynthesis?.cancel()}
+ }
+ function announce(text){
+   if(!loop||document.hidden||panel.hidden)return;
+   const synth=window.speechSynthesis;
+   const local=synth?.getVoices().find(v=>v.localService&&/^fr(-|_)/i.test(v.lang));
+   if(!local||!window.SpeechSynthesisUtterance){
+     endLoop();bubble('Aucune voix française locale disponible. Tu peux toujours utiliser le micro pour une demande.');return;
+   }
+   const u=new window.SpeechSynthesisUtterance(text.slice(0,800));
+   u.lang=local.lang;u.voice=local;spoken=u;
+   voiceLabel.textContent='Lecture · micro pour interrompre';
+   u.onend=()=>{
+     if(spoken!==u)return;
+     spoken=null;
+     if(!loop||document.hidden||panel.hidden||++turns>=10){endLoop();voiceStop();return}
+     window.setTimeout(()=>{if(loop&&!busy&&!speech&&!waiting&&!document.hidden&&!panel.hidden)mic.click()},350);
+   };
+   u.onerror=()=>{if(spoken===u){endLoop();voiceStop()}};
+   synth.speak(u);
+ }
+ function clearTicket(){ticket='';log.querySelectorAll('.confirm').forEach(el=>el.disabled=true)}
+ function confirmation(box,data){
+   const b=document.createElement('button');
+   b.className='option confirm';b.textContent='Confirmer · '+data.code;
+   b.onclick=()=>{if(ticket===data.ticket)ask('Confirme '+data.code)};
+   const hint=document.createElement('div');
+   hint.textContent='Pour valider dans les 3 minutes, dis « confirme '+data.code+' » ou utilise le bouton.';
+   hint.className='verify';box.append(hint,b);
+ }
+ function option(box,label,handler){
+   const b=document.createElement('button');b.className='option';b.textContent=label;b.onclick=handler;
+   box.append(b);
+ }
+ function choosePhoto(){endLoop();voiceStop();$('#imageFile').click()}
+ async function picture(src){
+   if(busy)return;
+   endLoop();voiceStop();clearTicket();
+   busy=true;mic.disabled=$('#fresh').disabled=$('#send').disabled=$('#photo').disabled=true;
+   const box=bubble('Analyse locale de la photo…');
+   let url;
+   try{
+     const img=new Image();
+     if(typeof src==='string'){
+       const photoURL=new URL(src);
+       if(photoURL.protocol!=='https:'||!/[.]vinted[.](net|fr|com)$/.test(photoURL.hostname))throw Error();
+       img.crossOrigin='anonymous';img.referrerPolicy='no-referrer';img.src=photoURL.href;
+     }else{
+       if(!['image/png','image/jpeg','image/webp'].includes(src.type)||src.size>12*1024*1024)throw Error();
+       img.src=url=URL.createObjectURL(src);
+     }
+     await img.decode();
+     const canvas=document.createElement('canvas'),s=Math.min(1,896/Math.max(img.naturalWidth,img.naturalHeight));
+     canvas.width=Math.max(1,Math.round(img.naturalWidth*s));canvas.height=Math.max(1,Math.round(img.naturalHeight*s));
+     canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);
+     const image=canvas.toDataURL('image/jpeg',.80).split(',')[1];
+     const response=await fetch('/api/copilot/photo',{method:'POST',headers:{'Content-Type':'application/json'},
+       body:JSON.stringify({image,client}),signal:AbortSignal.timeout(70000)});
+     if(!response.ok)throw Error();
+     const data=await response.json();box.textContent=data.message;
+     $('header small').textContent=data.engine==='vision'?'Gemma 3 · local':'Photo non analysée';
+   }catch{
+     box.textContent='Photo inaccessible ou trop grande. Choisis une image JPEG, PNG ou WebP de moins de 12 Mo.';
+     option(box,'Choisir une photo',choosePhoto);
+   }finally{
+     if(url)URL.revokeObjectURL(url);
+     busy=false;mic.disabled=$('#fresh').disabled=$('#send').disabled=$('#photo').disabled=false;
+     log.scrollTop=log.scrollHeight;
+   }
+ }
+ const initial=topic?'Contexte conservé':'Analyse locale';
+ if(topic)$('header small').textContent=initial;
  $('#fresh').onclick=()=>{
    if(busy)return;
-   voiceStop();topic=period='';context={};article=null;
+   endLoop();voiceStop();clearTicket();topic=period='';context={};article=null;selectedPhoto=null;
+   if(client)fetch('/api/copilot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:'Nouvelle conversation',client,mode:'reset'})}).catch(()=>{});
+   client=newClient();remember();
    log.querySelectorAll('article').forEach(el=>el.remove());
-   $('header small').textContent=initial;
+   $('header small').textContent='Analyse locale';
    input.value='';input.placeholder='Pose une question…';input.focus();
  };
  const page=location.pathname;
@@ -241,11 +340,11 @@ WIDGET = r"""
  for(const text of suggestions){const b=document.createElement('button');b.textContent=text;$('#choices').append(b)}
  document.addEventListener('vt-question',ev=>{
    if(busy)return;
-   context={};topic=period='';article=String(ev.detail);$('#launch').click();ask('Analyser cet article');
+   selectedPhoto=ev.detail?.photo||null;context={};topic=period='';article=String(ev.detail?.id??ev.detail);$('#launch').click();ask('Analyser cet article');
    input.placeholder='Ça vaut le coup à 75 € ?';
  });
  $('#launch').onclick=$('#ask').onclick=()=>{try{localStorage.setItem('vt-tip-off','1')}catch{}$('#tip').hidden=$('#launch').hidden=true;panel.hidden=false;input.focus()};
- $('#close').onclick=()=>{voiceStop();article=null;input.placeholder="Pose une question…";panel.hidden=true;$('#launch').hidden=false;$('#launch').focus()};
+ $('#close').onclick=()=>{endLoop();voiceStop();article=null;selectedPhoto=null;input.placeholder="Pose une question…";panel.hidden=true;$('#launch').hidden=false;$('#launch').focus()};
  root.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Escape'&&!panel.hidden)$('#close').click()});
  function bubble(text,mine=false){
    const el=document.createElement('article');el.textContent=text;if(mine)el.className='mine';
@@ -253,17 +352,33 @@ WIDGET = r"""
  }
  async function ask(question){
    if(busy||!question.trim())return;
+   if(/^(?:stop|arrête|arrete|fin de conversation|coupe le micro)[.!?]?$/i.test(question.trim())){
+     endLoop();voiceStop();return
+   }
+   if(selectedPhoto&&/^(?:analyse|regarde) (?:la|cette|les) photos?/i.test(question)){await picture(selectedPhoto);return}
    voiceStop();
    log.querySelectorAll('.option').forEach(el=>el.disabled=true);
    busy=true;mic.disabled=$('#fresh').disabled=$('#send').disabled=true;
-   bubble(question,true);const box=bubble('Analyse en cours…');
+   const confirming=/^(?:je )?confirme/i.test(question);
+   bubble(confirming?'Confirmation':question,true);const box=bubble('Analyse en cours…');
+   let say='';
    try{
-     const r=await fetch('/api/copilot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question,topic,period,article,context}),signal:AbortSignal.timeout(45000)});
+     const r=await fetch('/api/copilot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question,topic,period,article,context,client,ticket}),signal:AbortSignal.timeout(45000)});
      if(!r.ok)throw Error();
      const data=await r.json();box.textContent=data.message;
+     if(!data.keep)clearTicket();
+     if(data.ticket&&data.code){
+       ticket=data.ticket;confirmation(box,data);
+     }else if(data.keep&&recover){
+       confirmation(box,recover);
+     }
+     if(!data.keep)recover=data.ticket?{ticket:data.ticket,code:data.code}:null;
+     say=data.action?'':data.message+(data.ticket?' Pour valider, dis confirme suivi du code affiché.':'');
+     if(data.choosePhoto)option(box,'Choisir une photo',choosePhoto);
+     if(article&&selectedPhoto)option(box,'Examiner la photo',()=>picture(selectedPhoto));
      const modes={classic:'Mode classique',direct:'Calcul local',qwen:'Qwen3 · local',fallback:'IA indisponible · classique'};
      $('header small').textContent=modes[data.engine]||initial;
-     if(!data.clarify){
+     if(!data.clarify&&data.action?.kind!=='page'){
        context=data.context||{};topic=data.topic||'';period=data.period||'';
        if(data.path!=='/feed'){article=null;input.placeholder='Pose une question…'}
      }
@@ -271,7 +386,8 @@ WIDGET = r"""
        const b=document.createElement('button');b.textContent=label;b.className='option';
        b.onclick=()=>ask(label);box.append(b);
      }
-     if(data.action)navigate(data.action);
+     remember();
+     if(data.action){endLoop();navigate(data.action);}
      for(const item of data.picks||[]){
        const url=new URL(item.url);
        if(url.protocol!=='https:'||!['vinted.fr','www.vinted.fr'].includes(url.host)||!url.pathname.startsWith('/items/'))continue;
@@ -281,17 +397,17 @@ WIDGET = r"""
      if(Object.hasOwn(paths,data.path)){
        const link=document.createElement('a');link.href=data.path;link.textContent=paths[data.path];box.append(link);
      }
-   }catch{box.textContent='Analyse indisponible. Vérifie que le tracker est lancé et réessaie.'}
-   finally{busy=false;mic.disabled=$('#fresh').disabled=$('#send').disabled=false;log.scrollTop=log.scrollHeight}
+   }catch{endLoop();clearTicket();box.textContent=confirming?'Confirmation non vérifiée. Vérifie les données avant toute nouvelle saisie.':'Analyse indisponible. Vérifie que le tracker est lancé et réessaie.'}
+   finally{busy=false;mic.disabled=$('#fresh').disabled=$('#send').disabled=false;log.scrollTop=log.scrollHeight;if(say)announce(say)}
  }
  $('#choices').onclick=e=>{if(!busy&&e.target.matches('button')){context={};topic=period='';article=null;ask(e.target.textContent)}};
  $('form').onsubmit=e=>{e.preventDefault();if(!busy&&input.value.trim()){ask(input.value);input.value=''}};
- const pages={home:'/',feed:'/feed',filters:'/filters',explore:'/opportunities/marques',
+ const pages={purchase:'/purchase',home:'/',feed:'/feed',filters:'/filters',explore:'/opportunities/marques',
    niches:'/opportunities/niches',models:'/opportunities/sellers?vue=pieces',
    sellers:'/opportunities/sellers',categories:'/opportunities/categories',favorites:'/opportunities/favorites',
    stock:'/dashboard?tab=stock',sales:'/dashboard?tab=ventes',ledger:'/dashboard',transfers:'/dashboard?tab=virements',
    boosts:'/dashboard?tab=boost',settings:'/settings',security:'/securite'};
- const destinations={search:'/feed',item:'/dashboard',filter:'/filters/new',transfer:pages.transfers};
+ const destinations={simulation:'/purchase',search:'/feed',item:'/dashboard',filter:'/filters/new',transfer:pages.transfers};
  const transferKey='vt.copilote.trajet';
  let changed=false;
  document.addEventListener('input',ev=>{
@@ -305,6 +421,13 @@ WIDGET = r"""
  function applyAction(action){
    const f=action.fields;
    if(!f||typeof f!=='object')return false;
+   if(action.kind==='simulation'){
+     const mode=document.getElementById('r_mode'),name=document.getElementById('r_name'),keywords=document.getElementById('r_keywords');
+     if(!mode||!name||!keywords||name.value||keywords.value||mode.value!=='dry_run')return false;
+     document.getElementById('creation').open=true;
+     fill(name,f.keywords);fill(keywords,f.keywords);fill(document.getElementById('r_price'),f.cap);
+     $('#close').click();name.focus();changed=true;return true;
+   }
    if(action.kind==='search'){
      const query=document.getElementById('work-query');
      if(!query)return false;
@@ -312,7 +435,7 @@ WIDGET = r"""
      fill(document.getElementById('work-budget'),f.budget||'');
      fill(document.getElementById('work-min'),f.min_gain||'');
      if(f.min_gain)document.getElementById('work-min')?.closest('details')?.setAttribute('open','');
-     context={key:'brouillon',kind:'search',fields:f};
+     context={key:'brouillon',kind:'search',fields:f};remember();
      return true;
    }
    if(action.kind==='filter'){
@@ -385,12 +508,13 @@ WIDGET = r"""
    voiceLabel.textContent=voiceDefault;
  }
  function voiceFallback(){
-   voiceStop();
+   endLoop();voiceStop();
    input.focus();
    bubble('La reconnaissance locale du français est indisponible ici. Tu peux dicter dans le champ avec la dictée de ton clavier, puis envoyer.');
  }
  mic.onclick=async()=>{
-   if(speech||waiting){voiceStop();return}
+   if(spoken){spoken=null;window.speechSynthesis?.cancel()}
+   if(speech||waiting){endLoop();voiceStop();return}
    if(busy)return;
    const Speech=window.SpeechRecognition||window.webkitSpeechRecognition;
    if(!Speech||!('processLocally' in Speech.prototype)||typeof Speech.available!=='function')return voiceFallback();
@@ -401,7 +525,7 @@ WIDGET = r"""
      const status=await Speech.available(settings);
      if(token!==voiceToken)return;
      if(status==='downloadable'&&typeof Speech.install==='function'){
-       voiceStop();
+       endLoop();voiceStop();
        const line=bubble('Le module français du navigateur est nécessaire pour dicter sur cet appareil.');
        const b=document.createElement('button');b.className='option';b.textContent='Installer le français';
        b.onclick=async()=>{
@@ -428,13 +552,39 @@ WIDGET = r"""
      };
      r.onerror=ev=>{
        if(token!==voiceToken)return;
-       voiceStop();
+       endLoop();voiceStop();
        bubble(ev.error==='not-allowed'?'Autorise le micro pour dicter ou écris ta demande.':'Je n’ai pas entendu la demande. Réessaie ou écris-la.');
      };
-     r.onend=()=>{if(token===voiceToken)voiceStop()};
+     r.onend=()=>{if(token===voiceToken){endLoop();voiceStop()}};
      r.start();
    }catch{if(token===voiceToken)voiceFallback()}
  };
- document.addEventListener('visibilitychange',()=>{if(document.hidden)voiceStop()});
+ document.addEventListener('visibilitychange',()=>{if(document.hidden){endLoop();voiceStop()}});
+ $('#talk').onclick=()=>{
+   if(loop){endLoop();voiceStop();return}
+   if(busy)return;
+   voiceStop();loop=true;turns=0;
+   $('#talk').setAttribute('aria-pressed','true');$('#talk').textContent='Arrêter';
+   window.speechSynthesis?.getVoices();mic.click();
+ };
+ $('#photo').onclick=()=>{if(selectedPhoto)picture(selectedPhoto);else choosePhoto()};
+ $('#imageFile').onchange=ev=>{const f=ev.target.files?.[0];ev.target.value='';if(f)picture(f)};
+ if(client&&page==='/'){
+   (async()=>{
+     try{
+       const key='vt.brief.day',day=new Date().toDateString();
+       if(sessionStorage.getItem(key)===day)return;
+       const res=await fetch('/api/copilot',{method:'POST',headers:{'Content-Type':'application/json'},
+         body:JSON.stringify({mode:'briefing',question:'Mon briefing',client})});
+       if(!res.ok)return;
+       const data=await res.json();
+       if(!data.message||busy||!panel.hidden)return;
+       sessionStorage.setItem(key,day);
+       const b=document.createElement('button');b.textContent=data.message;b.onclick=()=>ask('Mon briefing');
+       $('#choices').prepend(b);
+       if(!$('#tip').hidden)$('#ask').textContent='Une priorité à voir';
+     }catch{}
+   })();
+ }
 })();
 </script>"""
