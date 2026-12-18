@@ -180,7 +180,7 @@ WIDGET = r"""
  section{display:flex;flex-direction:column;background:white;border-radius:22px;overflow:hidden;border:1px solid #e3e1f1;width:min(385px,calc(100vw - 28px));height:min(558px,calc(100dvh - 48px));box-shadow:0 20px 70px #23195229,0 2px 9px #2319520d}
  header,form{display:flex;align-items:center;gap:11px}header{padding:16px 18px;border-bottom:1px solid #ebeaf4;background:linear-gradient(110deg,#f3f1ff,white)}
  .face{width:42px;height:42px}.face svg{width:32px}
- header b{display:block;font-size:16px;letter-spacing:-.4px}small{color:#626c82;font-size:12px}
+ header>div{min-width:0}header small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}header b{display:block;font-size:16px;letter-spacing:-.4px}small{color:#626c82;font-size:12px}
  small:before{content:"";display:inline-block;width:7px;height:7px;background:#269269;border-radius:50%;margin-right:6px}
  #fresh{margin-left:auto;font-size:17px}#log{padding:20px;overflow:auto;flex:1;overscroll-behavior:contain}
  h3{margin:0 0 5px;font-size:19px;letter-spacing:-.5px}p{margin:0 0 16px;color:#536078}
@@ -221,7 +221,7 @@ WIDGET = r"""
  <footer>Micro local · Achats bloqués dans le chat</footer>
  </section>`
  const $=s=>root.querySelector(s), panel=$('section'), log=$('#log'), input=$('input');
- let topic='',period='',context={},busy=false;
+ let topic='',period='',context={},busy=false,until=0;
  const memoryKey='vt.dialog.v2';
  let client='',ticket='',loop=false,turns=0,spoken=null,recover=null;
  let selectedPhoto=null;
@@ -232,12 +232,13 @@ WIDGET = r"""
  if(client)try{
    const stored=JSON.parse(sessionStorage.getItem(memoryKey)||'null');
    if(stored?.until>Date.now()&&/^[a-f0-9]{32}$/.test(stored.client)){
-     client=stored.client;context=stored.context||{};topic=stored.topic||'';period=stored.period||'';
+     until=stored.until;client=stored.client;context=stored.context||{};topic=stored.topic||'';period=stored.period||'';
    }else sessionStorage.removeItem(memoryKey);
  }catch{}
  function remember(){
+   until=Date.now()+1200000;
    if(!client)return;
-   try{sessionStorage.setItem(memoryKey,JSON.stringify({client,context,topic,period,until:Date.now()+1200000}))}catch{}
+   try{sessionStorage.setItem(memoryKey,JSON.stringify({client,context,topic,period,until}))}catch{}
  }
  function endLoop(){
    loop=false;turns=0;
@@ -312,7 +313,13 @@ WIDGET = r"""
      log.scrollTop=log.scrollHeight;
    }
  }
- const initial=topic?'Contexte conservé':'Analyse locale';
+ function scopeLabel(){
+   const labels={sales:'Ventes',profit:'Bénéfice',revenue:'CA',basket:'Panier',stock:'Stock',draft:'À publier',listed:'En ligne',fees:'Frais',ratio:'Marge / CA',purchases:'Achats',summary:'Bilan'};
+   if(!Object.hasOwn(labels,context.key))return '';
+   const brand=Array.isArray(context.pair)?context.pair.join(' / '):(context.exclude?'hors '+context.brand:context.brand);
+   return [labels[context.key],brand,context.product,context.period].filter(Boolean).join(' · ').slice(0,55)
+ }
+ const initial=topic?scopeLabel()||'Contexte conservé':'Analyse locale';
  if(topic)$('header small').textContent=initial;
  $('#fresh').onclick=()=>{
    if(busy)return;
@@ -340,7 +347,7 @@ WIDGET = r"""
  for(const text of suggestions){const b=document.createElement('button');b.textContent=text;$('#choices').append(b)}
  document.addEventListener('vt-question',ev=>{
    if(busy)return;
-   selectedPhoto=ev.detail?.photo||null;context={};topic=period='';article=String(ev.detail?.id??ev.detail);$('#launch').click();ask('Analyser cet article');
+   selectedPhoto=ev.detail?.photo||null;context={};topic=period='';until=0;article=String(ev.detail?.id??ev.detail);$('#launch').click();ask('Analyser cet article');
    input.placeholder='Ça vaut le coup à 75 € ?';
  });
  $('#launch').onclick=$('#ask').onclick=()=>{try{localStorage.setItem('vt-tip-off','1')}catch{}$('#tip').hidden=$('#launch').hidden=true;panel.hidden=false;input.focus()};
@@ -352,6 +359,13 @@ WIDGET = r"""
  }
  async function ask(question){
    if(busy||!question.trim())return;
+   if(until&&Date.now()>=until){
+     context={};topic=period='';article=null;selectedPhoto=null;
+     clearTicket();client=newClient();until=0;
+     try{sessionStorage.removeItem(memoryKey)}catch{}
+     $('header small').textContent='Analyse locale';
+     bubble('Le contexte a expiré après 20 minutes. Précise à nouveau la période ou la marque.');
+   }
    if(/^(?:stop|arrête|arrete|fin de conversation|coupe le micro)[.!?]?$/i.test(question.trim())){
      endLoop();voiceStop();return
    }
@@ -377,11 +391,12 @@ WIDGET = r"""
      if(data.choosePhoto)option(box,'Choisir une photo',choosePhoto);
      if(article&&selectedPhoto)option(box,'Examiner la photo',()=>picture(selectedPhoto));
      const modes={classic:'Mode classique',direct:'Calcul local',qwen:'Qwen3 · local',fallback:'IA indisponible · classique'};
-     $('header small').textContent=modes[data.engine]||initial;
+     $('header small').textContent=modes[data.engine]||'Analyse locale';
      if(!data.clarify&&data.action?.kind!=='page'){
        context=data.context||{};topic=data.topic||'';period=data.period||'';
        if(data.path!=='/feed'){article=null;input.placeholder='Pose une question…'}
      }
+     if(scopeLabel()&&!data.ticket)$('header small').textContent=scopeLabel();
      for(const label of (data.options||[]).slice(0,5)){
        const b=document.createElement('button');b.textContent=label;b.className='option';
        b.onclick=()=>ask(label);box.append(b);

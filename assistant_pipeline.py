@@ -6,6 +6,7 @@ import analyste_local
 import recherche_locale
 import assistant_actions as actions
 import coach
+import conversation_fr
 import ia_locale
 from copilot import plain
 
@@ -49,14 +50,19 @@ def dispatch(con,cfg,payload,today):
         parts=re.split(r"\s+(?:puis|et aussi|ensuite)\s+",q)
         if 2<=len(parts)<=3:
             lines=[]
+            scope=payload["context"]
             for part in parts:
                 obj=analyste_local.respond(con,cfg,{"question":part},today)
                 if not obj:
-                    obj=coach.respond(con,cfg,{"question":part},today)
+                    obj=coach.respond(con,cfg,{"question":part,"context":scope},today)
                 if not obj or obj.get("clarify") or obj.get("action") or obj.get("picks"):
                     return actions.message("Donne-moi ces demandes séparément pour conserver tous les critères. Je n’ai rien modifié.")
                 lines.append(obj["message"])
-            return actions.message("\n\n".join(lines))
+                scope=obj.get("context",{})
+            return actions.message("\n\n".join(lines),context=scope,topic=obj.get("topic",""))
+    resolved=conversation_fr.resolve(con,cfg,payload,today)
+    if resolved:
+        return resolved
     result=analyste_local.respond(con,cfg,payload,today)
     if result:
         return result
@@ -76,7 +82,9 @@ def respond(con,cfg,payload,today=None):
     if not isinstance(payload.get("context"),dict):
         payload=dict(payload,context={})
     try:
-        return dispatch(con,cfg,payload,today or coach.date.today())
+        today=today or coach.date.today()
+        result=dispatch(con,cfg,payload,today)
+        return conversation_fr.remember(payload["context"],result,today)
     except (ValueError,TypeError,KeyError,OverflowError,IndexError,AttributeError,RecursionError) as exc:
         # Les erreurs des bibliothèques et champs arbitraires ne sont jamais renvoyées.
         safe=str(exc)

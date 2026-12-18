@@ -119,8 +119,14 @@ def respond(con,payload,today):
         return answer("Essaie « Cherche une veste en cuir sous 90 € », « Ajoute au stock un pull à 35 € », « Mes ventes hier », « Top 3 des articles ce mois » ou « Ouvre mes virements ». Je prépare les formulaires. Tu valides les enregistrements.")
     if re.search(r"\b(?:supprime|efface|active|desactive|deverrouille|auto buy|autobuy|envoie|commande|paie maintenant|achete moi|achete le|achete la|achete cette)\b",q):
         return None
-    target=re.fullmatch(r"(?:(?:peux tu|tu peux) )?(?:(?:ouvre|affiche|montre|emmene|amene|va|retourne)(?: moi)?(?: sur| dans| a| au)? )?(?:(?:mon|ma|mes|le|la|les|l|des|aux) )?(.+?)(?: stp)?",q)
-    if target and target[1] in PAGES and (re.search(r"\b(?:ouvre|affiche|montre|emmene|amene|va|retourne)\b",q) or q=="explorer"):
+    destination=re.sub(r"^(?:est ce que |stp |s il te plait )?(?:tu peux |peux tu |on peut |peut on |je voudrais |j aimerais |je veux |est ce que tu peux )?", "", q)
+    destination=re.sub(r"^(?:tu m ouvres|tu ouvres|m ouvrir|ouvrir|ouvre moi)\b","ouvre",destination)
+    destination=re.sub(r"^aller\b","va",destination)
+    destination=re.sub(r"\b(?:(?:la|l|le) )?(?:page|onglet|section|rubrique) (?:des |de |du |d )?", "", destination)
+    destination=re.sub(r"flux en direct\b","flux direct",destination)
+    destination=re.sub(r" (?:s il te plait|svp)$","",destination)
+    target=re.fullmatch(r"(?:(?:peux tu|tu peux) )?(?:(?:ouvre|affiche|montre|emmene|amene|va|retourne)(?: moi)?(?: sur| dans| a| au)? )?(?:(?:mon|ma|mes|le|la|les|l|des|aux) )?(.+?)(?: stp)?",destination)
+    if target and target[1] in PAGES and (re.search(r"\b(?:ouvre|affiche|montre|emmene|amene|va|retourne)\b",destination) or q=="explorer"):
         return answer("Ouverture de la page demandée.",action={"kind":"page","view":PAGES[target[1]]})
     kind=ctx.get("kind")
     if ctx.get("key")=="brouillon" and isinstance(kind,str) and kind in DRAFT_FIELDS:
@@ -203,6 +209,8 @@ def respond(con,payload,today):
         return answer("Indique « aujourd’hui » ou « hier ». Pour une autre date, complète le formulaire.")
     when=(today-timedelta(days=int("hier" in content.split()))).isoformat()
     content=re.sub(r"\b(?:hier|aujourd'hui)\b","",content).strip()
+    if purchase:
+        content=re.sub(r" (?:achetee?|payee?)(?: a| pour)? (?=\d)", " a ",content)
     fields={}
     if re.search(r"\bsans boost\b",content):
         fields["boost_mode"]="aucun"

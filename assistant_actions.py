@@ -330,11 +330,26 @@ def actions(con,payload,today):
         if re.search(r"\b(?:active|achete|paie|passe|autorise|deverrouille|confirme)\b",q):
             return message("Je ne peux ni donner ton accord, ni déverrouiller, ni acheter. Je peux préparer une simulation à vérifier.")
         return None
+    if re.match(r"^(?:(?:vas y|stp|peux tu|tu peux|ne|surtout ne) )?(?:commande|paie|paye|prends (?:le|la|ce|cette|tout|les)|je confirme l achat de|je veux acheter|je voudrais acheter)\b",q) and not re.search(r"\b(?:revendu|revends|revente|simule|simulation)\b",q):
+        return message("Aucun achat lancé. Le chat peut analyser une annonce ou calculer ton prix maximum, sans passer commande.",clarify=True)
     if not (ctx.get("key")=="brouillon" and q.startswith(("mets ","change "))):
         mem=memory(con,text)
         if mem is not None:
             return mem
-    received=re.fullmatch(r"(?:(?:marque|passe|note) (?:le )?)?virement (?:de )?"+PRICE+r" (?:comme )?recu(?: (hier|aujourd'hui))?",text)
+    # Le mot « reçu » n'est jamais transformé en virement en attente.
+    incoming=re.fullmatch(r"(?:note|ajoute|enregistre) (?:un |le )?virement recu(?: de)? "+PRICE+r"(?: (hier|aujourd'hui))?",text)
+    if incoming:
+        amount=money(incoming[1],positive=True)
+        when=(today-timedelta(days=int(incoming[2]=="hier"))).isoformat()
+        carnet.ensure(con)
+        existing=carnet.transfers(con)
+        if not any(r["amount"]==amount and not r["received_at"] for r in existing):
+            if any(r["amount"]==amount and r["received_at"]==when for r in existing):
+                return message("Un virement identique est déjà enregistré comme reçu à cette date.")
+            row=dict(id="vi_"+uuid.uuid4().hex[:12],date=when,amount=amount,received_at=when)
+            return Proposal(f"Créer un virement de {eur(amount)} demandé et reçu le {when}",
+                            [Change("carnet_transfers",row["id"],None,row)])
+    received=incoming or re.fullmatch(r"(?:(?:marque|passe|note) (?:le )?)?virement (?:de )?"+PRICE+r" (?:comme )?recu(?: (hier|aujourd'hui))?",text)
     if received:
         amount=money(received[1],positive=True)
         matches=[r for r in carnet.transfers(con) if not r["received_at"] and r["amount"]==amount]

@@ -21,7 +21,8 @@ function run(path="/",storage=new Map(),local=true,rich=false){
     abort(){}
   }
   let response={};const speeches=[];
-  const globals={document,window:{SpeechRecognition:local?Speech:null},AbortSignal,URL,Event,
+  let clock=Date.now();
+  const globals={Date:{now:()=>clock},document,window:{SpeechRecognition:local?Speech:null},AbortSignal,URL,Event,
     location:{pathname:path.split("?")[0],search:path.includes("?")?"?"+path.split("?")[1]:"",assign:dst=>opened.push(dst)},
     sessionStorage:{setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k),removeItem:k=>storage.delete(k)},
     localStorage:{getItem(){},setItem(){}},
@@ -46,7 +47,7 @@ function run(path="/",storage=new Map(),local=true,rich=false){
   async function type(q,data){
     response=data;node("input").value=q;node("form").onsubmit({preventDefault(){}});await tick();
   }
-  return {node,opened,requests,microphones,speak,type,speeches,tick,setResponse:v=>{response=v}}
+  return {advance:ms=>{clock+=ms},node,opened,requests,microphones,speak,type,speeches,tick,setResponse:v=>{response=v}}
 }
 (async()=>{
   let storage=new Map(),app=run("/",storage);
@@ -111,6 +112,23 @@ function run(path="/",storage=new Map(),local=true,rich=false){
   assert.equal(other.requests[0].context.brand,'nike');
   assert.equal(other.requests[0].context.period,'3 jours');
   assert.equal(other.requests[0].ticket,'');
+  const scoped=run('/dashboard',new Map(),true,true);
+  await scoped.type('CA sur trois jours',{topic:'revenue',message:'130 €',
+      context:{key:'revenue',brand:'nike',period:'3 jours',history:[{key:'sales',period:'hier'}]}});
+  assert.equal(scoped.node('header small').textContent,'CA · nike · 3 jours');
+  await scoped.type('Pardon ?', {message:'Précise',clarify:true});
+  await scoped.type('Et le bénéfice ?', {message:'58 €',topic:'profit',context:{key:'profit',period:'3 jours'}});
+  assert.equal(scoped.requests.at(-1).context.history[0].period,'hier');
+  scoped.node('#fresh').click();
+  await scoped.type('Et hier ?', {message:'Précise',clarify:true});
+  assert.deepEqual(scoped.requests.at(-1).context,{});
+  assert.equal(scoped.requests.at(-1).topic,'');
+  const expired=run('/dashboard',new Map(),true,true);
+  await expired.type('ventes',{topic:'sales',context:{key:'sales',period:'hier'},message:'Une vente'});
+  expired.advance(1200001);
+  await expired.type('et le bénéfice ?', {message:'Précise',clarify:true});
+  assert.deepEqual(expired.requests.at(-1).context,{});
+  assert.notEqual(expired.requests.at(-1).client,expired.requests[0].client);
   const sim=run('/purchase');
   sim.node('r_mode').value='dry_run';
   await sim.type('simulation',{action:{kind:'simulation',fields:{keywords:'parka',cap:'70'}}});
