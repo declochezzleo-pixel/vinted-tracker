@@ -182,7 +182,7 @@ WIDGET = r"""
  .face{width:42px;height:42px}.face svg{width:32px}
  header b{display:block;font-size:16px;letter-spacing:-.4px}small{color:#626c82;font-size:12px}
  small:before{content:"";display:inline-block;width:7px;height:7px;background:#269269;border-radius:50%;margin-right:6px}
- #close{margin-left:auto}#log{padding:20px;overflow:auto;flex:1;overscroll-behavior:contain}
+ #fresh{margin-left:auto;font-size:17px}#log{padding:20px;overflow:auto;flex:1;overscroll-behavior:contain}
  h3{margin:0 0 5px;font-size:19px;letter-spacing:-.5px}p{margin:0 0 16px;color:#536078}
  #choices{display:grid;gap:8px}
  #choices button{text-align:left;color:#41388c;border:1px solid #e4dff8;font-weight:550;border-radius:12px;padding:11px 14px}
@@ -202,7 +202,7 @@ WIDGET = r"""
  <div id="tip"><button id="ask">Besoin d’un coup de main ?</button><button class="close" id="hide" aria-label="Masquer le conseil">×</button></div>
  <button id="launch" aria-label="Ouvrir le copilote" aria-haspopup="dialog">${avatar}</button>
  <section hidden role="dialog" aria-label="Copilote du tracker">
- <header><span class="face">${avatar}</span><div><b>Copilote</b><small>Analyse locale</small></div><button id="close" class="close" aria-label="Fermer">×</button></header>
+ <header><span class="face">${avatar}</span><div><b>Copilote</b><small>Analyse locale</small></div><button id="fresh" class="close" aria-label="Nouvelle conversation" title="Nouvelle conversation">↺</button><button id="close" class="close" aria-label="Fermer">×</button></header>
  <div id="log" role="log" aria-live="polite">
  <h3>On regarde quoi ensemble ?</h3><p>Je peux analyser ton carnet de revente et repérer les bonnes affaires du flux.</p>
  <div id="choices"></div>
@@ -212,6 +212,14 @@ WIDGET = r"""
  </section>`
  const $=s=>root.querySelector(s), panel=$('section'), log=$('#log'), input=$('input');
  let topic='',period='',context={},busy=false;
+ const initial='Analyse locale';
+ $('#fresh').onclick=()=>{
+   if(busy)return;
+   topic=period='';context={};article=null;
+   log.querySelectorAll('article').forEach(el=>el.remove());
+   $('header small').textContent=initial;
+   input.value='';input.placeholder='Pose une question…';input.focus();
+ };
  const page=location.pathname;
  $('#tip').hidden=true;
  if(page==='/'){try{$('#tip').hidden=localStorage.getItem('vt-tip-off')==='1'}catch{}}
@@ -241,12 +249,14 @@ WIDGET = r"""
  }
  async function ask(question){
    if(busy||!question.trim())return;
-   busy=true;$('form button').disabled=true;
+   busy=true;$('#fresh').disabled=$('form button').disabled=true;
    bubble(question,true);const box=bubble('Analyse en cours…');
    try{
      const r=await fetch('/api/copilot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question,topic,period,article,context}),signal:AbortSignal.timeout(45000)});
      if(!r.ok)throw Error();
      const data=await r.json();box.textContent=data.message;
+     const modes={classic:'Mode classique',direct:'Calcul local',qwen:'Qwen3 · local',fallback:'IA indisponible · classique'};
+     $('header small').textContent=modes[data.engine]||initial;
      if(!data.clarify){
        context=data.context||{};topic=data.topic||'';period=data.period||'';
        if(data.path!=='/feed'){article=null;input.placeholder='Pose une question…'}
@@ -261,7 +271,7 @@ WIDGET = r"""
        const link=document.createElement('a');link.href=data.path;link.textContent=paths[data.path];box.append(link);
      }
    }catch{box.textContent='Analyse indisponible. Vérifie que le tracker est lancé et réessaie.'}
-   finally{busy=false;$('form button').disabled=false;log.scrollTop=log.scrollHeight}
+   finally{busy=false;$('#fresh').disabled=$('form button').disabled=false;log.scrollTop=log.scrollHeight}
  }
  $('#choices').onclick=e=>{if(!busy&&e.target.matches('button')){context={};topic=period='';article=null;ask(e.target.textContent)}};
  $('form').onsubmit=e=>{e.preventDefault();if(!busy&&input.value.trim()){ask(input.value);input.value=''}};
