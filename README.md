@@ -16,6 +16,25 @@ python3 -m pip install -r requirements.txt
 
 `curl_cffi` imite l'empreinte réseau de Chrome. Sans lui, Vinted bloque presque tout de suite.
 
+## Copilote local sur Mac M5
+
+1. Sur le Mac personnel, installe [Ollama pour macOS](https://ollama.com/download/mac) en le glissant dans Applications. Le lanceur peut aussi ouvrir le site officiel si Ollama est absent.
+2. Ferme l’ancien tracker puis double-clique sur `Lancer.command`. Depuis le dossier du projet, `bash Lancer.command` fonctionne aussi. Sur M5, réponds **o** pour activer le modèle local. Le premier lancement télécharge [Qwen3 4B](https://ollama.com/library/qwen3:4b) si nécessaire (environ 2,5 Go).
+3. Le lanceur vérifie le modèle sur une question fictive. L’activation est mémorisée sur ce Mac après un test réussi. En cas d’échec, le mode classique reste disponible. Relance le tracker pour réessayer.
+
+### Essai en trois questions
+
+Dans la même conversation, demande « Combien de ventes ces 3 derniers jours ? », « Il me reste quoi dans la poche ? », puis « Et je fais mieux qu’avant ? ». Tu peux aussi essayer « Combien dort dans mes placards ? » ou « Compare mes ventes cette semaine et la semaine dernière ». Le bouton ↺ efface les messages et le contexte de la page.
+
+Le libellé sous Copilote indique comment la dernière réponse a été obtenue. « Qwen3 · local » indique une interprétation par le modèle, « Calcul local » un traitement direct. Le mode classique fonctionne sans Ollama. Le modèle peut se tromper de sujet. Vérifie l’indicateur, la période et la marque affichés. Le tracker calcule les chiffres et signale les coûts manquants. Les comparaisons du mois en cours portent sur les jours communs aux deux mois et celles de la semaine en cours sur les mêmes jours de la semaine précédente.
+
+### Fonctionnement et limites
+
+- Le service Ollama lancé par le tracker écoute sur `127.0.0.1:11435`, avec le cloud désactivé. Il s'arrête avec le lanceur. Aucun abonnement ou clé d’API de génération requis. Les fonctions de collecte Vinted du tracker restent distinctes.
+- L’interprétation transmet à ce service local la question, le type d’indicateur précédent et des repères indiquant la présence de filtres. Évite de saisir des secrets. Le modèle ne reçoit ni le fichier du carnet, ni la configuration, ni les réponses précédentes. Il choisit une analyse dans une liste fermée. Il ne peut ni modifier le carnet ni commander des articles.
+- Pour démarrer sans modèle, utilise `VT_SANS_IA=1 bash Lancer.command`. Pour proposer l’activation sur un autre Mac compatible, utilise `VT_ACTIVER_IA=1 bash Lancer.command`. Lancer directement `python3 lancer_copilote.py` conserve le mode classique par défaut.
+- Les tests `python3 -m unittest test_ia_locale test_coach` utilisent une base temporaire et un service simulé. Le test du lanceur interroge le vrai modèle local sans consulter le carnet.
+
 ## Utilisation
 
 <!-- Parcours recommandé : tester l'accès, ajouter les filtres, puis lancer
