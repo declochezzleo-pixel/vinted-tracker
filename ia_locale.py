@@ -48,7 +48,14 @@ scope: standard par défaut, classement pour les meilleures marques du carnet, p
 toutes pour enlever le filtre de marque, impossible si une restriction demandée manque dans les repères
 (marque, taille, couleur, catégorie, période, etc.). Les repères sont extraits par le logiciel.
 mode: simple par défaut, evolution pour comparer à la période précédente, definition pour expliquer.
+Pour une relance courte, garde la mesure précédente si seule la période change.
+Un montant de vente est le CA. Un nombre de pièces vendues est le volume. Une question
+sur les deux appelle summary. Un exemple n'autorise jamais à ignorer un filtre.
 Exemples: "il me reste quoi dans la poche" => profit,standard,simple.
+"et côté bénef du coup ?" => profit,standard,simple.
+"en tout ça représente quelle somme avant les frais ?" => revenue,standard,simple.
+"je vends plus qu'avant ?" => sales,standard,evolution.
+"ça me fait cb sur les vestes bleues ?" => critere,impossible,simple.
 "mes sapes qui dorment me bloquent combien" => stock,standard,simple.
 "qui me rapporte le plus dans mes marques" => profit,classement,simple.
 "je fais mieux qu'avant ?" => suite,standard,evolution.
@@ -168,19 +175,43 @@ def respond(con, cfg, payload, today=None):
     enabled = os.environ.get("VT_QWEN_LOCAL") == "1"
     base = coach.respond(con, cfg, payload, today=today)
     base["engine"] = "direct" if enabled else "classic"
-    if not enabled:
-        return base
     question = payload["question"].strip()
     q = coach.normalize(question)
     prev = payload.get("context")
     prev = prev if isinstance(prev, dict) else {}
     previous = str(prev.get("key") or payload.get("topic") or "")
+    if base.get("topic") == "simulation" or ("en attente" in q and base.get("clarify")):
+        return base
+    if not payload.get("article") and re.fullmatch(
+            r"(?:et )?(?:compare|comparaison|par rapport) (?:avec |a |aux? |les )*(?:(\d+) jours (?:d avant|precedents)|avant|la periode precedente)", q):
+        if previous not in METRICS:
+            return dict(clarify("Quel chiffre veux-tu comparer, et sur quelle période ?"), engine=base["engine"])
+        today = today or date.today()
+        period = str(prev.get("period", ""))[:100]
+        try:
+            window = coach.period_for(period, today)
+        except ValueError:
+            window = None
+        days = re.search(r"\b(\d+) jours\b", q)
+        if not window or (days and int(days[1]) != (window[1]-window[0]).days+1):
+            return dict(clarify("Précise une même durée pour les deux périodes, par exemple « mes ventes sur 3 jours », puis « comparé aux 3 jours d’avant ? »."), engine=base["engine"])
+        rows = carnet.items(con)
+        brand = str(prev.get("brand", ""))
+        if brand and not any(coach.plain(r.get("brand") or "") == brand for r in rows):
+            return dict(clarify(QUESTIONS["critere"]), engine=base["engine"])
+        ctx = dict(key=previous, period=window[2], brand=brand, ranking=bool(prev.get("ranking")))
+        reply = dict(topic=previous, path="/dashboard", period=window[2], context=ctx)
+        return dict(compare(rows, reply, today), engine=base["engine"])
+    if not enabled:
+        return base
     if (not q or payload.get("article") or DIRECT.search(q) or re.search(r"[€£$@]|https?://", question)
             or base.get("path") in ("/feed", "/securite", "/filters", "/opportunities/marques")
             or previous == "flux" and re.search(r"\d", q)):
         return base
     # Réponses sûres et courtes sans attendre le chargement du modèle.
     comparison = bool(re.search(r"\b(?:par rapport (?:au mois dernier|a la semaine derniere)|vs|versus|compare|comparer|comparees?|evolution)\b", q))
+    if not comparison and (base.get("context") or {}).get("monthly"):
+        return base
     if not base.get("clarify") and not comparison and not re.search(
             r"\b(?:mieux|pire|compare|comparer|vs|evolution|avance|recul|progresse|progression|"
             r"perdu|perds|plombe|dort|stagne|pourquoi|comment|quoi|reste|bloque|baisse|hausse)\b", q):
@@ -197,6 +228,9 @@ def respond(con, cfg, payload, today=None):
     except ValueError as exc:
         return dict(clarify(str(exc)), engine="direct")
     rest = clean.replace(window[2], "", 1) if window else clean
+    tail = re.search(r"\b(?:avec|pour|chez|sur|en|de la marque) ([a-z]+)$", rest.strip())
+    if tail and tail[1] not in coach.GRAMMAR | {"poche", "pourcentage", "cela", "euros", "net", "euro"}:
+        return dict(clarify(QUESTIONS["critere"]), engine="direct")
     unknown_brand = re.search(r"\b(?:chez|de la marque|marque|pour|avec|en|sur) [A-Z][a-zÀ-ÿ]+", question)
     if RESTRICT.search(rest) or (not brand and (unknown_brand or re.search(r"\b(?:chez|de la marque) [a-z]", rest))):
         return dict(clarify(QUESTIONS["critere"]), engine="direct")
@@ -206,6 +240,8 @@ def respond(con, cfg, payload, today=None):
     plan = classify(hints)
     if not plan:
         return dict(base, engine="fallback")
+    if "global" in q.split() and plan["scope"] == "standard":
+        plan["scope"] = "toutes"
     if comparison and plan["mode"] == "simple" and plan["scope"] == "standard":
         plan["mode"] = "evolution"
     result = execute(con, cfg, rows, prev, previous, brand, brands, window, plan, today)
@@ -256,7 +292,36 @@ def execute(con, cfg, rows, prev, previous, brand, brands, window, plan, today):
     return compare(rows, reply, today) if mode == "evolution" else reply
 
 
+def check_language():
+    """Contrôle local du modèle installé sur des exemples indépendants du carnet."""
+    cases = (
+        ("J'ai fait combien de ventes ces trois derniers jours ?", "", "sales", "standard"),
+        ("Et cb de bénef du coup ?", "sales", "profit", "standard"),
+        ("J'ai vendu pour combien en tout avant les frais ?", "sales", "revenue", "standard"),
+        ("Il y a combien de sous bloqués dans mes invendus ?", "", "stock", "standard"),
+        ("Et mes marques qui rapportent le plus ?", "profit", "profit", "classement"),
+    )
+    correct = 0
+    for question, previous, intent, scope in cases:
+        plan = classify(dict(question=question, mesure_precedente=previous,
+                             periode_reconnue="jours" in question, marque_reconnue=False,
+                             marque_precedente=False, classement_precedent=False))
+        if not plan:
+            print("Test interrompu, modèle indisponible.")
+            return None
+        if plan == dict(intent=intent, scope=scope, mode="simple"):
+            correct += 1
+        else:
+            print("Interprétation à vérifier · "+question)
+    print(f"Qwen3 seul · {correct}/{len(cases)} exemples compris. Le tracker vérifie les calculs séparément.")
+    return correct == len(cases)
+
+
 if __name__ == "__main__":
+    import sys
+    if "--verifier" in sys.argv:
+        result = check_language()
+        raise SystemExit(2 if result is None else 0 if result else 1)
     sample = classify({"question": "Combien de ventes ai-je faites hier ?", "periode_reconnue": True})
     if not sample or sample["intent"] != "sales":
         print("Test Qwen3 non concluant. Vérifie la version d’Ollama et relance le tracker.")
