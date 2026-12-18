@@ -1,0 +1,385 @@
+"""Dialogue local en lecture seule. Pas de modèle distant, de SQL généré ni d'action."""
+import re
+import calendar
+from collections import defaultdict
+from datetime import date, timedelta
+from difflib import get_close_matches
+
+import carnet
+from copilot import plain, eur
+
+MONTHS = "janvier fevrier mars avril mai juin juillet aout septembre octobre novembre decembre".split()
+VOCAB = "ventes benefice benefices benefice chiffre affaire affaires stock virements panier marques rentable rentables immobilise boosts projection marge".split()
+LABELS = {"sales":"Ventes", "revenue":"Chiffre d’affaires", "profit":"Bénéfice",
+          "basket":"Panier moyen", "ratio":"Bénéfice / CA", "fees":"Frais", "boost":"Boosts",
+          "purchases":"Achats", "pending":"Virements en attente", "received":"Virements reçus",
+          "summary":"Bilan", "stock":"Stock", "listed":"En ligne", "draft":"À publier"}
+
+
+GRAMMAR=set("""
+mais mois derniers dernieres depuis cumul cumulatif rapportent affiche montre ete quel marge tiens moyenne coup pourcent niveau comparer comptes compte uniquement
+a achat achats achete achetes additionne affaire affaires affiche afficher ai ajoute alors
+annee argent article articles as atteint attente au aujourd aujourdhui aussi aux avec
+avoir benef benefice benefices bien bilan boost boosts ca capital cb ce ces
+cette chiffre chiffres cmb combien compte cote cout coutent couts d dans dcp
+de debut deja depense depenses depuis dernier derniers des dis dispo donc donne
+donner du en encaisse encaissee encaisses entre est et ete eu exactement fais
+fait faites faits fin fois frais gagne gagnee gagnees gagner gagnes genere generee
+generes global hier idem il immobilise investi investis j jai je jour jours
+jrs juste la le les lieu ligne ma marge marques me mes moi
+moins mois mon montant montre moyen moyenne net nets nombre non panier par
+pareil part pas passe passees paye percu periode peux plus plutot pour pourcentage
+prendre prix profit profits projection qu que quel quelle quelles quels rapport rapporte
+rapportent ratio realise realisee realisees realises recu recus rentre restant restante reste resume
+reussi revente revenu revenus reçu sais sans ses seulement sont stock stp sur
+svp t taux total totalise tout toute toutes tu un une vaut vendu
+vendues vendus vente ventes venu viens vinted virement virements vraiment y
+""".split())
+
+
+def normalize(text):
+    text = re.sub(r"\bc\.\s*a\.?\b", "ca", text, flags=re.I)
+    text = re.sub(r"\bça\b", "cela", text, flags=re.I)
+    text = re.sub(r"\bM\s*-\s*1\b", "mois dernier", text, flags=re.I)
+    q = plain(text).replace("aujourdhui", "aujourd hui")
+    q = re.sub(r"\bpas par rapport (?:a|au) (?:le )?mois dernier\b","",q)
+    q = re.sub(r"\b(?:du|des) coup\b","",q)
+    q = re.sub(r"\bdernieres?\s+j", "derniers j", q)
+    q = re.sub(r"\b(\d+)\s*(?:derniers?\s+)?(?:j|jr|jrs|jours?)\b",r"\1 jours",q)
+    q = re.sub(r"\b(?:benef|benefs|benefice|benefices|bnf)\b","benefice",q)
+    q = re.sub(r"\b(?:cb|cmb|cbien|combient)\b","combien",q)
+    q=re.sub(r"\b(?:stp|svp|dcp|du coup|dis moi|donne moi|est ce que|peux tu|tu peux|j aimerais savoir|je veux savoir|en fait|s il te plait|grosso modo)\b"," ",q).strip()
+    return " ".join(q.split())
+
+
+def period_for(q,today):
+    """Fenêtres calendaires inclusives. Ne jamais avaler une date non comprise."""
+    span=re.search(r"\b(?:du|entre le) (\d{1,2}) (?:au|et le) (\d{1,2}) ("+"|".join(MONTHS)+r")(?: (20\d\d))?\b",q)
+    if span:
+        month=MONTHS.index(span[3])+1
+        year=int(span[4] or today.year-(month>today.month))
+        try:
+            a,b=(date(year,month,int(d)) for d in (span[1],span[2]))
+        except ValueError:
+            raise ValueError("Vérifie les deux dates.")
+        if b<a or b>today:
+            raise ValueError("Indique deux dates passées dans l’ordre chronologique.")
+        return a,b,span[0]
+    first=today.replace(day=1)
+    monday=today-timedelta(days=today.weekday())
+    last=first-timedelta(days=1)
+    periods=[
+        (r"avant hier",today-timedelta(days=2),today-timedelta(days=2)),
+        (r"hier",today-timedelta(days=1),today-timedelta(days=1)),
+        (r"aujourd hui|auj|ajd",today,today),
+        (r"cette semaine",monday,today),
+        (r"(?:la )?semaine (?:derniere|precedente)",monday-timedelta(days=7),monday-timedelta(days=1)),
+        (r"ce mois(?: ci)?|depuis le debut du mois",first,today),
+        (r"(?:le )?mois (?:dernier|precedent)",last.replace(day=1),last),
+        (r"cette annee|depuis janvier",today.replace(month=1,day=1),today),
+        (r"depuis le debut|depuis toujours|en tout|au total|toutes periodes",date.min,today)]
+    m=re.search(r"\b(\d+) jours\b",q)
+    if m:
+        n=int(m[1])
+        if not 1<=n<=3660:
+            raise ValueError("Indique une durée de 1 à 3 660 jours.")
+        return today-timedelta(days=n-1),today,m[0]
+    for pattern,a,b in periods:
+        m=re.search(r"\b(?:"+pattern+r")\b",q)
+        if m:
+            return a,b,m[0]
+    m=re.search(r"\b(?:(\d{1,2}) )?("+"|".join(MONTHS)+r")(?: (20\d\d))?\b",q)
+    if m:
+        month=MONTHS.index(m[2])+1
+        year=int(m[3] or today.year-(month>today.month))
+        try:
+            a=date(year,month,int(m[1] or 1))
+        except ValueError:
+            raise ValueError("Cette date n’existe pas. Indique le jour et le mois.")
+        b=a if m[1] else a.replace(day=calendar.monthrange(year,month)[1])
+        if a>today:
+            raise ValueError("La période demandée est à venir.")
+        return a,min(today,b),m[0]
+    return None
+
+
+def key_for(q):
+    def has(pattern):
+        return re.search(r"\b(?:"+pattern+r")\b",q)
+    if has("virements?|versements?|argent en attente|paiements? en attente"):
+        return "received" if has("recus?|encaisse[s]?|arrives?") else "pending"
+    if has("stock|invendus?|immobilise[e]?|a publier|en ligne|capital bloque"):
+        if has("a publier|pas en ligne|non publies?"):
+            return "draft"
+        return "listed" if has("en ligne") else "stock"
+    if has("panier moyen|prix moyen|vente moyenne"):
+        return "basket"
+    if has("pourcentage|taux de marge|taux de marque|rentabilite|par rapport au ca|part du ca|sur le ca"):
+        return "ratio"
+    profit=has("benefice[s]?|profits?|gagne[s]?|gagner|gains?|marge[s]?|rapporte|rapporte[s]?|net")
+    revenue=has("chiffre(?: d)? affaires?|ca|revenus?|encaisse|montant des ventes")
+    if has("bilan|resume|recap|resultats?") or (profit and revenue) or (profit and has("ventes et|et les ventes|et de ventes")):
+        return "summary"
+    if profit:
+        return "profit"
+    if revenue and not (has("ca") and has("veut dire|marche|fonctionne|tu penses|vaut|fait quoi")):
+        return "revenue"
+    if has("boosts?"):
+        return "boost"
+    if has("frais"):
+        return "fees"
+    if has("achats?|achete[s]?|depense[s]?|investi"):
+        return "purchases"
+    if has("ventes?|vendu[s]?|vendues?|ecoule[s]?"):
+        return "sales"
+    if has("marques?|rentables?"):
+        return "profit"
+    return ""
+
+
+def identify_brand(q,items):
+    brands={plain(i["brand"]):i["brand"] for i in items if i.get("brand") and plain(i["brand"])}
+    found=[]
+    rest=" "+q+" "
+    for key in sorted(brands,key=len,reverse=True):
+        if " "+key+" " in rest:
+            found.append(key)
+            rest=rest.replace(" "+key+" "," ")
+    if len(found)>1:
+        raise ValueError("Pour quelle marque veux-tu le détail ? Je peux en isoler une à la fois.")
+    return found[0] if found else "",brands,rest.strip()
+
+
+def stats(rows,a,b):
+    def inside(d):
+        return bool(d and a.isoformat()<=d[:10]<=b.isoformat())
+    sold=[i for i in rows if i["status"]=="vendu" and inside(i.get("sold_at"))]
+    bought=[i for i in rows if inside(i.get("added_at"))]
+    known=[i for i in sold if carnet.profit(i) is not None]
+    revenue=sum(i["sale_price"] or 0 for i in sold)
+    base=sum(i["sale_price"] or 0 for i in known)
+    gain=round(sum(carnet.profit(i) for i in known),2) if known else None
+    costs=[i["buy_price"] for i in bought if not i["buy_unknown"] and i["buy_price"] is not None]
+    return dict(sales=len(sold), revenue=revenue, profit=gain, ratio=100*gain/base if base else None,
+                basket=revenue/len(sold) if sold else None, fees=sum(i["fees"] or 0 for i in sold),
+                boost=sum(carnet.boost_cost(i) for i in rows if (i["status"]=="vendu" and inside(i.get("sold_at"))) or
+                          (i["status"]=="en_ligne" and inside(i["added_at"]))),
+                missing=len(sold)-len(known), purchases=sum(costs), bought=len(bought),
+                unknown=len(bought)-len(costs),base=base)
+
+
+def fmt(k,v):
+    if v is None:
+        return "indéterminé"
+    if k=="sales":
+        return str(v)
+    if k=="ratio":
+        return f"{v:.1f} %".replace(".",",")
+    return eur(v)
+
+
+def render(k,s):
+    if k=="summary":
+        msg=(f"{s['sales']} vente(s) · CA {eur(s['revenue'])}\n"
+             f"Bénéfice sur coûts connus · {fmt('profit',s['profit'])}\nPanier moyen · {fmt('basket',s['basket'])}")
+    elif k=="purchases":
+        msg=f"{s['bought']} achat(s) · {eur(s['purchases'])} de coûts connus, selon les dates d’entrée."
+        if s["unknown"]:
+            msg+=f"\n{s['unknown']} coût(s) manquant(s)."
+    elif k=="sales":
+        return "1 vente enregistrée." if s["sales"]==1 else f"{s['sales']} ventes enregistrées."
+    elif k=="profit" and s["profit"] is None:
+        return "Bénéfice indéterminé. Il manque le coût d’achat de chaque vente sur cette période."
+    elif k=="ratio":
+        msg="Bénéfice / CA · "+fmt(k,s[k])
+        if s["base"]:
+            msg+=" ("+eur(s["profit"])+" sur "+eur(s["base"])+")"
+    else:
+        msg=LABELS[k]+" · "+fmt(k,s[k])
+        if k=="profit":
+            msg+=" avant impôts et cotisations"
+    if k in ("summary","profit","ratio") and s["missing"]:
+        msg+=f"\nVentes exclues du bénéfice · {s['missing']} (coût inconnu)."
+    return msg
+
+
+def respond(con,cfg,payload,today=None):
+    import atelier
+    today=today or date.today()
+    question=payload["question"].strip()
+    q=normalize(question.replace('%',' pourcentage '))
+    if not q:
+        return dict(message="Précise ta question, par exemple « combien de ventes hier ? ».",clarify=True)
+    prev=payload.get("context")
+    prev=prev if isinstance(prev,dict) else {}
+    previous=str(prev.get("key") or payload.get("topic") or "")
+    old=str(prev.get("period") or payload.get("period") or "")[:100]
+    article=payload.get("article")
+    def has(pattern):
+        return re.search(r"\b(?:"+pattern+r")\b",q)
+    def clarify(message):
+        return dict(message=message,clarify=True)
+    if has("achete moi|achete le|achete la|passe commande|envoie|supprime|efface|active|desactive|deverrouille|achete cette"):
+        return clarify("Je suis en lecture seule. Je peux simuler un prix ou analyser une annonce, sans rien modifier.")
+    if has("impots?|cotisations?|urssaf|tva|net apres|fiscalite"):
+        return clarify("Je peux calculer le bénéfice du carnet avant impôts et cotisations. Je ne connais pas ton montant après impôts.")
+    if has("ca veut dire|cela veut dire|c est quoi|que signifie"):
+        if has("marge|benefice"):
+            return clarify("Le bénéfice du carnet correspond au prix de vente moins le coût d’achat, les frais et les boosts. Les ventes sans coût connu sont exclues.")
+        if has("ca|chiffre"):
+            return clarify("Le chiffre d’affaires est le total des ventes avant déduction des coûts, des frais et des boosts.")
+        return clarify("Tu veux une explication sur le chiffre d’affaires ou sur la marge ?")
+    if has("bonjour|salut|coucou|hello|yo") and len(q.split())<3:
+        return clarify("Salut ! Tu veux vérifier tes ventes, ton stock ou une annonce ?")
+    if has("aide|comment utiliser|comment faire|comment creer|comment ajouter|ou trouver|ou est"):
+        if has("filtres?"):
+            return dict(message="Ouvre Mes filtres puis Nouveau filtre. Choisis tes critères et ton prix maximum, puis enregistre.",path="/filters")
+        if has("stock|ventes?|article"):
+            return dict(message="Ouvre Mon activité, puis Ajouter un article. Renseigne le prix d’achat. Pour une vente, ajoute le prix de vente et la date.",path="/dashboard")
+        return clarify("Je peux calculer tes ventes, ton bénéfice, tes achats, tes virements ou comparer tes marques. Pour un prix précis, ouvre Analyser sur une annonce.")
+    if has("priorites?|que faire|filtres?|securite|verrou|auto buy|autobuy|refus|dernier incident|progressent|relancer|dormant"):
+        answer=atelier.query(con,cfg,question,None)
+        if answer:
+            return answer
+        return clarify("Tu veux revoir tes filtres, consulter la sécurité ou analyser ton stock ?")
+    if has("pepites?|bonnes affaires|quoi acheter|acheter avec|bons plans?|opportunites?|flux direct|trouve moi|a acheter|que puis je acheter") or (
+            previous=="flux" and not article and re.fullmatch(r"et (?:avec |a |pour )?\d+(?: \d{1,2})?(?: euros?)?",q)):
+        import copilot
+        if has("usd|gbp|dollars?|chf") or re.search(r"[$£]",question):
+            return clarify("Je peux filtrer les annonces en euros uniquement.")
+        words=set(q.split())-set("pepites pepite bonnes affaires quoi acheter acheter avec bons plans plan opportunites opportunite flux direct trouve moi a et pour les des mes voir quelles quels il y tu peux me sur le la du un une budget euros euro de j ai que est ce qui as max maximum moins sous en jusqu donne montre stp puis chercher recherches donne voir rechercher budget meilleur meilleurs meilleures dispo".split())
+        if any(not w.isdigit() for w in words):
+            return dict(message="La sélection générale ne tient pas compte de tous ces critères. Précise la pièce, la taille et le budget dans le flux.",path="/feed")
+        answer=copilot.insights(con,"Pépites "+question,cfg)
+        if answer:
+            if answer.get("topic")=="flux":
+                answer["context"]={"key":"flux"}
+            return answer
+        return dict(message="Précise la pièce dans le flux.",path="/feed")
+    explicit_ledger=has("mes ventes|ventes|vendu|mon ca|chiffre|bilan|stock|marques|virements?|mes achats|benefice|hier|jours|ce mois|semaine")
+    if article and not explicit_ledger and has("dollars?|usd|gbp|chf"):
+        return clarify("Les simulations d’offre sont en euros uniquement.")
+    if article and not explicit_ledger and (has("article|coup|annonce|offre|marge|prix|plafond|maximum|combien|delai|negocier|confiance|revente|piece") or "€" in question or re.fullmatch(r"(?:et )?(?:a )?\d+(?: \d{1,2})?",q)):
+        if re.fullmatch(r"(?:et )?(?:a )?\d+(?: \d{1,2})?",q) and "€" not in question:
+            question+=" €"
+        return atelier.query(con,cfg,"Cet article · "+question,article)
+    if has("cette annonce|cet article|ce prix|(?:ca|cela) vaut le coup|cette piece|combien proposer|combien revendre|combien l acheter"):
+        return dict(message="Ouvre l’annonce dans le flux, puis Analyser et Demander au copilote. J’aurai son prix et ses comparables.",path="/feed")
+    if has("si je vends|si je vend|si tout|tout vendre|vends tout|revends tout|revendre mon stock|si je revends|revente de mon stock"):
+        return clarify("Le coût du stock et son prix de revente sont différents. Il me manque des prix de revente fiables pour tout le stock. Je peux te donner le capital immobilisé.")
+    if has("ca marche|cela marche|ca va|cela va|tu comprends|a quoi tu sers") and not has("benefice|ventes|stock|chiffre"):
+        return clarify("Je peux analyser tes ventes, ton stock et tes annonces. Quel chiffre veux-tu vérifier ?")
+    if has("pourquoi|augmenter|ameliorer|conseils?|objectif|strategie|comment"):
+        return clarify("Quelle décision veux-tu préparer ? Je peux classer tes marques par bénéfice, identifier les invendus à relancer ou examiner les filtres à ajuster.")
+    rows=carnet.items(con)
+    try:
+        brand,brands,clean=identify_brand(q,rows)
+        specific=period_for(clean,today)
+    except ValueError as exc:
+        return clarify(str(exc))
+    rest=clean.replace(specific[2],"",1).strip() if specific else clean
+    if re.search(r"\b(?:demain|avant hier|hier|semaines?|mois|jours?|annees?|ans?|heures?|trimestre|dernier|precedent|derniere|depuis|\d+|"+"|".join(MONTHS)+r")\b",re.sub(r"\b(?:fin (?:du|de) mois|top [1-9])\b","",rest)):
+        return clarify("Quelle période précise ? Par exemple « hier », « les 3 derniers jours », « novembre 2026 » ou « ce mois ».")
+    if has("compare|comparer|versus|vs") and not specific:
+        return clarify("Quelles périodes veux-tu comparer ? Demande par exemple « mon CA ce mois », puis « et le mois dernier ? ».")
+    ranking=bool(re.search(r"\b(?:marques?|classement|top|par marque)\b",rest)) and not brand
+    key=key_for(rest)
+    if not key:
+        words=[]
+        for word in rest.split():
+            close=get_close_matches(word,VOCAB,n=1,cutoff=.85) if len(word)>=5 else []
+            words.append(close[0] if close else word)
+        key=key_for(" ".join(words))
+    if not key and has("projection|projeter|fin du mois|fin de mois"):
+        key=previous if previous in ("profit","revenue","sales") else "revenue"
+    follow=bool(re.match(r"^(?:et|pareil|idem|aussi|non|plutot|uniquement|juste|pour|sur)\b",q))
+    residual=re.sub(r"\b(et|sur|pour|les|le|la|de|au|en|juste|uniquement|pareil|idem|plutot|non|aussi|ces|ses|derniers|alors)\b","",rest).strip()
+    if not key and previous in LABELS and not residual and (specific or brand or follow):
+        key=previous
+        ranking=bool(prev.get("ranking")) and not brand
+    if key=="revenue" and has("ca") and not has("mon ca|du ca|de ca|le ca|en ca|quel ca|ca de|ca sur|ca ce|ca du|combien de ca|mon chiffre|chiffre|revenus?|par rapport au ca") and len(rest.split())>2:
+        return clarify("Tu parles du chiffre d’affaires ? Précise la période, par exemple « mon CA hier ».")
+    if not key:
+        return clarify("Je ne suis pas sûr d’avoir compris. Tu veux un nombre de ventes, un montant en euros, le stock ou une analyse d’annonce ?")
+    if not brand and not ranking:
+        # Un nom non reconnu ne doit jamais produire les chiffres de toutes les marques.
+        known_words=GRAMMAR
+        suspects=[word for word in rest.split() if len(word)>=3 and word not in known_words and
+                  not get_close_matches(word,VOCAB,n=1,cutoff=.85)]
+        if suspects and key in ("revenue","profit","sales","purchases","ratio","basket") and not has("projection|fin du mois") and not has("depuis le debut"):
+            return clarify("Je ne sais pas appliquer « "+suspects[0][:40]+" » à tes chiffres. Précise la marque ou la période, par exemple « mes ventes cette semaine ».")
+        # Refuser une marque inconnue au lieu de renvoyer le total toutes marques.
+        unmatched=re.search(r"\b(?:chez|de la marque|pour|en|sur|avec)\s+([a-z][a-z ]*)$",rest)
+        if unmatched and not re.match(r"(?:les?|la|des?|du|mon|ma|mes|ce|cette|ces|ses|un|une|tout|ligne|attente|moyenne|euros?|total|stock|vinted|vente|benefice|ca|plus|moins|pourcentage|argent|marge|frais|boosts?|virements?)\b",unmatched[1]):
+            return clarify("Je ne reconnais pas ce filtre dans le carnet. Indique une marque déjà enregistrée ou précise « toutes marques ».")
+    inherited=follow or bool(brand) or (len(rest.split())<=5 and not specific)
+    if not brand and not ranking and inherited and previous not in ("stock","draft","listed","pending","received") and key not in ("stock","draft","listed","pending","received") and str(prev.get("brand")) in brands and not has("global|toutes marques|au total|en tout"):
+        brand=str(prev["brand"])
+    if brand:
+        rows=[i for i in rows if plain(i.get("brand") or "")==brand]
+    window=specific
+    if not window and inherited and previous in LABELS and previous not in ("stock","draft","listed","pending","received") and key not in ("stock","draft","listed","pending","received"):
+        try:
+            window=period_for(old,today)
+        except ValueError:
+            pass
+    a,b,tag=window or (today.replace(day=1),today,"ce mois")
+    label=("Depuis le début" if a==date.min else f"Le {a:%d/%m/%Y}" if a==b else f"Du {a:%d/%m/%Y} au {b:%d/%m/%Y}")
+    if brand:
+        label+=" · "+brands[brand]
+    def reply(msg,scope=label):
+        return dict(message=msg+("\n"+scope if scope else ""),topic=key,period=tag,path="/dashboard",
+                    context=dict(key=key,period=tag,brand=brand,ranking=ranking))
+    if key in ("stock","draft","listed"):
+        if specific and a!=today:
+            return clarify("Je connais le stock actuel. Je ne peux pas reconstruire son état à cette date.")
+        stock=[i for i in rows if i["status"]!="vendu"]
+        draft=sum(i["status"]=="a_publier" for i in stock)
+        if key!="stock":
+            stock=[i for i in stock if i["status"]==("en_ligne" if key=="listed" else "a_publier")]
+        costs=[i["buy_price"] for i in stock if not i["buy_unknown"] and i["buy_price"] is not None]
+        msg=f"{LABELS[key]} · {len(stock)} article(s). Coût connu · {eur(sum(costs))}."
+        if key=="stock":
+            msg+=f"\nEn ligne · {len(stock)-draft} · À publier · {draft}."
+        if len(costs)<len(stock):
+            msg+=f"\n{len(stock)-len(costs)} prix d’achat manquant(s)."
+        tag=""
+        return reply(msg,"Aujourd’hui"+(" · "+brands[brand] if brand else ""))
+    if key in ("received","pending"):
+        if brand:
+            return clarify("Les virements ne sont pas rattachés à une marque.")
+        field="received_at" if key=="received" else "date"
+        transfers=[t for t in carnet.transfers(con) if bool(t["received_at"])==(key=="received")
+                   and (not specific or a.isoformat()<=t[field]<=b.isoformat())]
+        if not specific:
+            tag=""
+        return reply(f"{LABELS[key]} · {eur(sum(t['amount'] for t in transfers))} ({len(transfers)}).",
+                     label if specific else "Toutes dates")
+    if ranking:
+        if key not in ("sales","revenue","profit","basket","ratio"):
+            return clarify("Tu veux classer tes marques par ventes, chiffre d’affaires ou bénéfice ?")
+        groups=defaultdict(list)
+        for i in rows:
+            if i.get("brand"):
+                groups[plain(i["brand"])].append(i)
+        scores=[]
+        for name,group in groups.items():
+            score=stats(group,a,b)
+            if score["sales"] and score[key] is not None:
+                scores.append((score[key],brands[name],score["sales"]-score["missing"] if key in ("profit","ratio") else score["sales"]))
+        scores.sort(reverse=not bool(has("moins|pires")))
+        top=re.search(r"\btop ([1-9])\b",rest)
+        lines=[f"{name} · {fmt(key,value)} ({n} vente(s))" for value,name,n in scores[:int(top[1]) if top else 3]]
+        if not lines:
+            return reply("Pas de vente exploitable avec une marque renseignée.")
+        return reply(LABELS[key]+" par marque"+(" · coûts connus" if key in ("profit","ratio") else "")+"\n"+"\n".join(lines))
+    s=stats(rows,a,b)
+    if not s["sales"] and key not in ("purchases","boost"):
+        return reply("Aucune vente datée sur cette période.")
+    if has("projection|projeter|fin du mois|fin de mois"):
+        if key not in ("revenue","profit","sales") or a!=today.replace(day=1) or b!=today or (key=="profit" and s["missing"]):
+            return clarify("Je peux extrapoler le CA ou les ventes du mois en cours. Pour le bénéfice, tous les coûts doivent être connus.")
+        estimate=s[key]*calendar.monthrange(today.year,today.month)[1]/today.day
+        return reply("Projection de fin de mois · "+(str(round(estimate))+" ventes" if key=="sales" else fmt(key,estimate))+
+                     "\n"+render(key,s)+" à ce jour. Même rythme quotidien supposé, sans valoriser les invendus.")
+    return reply(render(key,s))
