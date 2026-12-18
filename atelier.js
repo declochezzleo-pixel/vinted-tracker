@@ -102,7 +102,7 @@ function explain(r){
  if(r.median&&r.max_total!=null)draft.set('forecast',String(r.median));
  actions.append(link('Préparer une fiche stock','/dashboard?tab=stock#'+draft,'btn'));
  const ask=node('button','Demander au copilote','btn');
- ask.onclick=()=>{panel.close();document.dispatchEvent(new CustomEvent('vt-question',{detail:r.id}))};
+ ask.onclick=()=>{panel.close();document.dispatchEvent(new CustomEvent('vt-question',{detail:{id:r.id,photo:r.photo}}))};
  actions.append(ask);box.append(actions);panel.replaceChildren(box);panel.showModal()
 }
 function card(r){
