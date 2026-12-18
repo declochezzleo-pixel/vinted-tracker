@@ -44,6 +44,7 @@ def conversational(q):
     q = re.sub(r"\b("+"|".join(numbers[1:])+r") (?=(?:derniers? |dernieres? )?(?:jours?|jrs?)\b)",
                lambda m: str(numbers.index(m[1]))+" ", q)
     q = re.sub(r"\b(?:1er|premier) (?=(?:"+"|".join(MONTHS)+r")\b)", "1 ", q)
+    q = re.sub(r"^(?:non )?(?:je voulais dire|je parle de|je parlais de|je veux dire) ", "plutot ", q)
     q = re.sub(r"\b(?:la )?semaine d avant\b", "semaine derniere", q)
     q = re.sub(r"\b(?:le )?mois d avant\b", "mois dernier", q)
     q = re.sub(r"\b(?:ca|cela) me (?:fait|donne) combien (?:de |en )?", "combien de ", q)
@@ -245,7 +246,7 @@ def simulate(question):
     raw=question.lower().replace("’","'").replace("€"," euros ")
     if not re.search(r"\d",raw) or not re.search(r"\b(?:revends?|revendant|revente)\b",raw):
         return None
-    if not re.search(r"ach[eè]te|achat|mettre|maximum|\bmax\b",raw):
+    if not re.search(r"ach[eè]te|achat|mettre|maximum|\bmax\b|\bde b[eé]n[eé]f|\bde marge",raw):
         return None
     invalid=dict(clarify=True,topic="simulation",
                  message="Précise les montants en euros, par exemple « achat 90 €, revente 150 €, frais 5 € ». Je peux aussi calculer ton prix d’achat maximum pour un bénéfice cible.")
@@ -274,7 +275,10 @@ def simulate(question):
         answer="Bénéfice estimé · "+eur(difference)
     details="Revente "+eur(value(sale))+(" · achat " if cost else " · objectif ")+eur(value(cost or goal))
     details+=(" · frais "+eur(value(fees))) if fees else " · hors frais"
-    return dict(message=answer+"\n"+details+". Avant impôts et cotisations.",topic="simulation")
+    state={name:str(value(match)) if match else None for name,match in
+           (("sale",sale),("cost",cost),("goal",goal),("fees",fees))}
+    return dict(message=answer+"\n"+details+". Avant impôts et cotisations.",topic="simulation",
+                context=dict(key="simulation",**state))
 
 
 def monthly_report(rows,key,today,brand):
@@ -392,6 +396,9 @@ def respond(con,cfg,payload,today=None):
     if monthly:
         q=re.sub(r"\b(?:mois par mois|par mois|mensuel(?:le)?)\b","",q)
     rows=carnet.items(con)
+    prior_brand=str(prev.get("brand",""))
+    if prior_brand and prior_brand==plain(prior_brand) and q.startswith("non pas "+prior_brand+" "):
+        q="plutot "+q[len("non pas "+prior_brand+" "):]
     try:
         brand,brands,clean=identify_brand(q,rows)
         specific=period_for(clean,today)
