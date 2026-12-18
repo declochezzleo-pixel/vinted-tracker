@@ -35,6 +35,40 @@ Autres exemples de questions
 
 Le libellé sous Copilote indique comment la dernière réponse a été obtenue. « Qwen3 · local » indique une interprétation par le modèle, « Calcul local » un traitement direct. Le mode classique fonctionne sans Ollama. Le modèle peut se tromper de sujet. Vérifie l’indicateur, la période et la marque affichés. Le tracker calcule les chiffres et signale les coûts manquants. Les comparaisons du mois en cours portent sur les jours communs aux deux mois et celles de la semaine en cours sur les mêmes jours de la semaine précédente.
 
+### Conversation mains libres et mémoire locale
+
+Le bouton **Mains libres** lance une conversation sur un navigateur équipé de la reconnaissance française sur l’appareil et d’une voix française locale. Parle une fois le micro actif. Le copilote lit sa réponse, puis écoute la suite. Touche le micro pour interrompre la lecture. Dis « stop », clique sur Arrêter ou ferme le panneau pour quitter. L’écoute s’arrête aussi en quittant la page, après dix réponses, en cas d’erreur ou quand l’onglet est masqué. Le bouton microphone reste utilisable pour une seule demande si seule la reconnaissance est disponible. Les fonctions vocales dépendent du navigateur, de ses autorisations et des langues installées.
+
+Les confirmations sont séparées de la compréhension par le modèle. Une nouvelle vente, une correction de prix, un réglage ou une modification de filtre produit un récapitulatif. Relis-le puis clique sur **Confirmer** ou dis « confirme » suivi des quatre chiffres affichés. Le code expire au bout de trois minutes et le bouton est lié à cette proposition. Il évite des validations accidentelles et ne remplace pas une authentification. Une autre demande remplace la proposition en cours. Les contrôles portent sur les données qui existaient au moment du récapitulatif.
+
+« Annule la dernière modification » prépare le retour à l’état précédent. Confirme ce retour avec le nouveau code. Cette possibilité dure dix minutes, dans le même onglet et tant que le serveur tourne. Elle concerne les changements effectués via le chat, hors formulaires classiques. Un conflit sur une seule fiche empêche l’application de l’ensemble d’une modification groupée. Les actions externes, les achats, les suppressions générales et l’édition des fiches synchronisées restent hors du chat.
+
+| Parcours | Demandes à essayer |
+| --- | --- |
+| Préférences | « Retiens mon budget de 90 € et ma marge minimum de 30 € », « retiens mes marques préférées Nike et Barbour », « ma stratégie », « oublie mes préférences » |
+| Objectif | « Retiens mon objectif mensuel de 2 000 euros », « mon objectif mensuel » |
+| Priorités | « Mon briefing », « quelles sont mes erreurs ? », « désactive les conseils » |
+| Décisions | « Quelle marque rapporte le plus par euro et par jour ? », « pourquoi mon bénéfice baisse ? », « combien réinvestir à 50 % ? » |
+| Recherche | « Trouve-moi des vestes Barbour », « 90 euros maximum frais compris », « enlève les modèles noirs et crée-moi un filtre avec le reste » |
+| Marché | « Trouve des marques comme Barbour avec moins de concurrence », « trouve des pièces selon ma stratégie habituelle » |
+| Ventes | « Marque parka vendu à 85 € », « corrige les frais de parka à 5 € » |
+| Filtres | « Mets les filtres cuir et polo à 75 € », « active le filtre polo », « mets en pause le filtre cuir » |
+| Virements | « Marque le virement de 50 € reçu » |
+| Alertes | « Coupe les notifications », « active les notifications » |
+| Auto Buy | « Prépare une règle Auto Buy veste à 80 € ». Le chat remplit uniquement les champs du mode simulation. Il ne valide ni règle, ni consentement, ni achat. |
+
+Une recommandation peut apparaître à l’ouverture de l’accueil, au plus une fois par jour dans l’onglet. Le bilan détaillé reste disponible sur demande. Les comparaisons utilisent les ventes et les annonces observées, avec les limites d’échantillon indiquées. Pour le diagnostic mensuel, le logiciel compare le même nombre de jours. Le rendement par jour exclut les invendus. Pour les alternatives de marché, il compare les ventes observées, le nombre de vendeurs visibles et le rendement personnel sur 90 jours. Les boosts peuvent être estimés et leur effet causal sur une vente reste inconnu.
+
+### Photos sur le Mac personnel
+
+La vision est facultative. Ferme l’ancien tracker puis lance cette commande dans son dossier pour proposer le téléchargement de Gemma 3 4B, environ 3,4 Go en plus du modèle texte.
+
+```bash
+VT_VISION=1 bash Lancer.command
+```
+
+Accepte l’installation sur le Mac personnel uniquement. Une fois le modèle présent, le lanceur le détecte au démarrage. Choisis l’appareil photo dans le copilote ou « Examiner la photo » après avoir ouvert une annonce du flux. Si le site bloque la lecture de l’image, sélectionne un fichier JPEG, PNG ou WebP de moins de 12 Mo. Le navigateur convertit la photo avant de l’envoyer au modèle local. Le tracker ne l’ajoute pas au carnet. La description visuelle doit être vérifiée et ne certifie pas l’authenticité d’un article.
+
 ### Piloter le tracker à la voix ou au clavier
 
 Ouvre le copilote et appuie sur le micro pour une demande en français. Une seconde pression annule l’écoute. Une fois la phrase reconnue, elle part au copilote local. Si tu as déjà commencé à écrire, la dictée complète ton texte et te laisse l’envoyer. Le bouton ↺ démarre une nouvelle conversation.
@@ -56,16 +90,16 @@ Le bouton utilise la reconnaissance vocale du navigateur seulement s’il sait t
 | Examiner les invendus | « Combien de stock dort depuis plus de 30 jours ? » |
 | Repérer les pertes | « Combien j’ai perdu sur les ventes à perte ? » |
 
-**Un brouillon ne modifie rien.** Dis « ouvre le formulaire » ou « annule le brouillon ». Vérifie les informations dans le formulaire habituel, dont les dates, les frais et le boost, avant d’enregistrer. Si tu vends une pièce existante, modifie sa fiche dans le stock pour éviter un doublon. Le copilote ne commande rien sur Vinted. Les mots-clés du flux portent sur la sélection disponible. Son plafond vise le coût total estimé. Pour un nouveau filtre, le plafond concerne le prix affiché hors frais.
+**Un brouillon ne modifie rien.** Tu peux le corriger, le confirmer, dire « ouvre le formulaire » lorsqu’il est proposé, ou « annule le brouillon ». Les filtres créés dans le chat démarrent en pause. L’activation est une modification séparée. Le budget du flux est un total estimé. Quand une recherche devient un filtre, le prix affiché maximum tient compte des frais configurés. L’exclusion d’un mot ou d’une couleur concerne seulement l’affichage du flux local. Elle ne modifie pas la collecte Vinted. Les filtres reliés aux bots et les modifications de filtres pendant la surveillance des achats sont bloqués.
 
-Les échanges restent sur la page en cours. Pour préremplir une autre page, le navigateur conserve un brouillon dans le stockage de session de l’onglet, le lit une seule fois à l’arrivée et refuse de l’appliquer après 30 secondes. Les recherches et changements de page sont limités à des vues du tracker. Les estimations restent dépendantes des informations du carnet. Pour un titre approchant, vérifie le nom affiché. La comparaison d’une vente porte sur la médiane des autres ventes à coût connu, toutes périodes et marques confondues.
+Le contexte structuré de la dernière demande est réutilisable dans le même onglet pendant 20 minutes. Il peut inclure les champs d’un brouillon. Le jeton de confirmation reste dans la page et ne survit pas à la navigation. Le transfert vers un formulaire expire après 30 secondes. Le bouton ↺ efface le contexte de conversation. Les préférences explicitement mémorisées sont dans la base locale, partagée par les personnes qui utilisent ce tracker sans connexion. « Oublie mes préférences » les efface après confirmation. L’annulation reste possible pendant dix minutes. Ne rends pas le serveur accessible à d’autres appareils.
 
 ### Fonctionnement et limites
 
 - Le service Ollama lancé par le tracker écoute sur `127.0.0.1:11435`, avec le cloud désactivé. Il s'arrête avec le lanceur. Aucun abonnement ou clé d’API de génération requis. Les fonctions de collecte Vinted du tracker restent distinctes.
 - L’interprétation transmet à ce service local la question, le type d’indicateur précédent et des repères indiquant la présence de filtres. Évite de saisir des secrets. Le modèle ne reçoit ni le fichier du carnet, ni la configuration, ni les réponses précédentes. Il choisit une analyse dans une liste fermée. Il ne peut ni modifier le carnet ni commander des articles.
 - Pour démarrer sans modèle, utilise `VT_SANS_IA=1 bash Lancer.command`. Pour proposer l’activation sur un autre Mac compatible, utilise `VT_ACTIVER_IA=1 bash Lancer.command`. Lancer directement `python3 lancer_copilote.py` conserve le mode classique par défaut.
-- Les tests `python3 -m unittest test_ia_locale test_coach test_dialogue_fr test_commandes_fr` utilisent une base temporaire et un service simulé. Avec Node.js, `node test_widget_fr.cjs` simule le navigateur et la dictée. Le test du lanceur interroge le vrai modèle local sans consulter le carnet.
+- Les tests `python3 -m unittest test_ia_locale test_coach test_dialogue_fr test_commandes_fr test_assistant_complet` utilisent une base temporaire et un service simulé. Avec Node.js, `node test_widget_fr.cjs` simule le navigateur et la dictée. Le test du lanceur interroge le vrai modèle local sans consulter le carnet.
 
 ## Utilisation
 
