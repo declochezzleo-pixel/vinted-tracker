@@ -56,7 +56,8 @@ class CopilotHandler(server.Handler):
                 version = hashlib.sha256(repr(stamp).encode()).hexdigest()[:20]
                 response = dict(version=version, status=server.live_status(), notify=bool(cfg.get("notifications",True)))
                 if version!=q.get("version"):
-                    response["rows"]=pilotage.stream(con,cfg)
+                    import recherche_locale
+                    response["rows"]=recherche_locale.for_display(con,pilotage.stream(con,cfg))
                 return self.send_json(response)
             if path=="/t":
                 content = atelier.filter_detail(con,cfg,q.get("name",""))
@@ -91,7 +92,7 @@ class CopilotHandler(server.Handler):
     def do_POST(self):
         if not self.local():
             return self.send_json({"error": "Hôte non autorisé"}, 403)
-        if self.path.startswith(("/securite/", "/atelier/", "/purchase/", "/filters/", "/carnet/")) or self.path == "/api/copilot":
+        if self.path.startswith(("/securite/", "/atelier/", "/purchase/", "/filters/", "/carnet/")) or self.path in ("/api/copilot","/api/copilot/photo"):
             if self.headers.get_all("Origin", []) != ["http://" + self.headers["Host"]]:
                 return self.send_json({"error": "Origine refusée"}, 403)
         if self.path == "/atelier/preferences":
@@ -121,17 +122,24 @@ class CopilotHandler(server.Handler):
                 return super().do_POST()
             self.close_connection = True
             return self.redirect("/securite")
-        if self.path != "/api/copilot":
+        if self.path not in ("/api/copilot","/api/copilot/photo"):
             return super().do_POST()
         origin = self.headers.get("Origin")
         if origin not in (f"http://localhost:{server.PORT}", f"http://127.0.0.1:{server.PORT}") or self.headers.get_content_type() != "application/json":
             return self.send_json({"error": "local uniquement"}, 403)
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 12288:
+            is_photo=self.path=="/api/copilot/photo"
+            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length",[]))!=1:
+                raise ValueError()
+            if not 0 < size <= (810000 if is_photo else 12288):
                 raise ValueError()
             payload = json.loads(self.rfile.read(size))
             if not isinstance(payload, dict):
+                raise ValueError()
+            if is_photo:
+                payload={"mode":"photo","image":payload.get("image"),"question":"Photo","client":payload.get("client")}
+            elif payload.get("mode")=="photo":
                 raise ValueError()
             question = payload["question"]
             if not isinstance(question, str) or not 0 < len(question.strip()) <= 300:
@@ -140,8 +148,8 @@ class CopilotHandler(server.Handler):
             return self.send_json({"error": "Question invalide"}, 400)
         con = server.T.db()
         try:
-            import ia_locale
-            result = ia_locale.respond(con, server.T.load_config(), payload)
+            import assistant_pipeline
+            result = assistant_pipeline.respond(con, server.T.load_config(), payload)
             return self.send_json(result)
         finally:
             con.close()
