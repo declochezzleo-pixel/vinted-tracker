@@ -173,6 +173,14 @@ RESTRICT = re.compile(
 
 def respond(con, cfg, payload, today=None):
     enabled = os.environ.get("VT_QWEN_LOCAL") == "1"
+    import commandes_copilote
+    command = commandes_copilote.respond(con,payload,today or coach.date.today())
+    if command:
+        return dict(command,engine="direct" if enabled else "classic")
+    import dialogue_revente
+    extra = dialogue_revente.respond(con, payload, today or coach.date.today())
+    if extra:
+        return dict(extra, engine="direct" if enabled else "classic")
     base = coach.respond(con, cfg, payload, today=today)
     base["engine"] = "direct" if enabled else "classic"
     question = payload["question"].strip()
