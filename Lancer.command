@@ -2,7 +2,13 @@
 # Double-clique sur ce fichier : le site s'ouvre dans ton navigateur.
 cd "$(dirname "$0")" || exit 1
 clear
-echo "=========== VINTED TRACKER ==========="
+# Logo et nom en grand. Fenêtre trop étroite : version simple, pour ne pas casser le dessin.
+echo
+if [ "$(tput cols 2>/dev/null || echo 80)" -ge 79 ] && [ -f assets/banniere.txt ]; then
+  cat assets/banniere.txt
+else
+  echo "=== VINTED TRACKER ==="
+fi
 echo
 
 pause_and_exit() { echo; read -r -p "Appuie sur Entrée pour fermer…" _; exit 1; }
