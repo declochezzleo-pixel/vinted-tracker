@@ -81,7 +81,6 @@ def page_purchase(con, cfg, q=None):
     linked = bool(main and main.get("session_state"))
     consent = bool(main and main.get("consent_accepted_at"))
     caps = spend_snapshot(con, main) if main else None
-    to_confirm = counts.get('action_requise', 0) + counts.get('awaiting_manual_confirmation', 0)
     jobs_fr = "".join(r.replace(f"<td>{esc(st)}", f"<td>{esc(STATUTS.get(st, st))}") for r, st in zip(rows_jobs, [j["status"] for j in jobs]))
     caps_html = (f"""<div class="dbmini"><div><b>{eur(caps['daily_spent_eur'])}</b><span>sur 24 h, plafond {eur(caps['daily_limit_eur'])}</span></div>
       <div><b>{eur(caps['weekly_spent_eur'])}</b><span>sur 7 jours, plafond {eur(caps['weekly_limit_eur'])}</span></div>

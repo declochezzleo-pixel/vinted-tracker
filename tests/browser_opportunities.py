@@ -13,7 +13,6 @@ import helpers  # noqa: E402  (ajoute la racine du projet au chemin d'import)
 ROOT = helpers.ROOT
 T = helpers.T
 import server as S  # noqa: E402
-import pepites as P  # noqa: E402
 from browser_common import Run  # noqa: E402
 from test_pepites import Base  # noqa: E402
 

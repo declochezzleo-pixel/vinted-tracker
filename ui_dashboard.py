@@ -385,7 +385,7 @@ def tab_stock(con, q):
                     f'<span>{len(items)} article{"s" if len(items) != 1 else ""}</span></button>'
                     for k, (items, label, value) in groups.items())
     # Each submitter replaces one filter. Keep the others without duplicate query parameters.
-    fields = f'<input type="hidden" name="tab" value="stock">'
+    fields = '<input type="hidden" name="tab" value="stock">'
     current = f'<input type="hidden" name="statut" value="{status}">'
     active = f'<input type="hidden" name="vue" value="{view}">'
     query = f'<input type="hidden" name="q" value="{esc(search)}"><input type="hidden" name="tri" value="{esc(order)}">'

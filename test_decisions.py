@@ -55,7 +55,6 @@ class Decisions(unittest.TestCase):
 
     def test_real_market_budget(self):
         import tracker
-        import live
         import filtres
         from tempfile import TemporaryDirectory
         from pathlib import Path

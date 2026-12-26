@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone, timedelta, date
 from decimal import Decimal, ROUND_HALF_UP
 from statistics import median
-from urllib.parse import urlsplit, urlencode
+from urllib.parse import urlsplit
 import math
 import carnet
 import estimation_revente as E

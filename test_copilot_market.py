@@ -7,7 +7,6 @@ import tracker
 import carnet
 import coach
 import copilot_local
-import copilot_research
 
 
 class Questions(unittest.TestCase):
