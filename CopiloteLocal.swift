@@ -26,6 +26,7 @@ struct CopiloteLocal {
                 .init(name: "demande", description: "Reformule la dernière demande en français, en une phrase courte. Résous les pronoms. N’invente aucun critère.", schema: Schema(type: String.self)),
                 .init(name: "source", description: "Outil principal indispensable", schema: Schema(name: "Principal", anyOf: input.routes)),
                 .init(name: "complement", description: "aucun sauf si une deuxième source est indispensable", schema: Schema(name: "Complement", anyOf: ["aucun"] + input.routes)),
+                .init(name: "angle", description: "Intention précise. Défaut si l'objectif est différent. Pour une dépense future choisis sourcing. Pour un bilan passé choisis l'angle du carnet.", schema: Schema(name: "Angle", anyOf: ["defaut","sourcing","rotation","petit_budget","forte_marge","capital_immobilise","meilleur_mois","pertes","plan_objectif","autre_piste","expliquer_piste"])),
                 .init(name: "operation", description: "Action attendue", schema: Schema(name: "Operation", anyOf: ["mesurer","comparer","recommander","expliquer","preciser"]))
             ])
             let schema = try GenerationSchema(root: plan, dependencies: [])

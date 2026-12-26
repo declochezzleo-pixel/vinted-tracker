@@ -197,3 +197,20 @@ main .vt-create:hover{background:#e5dfff;color:#36258b}
 .vt-whatif .work-tools label{flex:1;min-width:125px}
 .vt-whatif .work-tools input[type=number]{width:100%;font-size:16px}
 @media(max-width:480px){.work-analysis{padding:16px}.vt-verdict{padding:12px}.vt-verdict .work-numbers{gap:9px;padding:9px}.vt-verdict strong{font-size:14px}}
+
+/* Mon stock – garder les totaux lisibles dans tous les états des filtres. */
+.stock-cards button strong { color: var(--ink); }
+.stock-cards button[aria-pressed="true"] strong { color: var(--acc2); }
+.stock-cards button span { color: var(--mute); }
+.ctab .stock-old { color: var(--warn); }
+
+.work-photo .work-age{
+ position:absolute;top:10px;right:10px;z-index:1;
+ padding:5px 8px;border-radius:6px;background:#1d2036;color:#fff;
+ font:600 12px/1.4 system-ui,sans-serif;font-variant-numeric:tabular-nums;
+ white-space:nowrap;letter-spacing:normal;text-transform:none;
+}
+.work-photo:has(.work-age) .work-tag{top:auto;bottom:10px}
+.work-description .work-confidence[data-level]{font-weight:600;color:#43339c}
+.work-description .work-confidence[data-level="Faible"]{color:#8a5009}
+.work-description .work-confidence[data-level="Élevée"]{color:#126242}

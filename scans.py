@@ -542,7 +542,7 @@ def verify(con, cfg, factory=None):
     out = {}
     for row in rows:
         v = client(row["domain"], cfg, factory)
-        st = T.check_one(v, row["id"])
+        st = T.check_one(v, row["id"], con)
         STATE["requests"] += 1
         if v.last_status == 429:
             raise Limited("HTTP 429")

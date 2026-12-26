@@ -640,6 +640,9 @@ def insert_item(con, tracker, domain, d, stamp, live=False):
         (d["id"], tracker, domain, d["title"], d["brand"], d["size"], d["condition"], d["price"],
          d["currency"], d["url"], d["photo"], d["photos"], d["favs"], d.get("total"), d["seller_id"],
          d["seller_login"], stamp, stamp, d.get("business")))
+    if cur.rowcount == 0 and d.get("catalog_id"):
+        con.execute("UPDATE items SET catalog_id=? WHERE id=? AND tracker=? AND catalog_id IS NULL",
+                    (d["catalog_id"], d["id"], tracker))
     if cur.rowcount == 1 and (d.get("brand_id") or d.get("size_id") or d.get("catalog_id")):
         con.execute("UPDATE items SET brand_id=?, size_id=?, catalog_id=? WHERE id=? AND tracker=?",
                     (d.get("brand_id"), d.get("size_id"), d.get("catalog_id"), d["id"], tracker))
@@ -750,7 +753,18 @@ def page_status(html_text):
     return None
 
 
-def check_one(v, item_id):
+def page_catalog(html, item_id):
+    """Les suggestions voisines ont aussi une catégorie. Exiger la paire du bon article."""
+    text = html.replace(r'\"', '"')
+    item = r'"item_id"\s*:\s*"?' + re.escape(str(item_id)) + r'"?(?=\s*[,}])'
+    catalog = r'"catalog_id"\s*:\s*"?([1-9]\d{0,9})"?(?=\s*[,}])'
+    found = set()
+    for pattern in (catalog + r'\s*,\s*' + item, item + r'\s*,\s*' + catalog):
+        found.update(re.findall(pattern, text))
+    return int(found.pop()) if len(found)==1 else None
+
+
+def check_one(v, item_id, con=None):
     """Statut d'une annonce via sa page publique : sold | active | gone | None (indéterminé)."""
     r = v.page(f"/items/{item_id}")
     if r.status_code in (404, 410):
@@ -759,7 +773,15 @@ def check_one(v, item_id):
         return None
     if "/items/" not in str(getattr(r, "url", "/items/")):  # redirigé ailleurs : annonce retirée
         return "gone"
-    return page_status(r.text or "")
+    html = r.text or ""
+    status = page_status(html)
+    if con is not None and status:
+        category = page_catalog(html, item_id)
+        if category:
+            con.execute("UPDATE items SET catalog_id=? WHERE id=? AND catalog_id IS NULL", (category,item_id))
+            if con.execute("SELECT 1 FROM sqlite_master WHERE name='pep_items'").fetchone():
+                con.execute("UPDATE pep_items SET catalog_id=? WHERE id=? AND catalog_id IS NULL", (category,item_id))
+    return status
 
 
 def diag(cfg, url=None):
@@ -832,7 +854,7 @@ def check(con, cfg):
     for i, row in enumerate(rows, 1):
         v = client(row["domain"], cfg)
         try:
-            st = check_one(v, row["id"])
+            st = check_one(v, row["id"], con)
         except Exception as e:  # réseau, JSON invalide…
             log(f"  ! annonce {row['id']} : {e}")
             st = None

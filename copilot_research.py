@@ -14,6 +14,13 @@ def route(prompt,q):
     """Le texte original reste la seule source des dates, prix et critères d'achat."""
     plan=copilot_local.plan(prompt)
     main=plan.get("source","")
+    angle=plan.get("angle")
+    if main in ("pistes","conseil","flux","marques_marche","categories","niches","tendances") and angle in ("sourcing","petit_budget","forte_marge","autre_piste","expliquer_piste"):
+        return "pistes",plan
+    if main in ("stock","bilan","conseil","marques") and angle in ("capital_immobilise","meilleur_mois","pertes"):
+        return "analyse_carnet",plan
+    if main in ("categories","marques_marche","tendances","niches","flux") and plan.get("operation")=="recommander" and not re.search(r"\b(marques?|categories?|tendances?|flux|annonces?|niches?|statistiques|mes ventes)\b",q):
+        return "pistes",plan
     tools={main,plan.get("complement","")}
     decision=bool(DECISION.search(q))
     inventory=bool(STOCK.search(q))

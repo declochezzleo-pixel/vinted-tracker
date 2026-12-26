@@ -60,4 +60,4 @@ def facts(con,cfg,page,today,question):
 
 def safety(cfg):
     state = "activé dans les réglages" if cfg.get("purchase_enabled",False) else "désactivé dans les réglages"
-    return dict(topic="securite",path="/securite",message="Achat automatique · "+state+". Ce réglage seul ne confirme ni l’autorisation d’achat ni une commande. Le Copilote est en lecture seule.")
+    return dict(topic="securite",path="/securite",message="Achat automatique · "+state+". Ce réglage seul ne confirme ni l’autorisation d’achat ni une commande. Le Copilote ne valide aucun achat.")

@@ -153,6 +153,61 @@ def decision(report,cfg):
         report["action"]="Dans tes objectifs"
 
 
+def indicative(row,groups,today,report):
+    """Repère pour le flux uniquement. Aucun effet sur les décisions d'achat."""
+    import market_sales
+    key=market_sales.product_key(row["brand"],row["title"],row["catalog_id"])
+    if not key:
+        report["estimate_reason"]="Marque ou type de pièce non identifié"
+        return None
+    if not row.get("seller_id") or not row.get("condition") or " / " in report["model"] or E.DEFECT.search(norm(row["title"])):
+        report["estimate_reason"]="Fiche ambiguë ou incomplète"
+        return None
+    # L'index impose déjà marque, type de pièce, public et modèle connu.
+    pool={}
+    for s in groups.get(key,()):
+        if not s.get("sold_at") or not s.get("seller_id") or not s.get("id"):
+            continue
+        if str(s["id"])==str(row["id"]) or str(s["seller_id"])==str(row["seller_id"]):
+            continue
+        if any(row.get(k) and s.get(k) and str(row[k])!=str(s[k]) for k in ("catalog_id","brand_id")):
+            continue
+        if norm(s["condition"])!=norm(row["condition"]) or E.DEFECT.search(norm(s["title"])):
+            continue
+        if E.model(s["title"],s["brand"])!=report["model"]:
+            continue
+        try:
+            if not 0 <= (today-date.fromisoformat(s["sold_at"][:10])).days <= 30:
+                continue
+            price=cents(s["price"])
+        except (ValueError,TypeError):
+            continue
+        pool.setdefault(str(s["id"]),(s,price))
+    # Un seul prix par vendeur. Préférer une taille identique si possible.
+    for exact in (True,False):
+        sample={}
+        for s,price in pool.values():
+            if exact and (not row.get("size") or norm(row["size"])!=norm(s["size"])):
+                continue
+            sample.setdefault(str(s["seller_id"]),(s["sold_at"][:10],price))
+        n=len(sample)
+        if n<3:
+            continue
+        prices=sorted(p for _,p in sample.values())
+        low,mid,high=prices[(n-1)//4],int(median(prices)),prices[3*(n-1)//4]
+        if n<5:
+            low,high=prices[0],prices[-1]
+        if low<=0 or high>low*3:
+            report["estimate_reason"]="Prix trop dispersés pour estimer"
+            return None
+        level="Modérée" if exact and n>=8 and high-low<=mid*.35 else "Faible"
+        floor=int(Decimal(low)*(100-Decimal(str(report["discount"])))/100)
+        return dict(floor=int(floor),gain=int(floor)-report["paid"],confidence=level,
+                    count=n,exact_size=exact,kind=key[2],median=mid,examples=list(sample.values())[:5])
+    report["estimate_reason"]=f"{n} sur 3 vendeurs comparables requis · 30 j"
+    return None
+
+
 def compare(con, row, groups, stock, personal, cfg, today,feedback=None,seasons=None):
     import live
     import market_sales
@@ -178,6 +233,12 @@ def compare(con, row, groups, stock, personal, cfg, today,feedback=None,seasons=
         url=row["url"] if valid else "",photo=photo,kind=kind or "",
         shipping=float(cfg.get("niche_livraison_eur",0)),seen=row["live_at"],price=cents(row["price"]),
         timing=timing,days=timing["middle"] if timing else None,season=season)
+    with live.feed_changed:
+        timing=live.feed_timings.get(row["id"])
+    if timing:
+        report.update(received_ms=round(timing[0]*1000),read_gap=timing[1])
+    if row.get("published_epoch"):
+        report["published_ms"]=round(row["published_epoch"]*1000)
     decision(report,cfg)
     return report
 
@@ -212,6 +273,8 @@ def stream(con,cfg,hours=24,limit=60,tracker=None):
             continue
         if not entry:
             continue
+        if entry["floor"] is None:
+            entry["indicative"]=indicative(dict(r),groups,now.date(),entry)
         if r["id"] in repeats:
             entry["reasons"].append("Republication possible")
         entry["repeat"] = r["id"] in repeats

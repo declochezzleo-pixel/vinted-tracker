@@ -279,7 +279,7 @@ WIDGET = r"""
  #tip{position:absolute;bottom:73px;right:0;display:flex;align-items:center;gap:12px;padding:11px 12px 11px 17px;color:white;background:var(--purple);white-space:nowrap;box-shadow:0 6px 20px #2c235328;border-radius:15px 15px 4px 15px;font-weight:550}
  #tip:after{content:"";position:absolute;bottom:-7px;right:22px;border:8px solid transparent;border-top-color:var(--purple);border-bottom:0}
  .close{font-size:21px;width:28px;height:28px;line-height:1;border-radius:8px}.close:hover{background:#aaa2ec33}
- section{display:flex;flex-direction:column;background:white;border-radius:22px;overflow:hidden;border:1px solid #e3e1f1;width:min(385px,calc(100vw - 28px));height:min(558px,calc(100dvh - 48px));box-shadow:0 20px 70px #23195229,0 2px 9px #2319520d}
+ section{display:flex;flex-direction:column;background:white;border-radius:22px;overflow:hidden;border:1px solid #e3e1f1;width:min(448px,calc(100vw - 28px));height:min(675px,calc(100dvh - 48px));box-shadow:0 20px 70px #23195229,0 2px 9px #2319520d}
  header,form{display:flex;align-items:center;gap:11px}header{padding:16px 18px;border-bottom:1px solid #ebeaf4;background:linear-gradient(110deg,#f3f1ff,white)}
  .face{width:42px;height:42px}.face svg{width:32px}
  header b{display:block;font-size:16px;letter-spacing:-.4px}small{color:#626c82;font-size:12px}
@@ -289,6 +289,19 @@ WIDGET = r"""
  .follow{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
  .follow button{color:var(--purple);background:white;padding:6px 9px;border-radius:6px;border:1px solid #dcd9ed;font-size:12px}
  #choices{display:grid;gap:8px}
+ #log:has(article) :is(#choices,h3,p){display:none}
+ .pick{background:white;border:1px solid #dedcec;border-radius:10px;padding:12px;margin:12px 0 4px;line-height:1.45}
+ .pick b{display:block;color:#222044;font-size:15px}
+ .pick div{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:10px 0}
+ .pick strong{display:block;font-size:14px;color:#221f3c;font-variant-numeric:tabular-nums}
+ .pick span,.note{display:block;font-size:12px;color:#505775}
+ .pick span:last-child strong{color:#176247}
+ .pick span:last-child strong.loss{color:#a32232}
+ .pick a{border-top:1px solid #eeeaf6;padding-top:8px;font-size:13px}
+ .confirm{background:var(--purple);padding:9px 13px;border-radius:7px;display:block;margin:10px 0;color:white}
+ .follow button:hover{background:#eeeafd}
+ #choices button:first-child{background:#f4f2ff;color:#3e3387}
+ article:has(.pick){background:#f4f3fa;width:100%}
  #choices button{text-align:left;color:#41388c;border:1px solid #e4dff8;font-weight:550;border-radius:12px;padding:11px 14px}
  #choices button:hover{background:#f6f4ff}#choices button:after{content:"↗";float:right}
  article{white-space:pre-line;overflow-wrap:anywhere;padding:12px 14px;background:#f4f5f9;border-radius:3px 15px 15px;width:fit-content;margin:13px 0;line-height:1.6}
@@ -308,16 +321,16 @@ WIDGET = r"""
  <section hidden role="dialog" aria-label="Copilote du tracker">
  <header><span class="face">${avatar}</span><div><b>Copilote</b><small>Analyse locale</small></div><button id="fresh" aria-label="Nouvelle discussion">Nouveau</button><button id="close" class="close" aria-label="Fermer">×</button></header>
  <div id="log" role="log" aria-live="polite">
- <h3>On regarde quoi ensemble ?</h3><p>Pose tes questions sur l’achat-revente, simule une marge ou analyse les ventes de ton carnet.</p>
+ <h3>Quelle décision veux-tu prendre ?</h3><p>Donne un budget, une pièce ou un objectif. Je consulte tes données sur ce Mac.</p>
  <div id="choices"></div>
  </div>
  <form><input aria-label="Ta question" placeholder="Pose une question…" maxlength="300" required autocomplete="off"><button aria-label="Envoyer">↑</button></form>
- <footer>Lecture seule · Données du tracker</footer>
+ <footer>Sur ce Mac · Changement de filtre sur confirmation</footer>
  </section>`
  const $=s=>root.querySelector(s), panel=$('section'), log=$('#log'), input=$('input');
  let topic='',period='',busy=false,context={},history=[];
  const page=location.pathname;
- const storage='vt-conversation-v2';
+ const storage='vt-conversation-v3';
  const turns=[];
  function resetChat(){
    article=null;context={};topic=period='';history=[];turns.length=0;
@@ -326,6 +339,8 @@ WIDGET = r"""
    input.value='';input.placeholder='Pose une question…';
    try{sessionStorage.removeItem(storage)}catch{}
  }
+ let edited=false;
+ document.addEventListener('input',e=>{if(e.target.closest?.('form'))edited=true});
  $('#fresh').onclick=()=>{if(!busy){resetChat();input.focus()}};
 
  $('#tip').hidden=true;
@@ -343,7 +358,7 @@ WIDGET = r"""
  choices['/settings']=['À quoi sert cette page ?','Mes notifications sont-elles actives ?'];
  choices['/dashboard'].push('Comment augmenter mon bénéfice ?');
  const suggestions=page.startsWith('/opportunities')?['Quelle marque se vend le mieux ?','Meilleure catégorie en ce moment','Quelles niches en ce moment ?','Quelles marques progressent ?']:choices[page]||choices['/'];
- for(const text of ['Que faire ici ?',...suggestions]){const b=document.createElement('button');b.textContent=text;$('#choices').append(b)}
+ for(const text of ['Quoi acheter cette semaine ?',...suggestions.slice(0,3),'Mes filtres actifs','Que peux-tu faire ?']){const b=document.createElement('button');b.textContent=text;$('#choices').append(b)}
  document.addEventListener('vt-question',ev=>{
    if(busy)return;resetChat();article=String(ev.detail);$('#launch').click();ask('Analyser cet article');
    input.placeholder='Ça vaut le coup à 75 € ?';
@@ -361,11 +376,50 @@ WIDGET = r"""
      topic=saved.topic;period=saved.period;context=saved.context;
      for(const pair of saved.turns.slice(-4)){
        if(typeof pair.q!=='string'||typeof pair.a!=='string')continue;
-       turns.push(pair);bubble(pair.q,true);bubble(pair.a);
+       turns.push(pair);bubble(pair.q,true);const el=bubble(pair.a);if(pair.cards)showCards(el,pair.cards,pair.footnote);
      }
      history=turns.slice(-3).map(t=>t.q+' → '+t.a.slice(0,200));
    }
+   if(sessionStorage.getItem('vt-open-copilot')===location.pathname+location.search){
+     sessionStorage.removeItem('vt-open-copilot');
+     $('#launch').click()
+   }
  }catch{resetChat()}
+ function openFromHash(){if(location.hash==='#copilote')$('#launch').click()}
+ window.addEventListener('hashchange',openFromHash);
+ openFromHash();
+ function addLink(box,label,path){
+   const a=document.createElement('a');a.textContent=label;a.href=path;box.append(a)
+ }
+ function showCards(box,cards,footnote){
+   for(const c of cards){
+     const card=document.createElement('div');card.className='pick';
+     const title=document.createElement('b');title.textContent=c.name;card.append(title);
+     const stats=document.createElement('div');
+     for(const [label,value] of [[c.offer?'Offre':'Achat max.',c.price],['Revente¹',c.floor],['Marge¹',c.margin]]){
+       const cell=document.createElement('span');cell.textContent=label;
+       const n=document.createElement('strong');n.textContent=value;if(value.startsWith('-'))n.className='loss';cell.append(n);stats.append(cell)
+     }
+     card.append(stats);
+     const ev=document.createElement('span');ev.textContent='Coût estimé '+c.cost+' · '+c.evidence;card.append(ev);
+     if(typeof c.draft==='string'&&c.draft.startsWith('/filters/new?'))addLink(card,c.offer?'Filtre au plafond conseillé →':'Préparer ce filtre →',c.draft);
+     box.append(card)
+   }
+   const note=document.createElement('span');note.className='note';note.textContent='¹ '+footnote;box.append(note);
+ }
+ function propose(box,action){
+   const btn=document.createElement('button');btn.className='confirm';
+   btn.textContent=(action.active?'Réactiver':'Mettre en pause')+' · '+action.name;
+   btn.onclick=async()=>{
+     btn.disabled=true;
+     try{
+       const r=await fetch('/api/copilot/filter',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(action)});
+       const result=await r.json();btn.replaceWith(document.createTextNode('\n'+(result.message||'Vérifie le filtre.')));
+       if(r.ok&&page==='/filters')addLink(box,'Actualiser les filtres →','/filters')
+     }catch{btn.textContent='Vérifier puis réessayer';btn.disabled=false}
+   };
+   box.append(btn)
+ }
  async function ask(question){
    if(busy||!question.trim())return;
    busy=true;$('#fresh').disabled=true;$('form button').disabled=true;
@@ -374,11 +428,31 @@ WIDGET = r"""
      const r=await fetch('/api/copilot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question,topic,period,article,context,history,page}),signal:AbortSignal.timeout(45000)});
      if(!r.ok)throw Error();
      const data=await r.json();box.textContent=data.message;
-     topic=data.topic||'';period=data.period||'';context=data.context||{};
+     if(data.topic!=='navigation'){topic=data.topic||'';period=data.period||'';context=data.context||{}}
      history=[...history,question+' → '+data.message.slice(0,200)].slice(-3);
-     turns.push({q:question,a:data.message});if(turns.length>4)turns.shift();
+     turns.push({q:question,a:data.message,cards:data.cards,footnote:data.footnote});if(turns.length>4)turns.shift();
      try{sessionStorage.setItem(storage,JSON.stringify({at:Date.now(),turns,topic,period,context}))}catch{}
      $('header small').textContent=data.ai?'IA sur ce Mac':'Analyse locale';
+     if(data.cards)showCards(box,data.cards,data.footnote);
+     if(data.action)propose(box,data.action);
+     if(typeof data.notify_change==='boolean'){
+       const btn=document.createElement('button');btn.className='confirm';
+       btn.textContent=data.notify_change?'Réactiver les notifications':'Couper les notifications';
+       btn.onclick=async()=>{
+         btn.disabled=true;
+         try{
+           const r=await fetch('/notifications',{method:'POST',body:new URLSearchParams({enabled:data.notify_change?'1':'0'})});
+           if(!r.ok)throw Error();
+           btn.textContent=(await r.json()).notifications?'Notifications réactivées':'Notifications coupées'
+         }catch{btn.textContent='Échec · réessayer';btn.disabled=false}
+       };
+       box.append(btn)
+     }
+     if(data.edit)addLink(box,'Modifier les critères →','/filters/edit?name='+encodeURIComponent(data.edit));
+     if(data.navigate&&['/','/dashboard','/opportunities/favorites','/dashboard?tab=boost','/dashboard?tab=bilan','/dashboard?tab=sauvegardes','/dashboard?tab=stock','/dashboard?tab=ventes','/dashboard?tab=virements','/feed','/filters','/filters/new','/opportunities/niches','/opportunities/marques','/opportunities/categories','/opportunities/scan','/opportunities/sellers','/opportunities/sellers?vue=pieces','/settings','/securite','/purchase'].includes(data.navigate)){
+       addLink(box,'Ouvrir cette vue →',data.navigate);
+       if(data.topic==='navigation'&&!edited){try{sessionStorage.setItem('vt-open-copilot',data.navigate)}catch{}location.assign(data.navigate)}
+     }
      if(data.suggestions){
        const group=document.createElement('div');group.className='follow';
        for(const text of data.suggestions){const btn=document.createElement('button');btn.textContent=text;btn.onclick=()=>ask(text);group.append(btn)}
@@ -389,7 +463,7 @@ WIDGET = r"""
        if(url.protocol!=='https:'||!['vinted.fr','www.vinted.fr'].includes(url.host)||!url.pathname.startsWith('/items/'))continue;
        const a=document.createElement('a');a.textContent=item.label;a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';box.append(a);
      }
-     if(data.draft&&data.draft.startsWith('/filters/new?')){
+     if(!data.cards&&data.draft&&data.draft.startsWith('/filters/new?')){
        const a=document.createElement('a');a.textContent='Préparer ce filtre →';a.href=data.draft;box.append(a);
      }
      const paths={'/opportunities/categories':'Comparer les catégories →','/opportunities/niches':'Voir les niches →','/opportunities/sellers?vue=pieces':'Comparer les pièces →','/filters':'Voir mes filtres →','/opportunities/marques':'Explorer les marques →','/feed':'Ouvrir le flux →','/dashboard':'Voir le carnet →','/securite':'Centre de sécurité →'};

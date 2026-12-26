@@ -4,12 +4,10 @@ from html import escape
 from pathlib import Path
 from statistics import median
 from urllib.parse import parse_qs, urlencode, urlsplit
-import json
 import re
 import carnet
 import pilotage as P
 import centre
-from purchase import protection
 from purchase.analysis import stock_report
 
 ROOT = Path(__file__).parent
@@ -365,8 +363,9 @@ def query(con,cfg,question,article):
         except (ValueError,ArithmeticError):
             return dict(message="Indique un prix positif en euros, avec deux décimales au maximum.",path="/feed")
         lines=[row["title"],"Coût estimé · "+P.money(paid)]
-        if row["floor"] is not None:
-            lines.append("Revente prudente · "+P.money(row["floor"])+" · marge avant frais de revente · "+P.money(row["floor"]-paid))
+        ref=row.get("indicative") or row
+        if ref["floor"] is not None:
+            lines.append("Revente prudente · "+P.money(ref["floor"])+" · marge avant frais de revente · "+P.money(ref["floor"]-paid))
         if row.get("max_total") is not None:
             lines.append("Plafond hors frais · "+P.money(row["max_price"])+" · total maximal · "+P.money(row["max_total"]))
             if paid>row["max_total"] or (price and P.cents(price[1].replace(",","."))>row["max_price"]):
@@ -376,9 +375,16 @@ def query(con,cfg,question,article):
         if row.get("timing"):
             d=row["timing"]
             lines.append(f'Détection à vente · médiane {d["middle"]} j sur {d["n"]} ventes datées.')
-        lines.append(f'Confiance {row["confidence"].lower()} · {row["count"]} comparables · {row["sellers"]} vendeurs.')
-        if row["reasons"]:
-            lines.append("Points à vérifier au prix affiché · "+" · ".join(row["reasons"]))
+        if row.get("indicative"):
+            lines.append(f'Estimation indicative · confiance {ref["confidence"].lower()} · {ref["count"]} ventes chez autant de vendeurs sur 30 jours.')
+            lines.append("Même taille." if ref["exact_size"] else "Tailles mélangées. Vérifie les mesures.")
+        elif ref["floor"] is not None:
+            lines.append(f'Confiance {row["confidence"].lower()} · {row["count"]} comparables · {row["sellers"]} vendeurs.')
+        else:
+            lines.append(row.get("estimate_reason") or "Ventes insuffisantes pour estimer la revente.")
+        reasons=[x for x in row["reasons"] if not row.get("indicative") or not x.startswith(("Fiche incomplète","Moins de 5","Ventes trop","Marge"))]
+        if reasons:
+            lines.append("Points à vérifier au prix affiché · "+" · ".join(reasons))
         if not row["shipping"]:
             lines.append("Livraison comptée à 0 €.")
         return dict(message="\n".join(lines),path="/feed")

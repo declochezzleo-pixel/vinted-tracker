@@ -37,10 +37,11 @@ function external(row){
  const a=link('Voir sur Vinted ↗',row.url,'btn pri');a.target='_blank';a.rel='noopener noreferrer';return a
 }
 function estimateDetails(box,r){
+ const ref=r.indicative||r;
  const summary=node('section',null,'vt-verdict');
- summary.append(node('b',r.action),node('span','Confiance '+r.confidence.toLowerCase()));
+ summary.append(node('b',r.indicative?'Estimation indicative':r.action),node('span',ref.floor==null?'Estimation indisponible':'Confiance '+ref.confidence.toLowerCase()));
  const numbers=node('div',null,'work-numbers');
- for(const [label,value] of [['Coût estimé',r.paid],['Revente prudente',r.floor],['Marge',r.gain]]){
+ for(const [label,value] of [['Coût estimé',r.paid],['Revente prudente',ref.floor],['Marge',ref.gain]]){
    const line=node('div',label);line.append(node('strong',euro(value),label==='Marge'&&value>0?'positive':''));numbers.append(line)
  }
  summary.append(numbers);
@@ -77,6 +78,14 @@ function estimateDetails(box,r){
    fields.oninput=update;update();
    calc.append(fields,output,node('small','Simulation avec les frais configurés. Aucune offre envoyée.'));box.append(calc)
  }
+ if(r.indicative){
+   box.append(node('h3','Comment ce prix est estimé'),
+     node('p',r.brand+' · '+ref.kind+' · '+r.condition+' · '+(ref.exact_size?'même taille':'tailles mélangées')+'.'),
+     node('p','Le tracker compare les prix affichés des articles détectés comme vendus sur 30 jours, à raison d’un article par vendeur. Il utilise le titre quand la catégorie Vinted manque.'),
+     node('p','Médiane '+euro(ref.median)+'. Le prix prudent retient le bas de la fourchette'+(r.discount?' avec une décote de '+r.discount+' %':'')+'. Le prix négocié reste inconnu.'),
+     node('p',ref.confidence==='Modérée'?'Au moins 8 vendeurs, taille identique et prix proches.':'Peu de références, tailles différentes ou prix dispersés. Vérifie les articles avant de décider.'))
+   return
+ }
  const detail=node('details',null,'work-fold');
  detail.append(node('summary','Comprendre l’estimation'));
  detail.append(node('p',r.model?'Modèle repéré dans le titre · '+r.model:'Modèle non identifié. Comparaison par type de pièce.'),
@@ -91,11 +100,18 @@ function estimateDetails(box,r){
 function explain(r){
  const box=node('div',null,'work-analysis'), close=node('button','Fermer','btn');
  close.onclick=()=>panel.close();box.append(close,node('h2',r.title),node('p',[r.brand,r.size,r.condition].filter(Boolean).join(' · ')));
+ const clock=ms=>new Date(ms).toLocaleTimeString('fr-FR');
+ const times=[r.published_ms?'Publication à '+clock(r.published_ms):'Heure de publication inconnue'];
+ if(r.received_ms)times.push('Catalogue reçu à '+clock(r.received_ms)+' · filtre relu après '+r.read_gap+' s');
+ times.push('Détection à '+clock(r.seen));
+ if(r.arrival!=null)times.push('Réception dans cet onglet '+r.arrival+' s après le catalogue');
+ box.append(node('small',times.join(' · ')));
  estimateDetails(box,r);
  box.append(node('h3',r.reasons.length?'Points à vérifier':'Pourquoi cette sélection ?'));
- for(const text of r.reasons.length?r.reasons:['Marge suffisante et plusieurs vendeurs indépendants. Vérifie les photos, les défauts et le total sur Vinted.'])box.append(node('p',text));
- box.append(node('h3',r.count+' ventes comparables · '+r.sellers+' vendeurs'));
- for(const [date,price] of r.examples){const line=node('div',date.split('-').reverse().join('/'),'taskline');line.append(node('b',euro(price)));box.append(line)}
+ for(const text of r.indicative?['Comparaison exacte insuffisante. Cette estimation seule ne déclenche aucune alerte d’opportunité.',...r.reasons.filter(t=>!/^Moins de 5|^Ventes trop|^Marge|^Fiche incomplète/.test(t))]:r.reasons.length?r.reasons:['Marge suffisante et plusieurs vendeurs indépendants. Vérifie les photos, les défauts et le total sur Vinted.'])box.append(node('p',text));
+ const ref=r.indicative||r;
+ box.append(node('h3',r.indicative?ref.count+' ventes indicatives · '+ref.count+' vendeurs':r.count+' ventes comparables · '+r.sellers+' vendeurs'));
+ for(const [date,price] of ref.examples){const line=node('div',date.split('-').reverse().join('/'),'taskline');line.append(node('b',euro(price)));box.append(line)}
  const actions=node('div',null,'work-tools');
  if(r.url)actions.append(external(r));
  const draft=new URLSearchParams({stock:'1',name:r.title,brand:r.brand,category:r.kind||"",note:r.url});
@@ -105,30 +121,58 @@ function explain(r){
  ask.onclick=()=>{panel.close();document.dispatchEvent(new CustomEvent('vt-question',{detail:r.id}))};
  actions.append(ask);box.append(actions);panel.replaceChildren(box);panel.showModal()
 }
+function updateAge(el,now){
+ const seconds=Math.max(0,Math.floor((now-Date.parse(el.dateTime))/1000));
+ const minutes=Math.round(seconds/60);
+ const value=seconds<60?seconds+' s':minutes<60?minutes+' min':Math.floor(minutes/60)+' h'+(minutes%60?' '+minutes%60+' min':'');
+ const label='Détectée il y a '+value;
+ if(el.textContent!==label)el.textContent=label;
+}
+function updateAges(){
+ if(document.hidden)return;
+ const now=Date.now();
+ root.querySelectorAll('.work-age').forEach(el=>updateAge(el,now));
+}
 function card(r){
+ const ref=r.indicative||r;
  const art=node('article',null,'work-card');
  const preview=node('button',null,'work-photo');preview.type='button';preview.setAttribute('aria-label','Analyser '+r.title);preview.onclick=()=>explain(r);
  if(r.photo){const img=node('img');img.src=r.photo;img.alt='';img.loading='lazy';img.referrerPolicy='no-referrer';img.onerror=()=>img.replaceWith(node('span',r.brand||'Photo indisponible'));preview.append(img)}
  else preview.append(node('span',r.brand||'Photo indisponible'));
+ if(Number.isFinite(Date.parse(r.seen))){
+  const age=node('time',null,'work-age');
+  age.dateTime=r.seen;
+  age.title='Détectée par le tracker le '+new Date(r.seen).toLocaleString('fr-FR');
+  updateAge(age,Date.now());
+  preview.append(age);
+ }
  if(!r.reasons.length)preview.append(node('span',r.familiar?'Pour toi':'Opportunité','work-tag'));
  const body=node('div',null,'work-description');
  body.append(node('b',r.title),node('small',[r.size,r.condition,r.tracker].filter(Boolean).join(' · ')));
  const metrics=node('div',null,'work-numbers');
- for(const [k,v] of [['Coût estimé',r.paid],['Revente',r.floor],['Marge',r.gain]]){
+ for(const [k,v] of [['Coût estimé',r.paid],['Revente',ref.floor],['Marge',ref.gain]]){
   const n=node('div',k);n.append(node('strong',euro(v),k==='Marge'&&v>0?'positive':''));metrics.append(n)
  }
  const detail=node('button','Analyser','btn');detail.onclick=()=>explain(r);
  const actions=node('div',null,'work-row');actions.append(detail);if(r.url)actions.append(external(r));
- body.append(metrics,node('small',r.reasons[0]||r.count+' comparables · '+(r.max_price?'max. vendeur '+euro(r.max_price):'à vérifier')),actions);
+ const note=ref.floor==null?(r.estimate_reason||'Pas assez de ventes comparables'):
+  'Confiance '+ref.confidence.toLowerCase()+' · '+ref.count+' ventes sur 30 j';
+ const badge=node('small',note,'work-confidence');
+ if(ref.floor!=null)badge.dataset.level=ref.confidence;
+ body.append(metrics,badge);
+ if(r.indicative)body.append(node('small',ref.kind+' · '+(ref.exact_size?'même taille':'toutes tailles')+' · estimation indicative'));
+ else if(ref.floor!=null)body.append(node('small',r.reasons[0]||(r.max_price?'Max. vendeur '+euro(r.max_price):'À vérifier')));
+ body.append(actions);
  art.append(preview,body);return art
 }
 function accepts(r){
+ const ref=r.indicative||r;
  if(mode!=='direct'&&r.reasons.length)return false;
  if(home)return true;
  if(budget.value!==''&&r.paid>Math.round(budget.valueAsNumber*100))return false;
  if(by('work-repeat').checked&&r.repeat)return false;
- if(by('work-min').value!==''&&(r.gain==null||r.gain<by('work-min').valueAsNumber*100))return false;
- if(by('work-roi').value!==''&&(r.gain==null||100*r.gain/r.paid<by('work-roi').valueAsNumber))return false;
+ if(by('work-min').value!==''&&(ref.gain==null||ref.gain<by('work-min').valueAsNumber*100))return false;
+ if(by('work-roi').value!==''&&(ref.gain==null||100*ref.gain/r.paid<by('work-roi').valueAsNumber))return false;
  const text=normal([r.title,r.brand,r.tracker,r.size,r.condition].join(' '));
  return normal(query.value).split(/\s+/).every(t=>text.includes(t))
 }
@@ -136,7 +180,7 @@ function draw(){
  const list=rows.filter(accepts);
  if(mode==='pour-moi')list.sort((a,b)=>+b.familiar- +a.familiar||b.gain-a.gain||b.sellers-a.sellers||b.count-a.count);
  else if(by('work-sort').value!=='recent'){
-  const score=r=>r.gain==null?-Infinity:r.gain/(by('work-sort').value==='roi'?r.paid:1);
+  const score=r=>(r.indicative||r).gain==null?-Infinity:(r.indicative||r).gain/(by('work-sort').value==='roi'?r.paid:1);
   list.sort((a,b)=>score(b)-score(a))
  }
  if(!home){
@@ -171,28 +215,70 @@ function signal(r){
    const n=new Notification(r.title,{body:'Coût estimé '+euro(r.paid),tag:'vt-'+r.id});n.onclick=()=>window.open(r.url,'_blank','noopener')
  }
 }
-let busy=false, pending=false;
+let busy=false, pending=null, revision=null, timer;
+function applyRows(data){
+ pending=null;
+ rows=data.rows;
+ started=true;
+ draw();
+ if(!home)by('work-state').textContent=data.status
+}
+function resumeDisplay(){
+ if(pending&&!frozen&&!panel.open&&!document.hidden&&window.scrollY<50)applyRows(pending)
+}
+panel.addEventListener('close',resumeDisplay);
+root.addEventListener('focusout',()=>setTimeout(resumeDisplay,0));
+window.addEventListener('scroll',resumeDisplay,{passive:true});
 async function refresh(){
- if(busy||pending||frozen||panel.open||document.hidden)return;
+ if(busy||frozen)return;
+ clearTimeout(timer);
  busy=true;
+ let retry=1000;
  try{
   const alerts=!home&&by('work-notify').checked;
-  const res=await fetch('/atelier/flux?version='+encodeURIComponent(token)+(alerts?'&alertes=1':''),{cache:'no-store',signal:AbortSignal.timeout(20000)});
+  const wait=!home&&started&&revision!=null;
+  const params=new URLSearchParams({version:token});
+  if(alerts)params.set('alertes','1');
+  if(wait){params.set('attendre','1');params.set('revision',revision)}
+  const res=await fetch('/atelier/flux?'+params,{cache:'no-store',signal:AbortSignal.timeout(20000)});
   if(!res.ok)throw Error();
   const data=await res.json();
-  if(frozen||panel.open)return;
-  if(!home)by('work-state').textContent=data.status;
+  if(frozen)return;
+  revision=data.revision;
+  retry=revision==null?1000:0;
+  if(!home&&!pending)by('work-state').textContent=data.status;
   if(!data.rows)return;
-  if(started&&(root.contains(document.activeElement)||root.getBoundingClientRect().top< -80)){
-    const state=by('work-state');if(state){pending=true;state.textContent='Mise à jour disponible · ';const b=node('button','Afficher','btn');b.onclick=()=>{pending=false;window.scrollTo(0,0);rows=data.rows;token=data.version;draw();state.textContent=data.status};state.append(b)}
-    return
+  const known=new Set((pending||{rows}).rows.map(r=>r.id));
+  const previous=new Map((pending||{rows}).rows.map(r=>[r.id,r]));
+  for(const r of data.rows){
+    if(known.has(r.id))r.arrival=previous.get(r.id).arrival;
+    else if(started&&r.received_ms)r.arrival=Math.max(0,Date.now()-r.received_ms)/1000;
   }
-  const known=new Set(rows.map(r=>r.id));
-  const fresh=started&&!home&&data.notify&&data.rows.find(r=>!known.has(r.id)&&accepts(r));
-  rows=data.rows;token=data.version;started=true;draw();
-  if(fresh)signal(fresh)
- }catch{if(!started)root.replaceChildren(node('p','Lecture impossible. Actualise la page pour réessayer.'));else if(!home)by('work-state').textContent='Connexion interrompue · résultats précédents conservés'}
- finally{busy=false}
+  const fresh=started&&!home&&data.notify?data.rows.filter(r=>!known.has(r.id)&&accepts(r)):[];
+  token=data.version;
+  // Conserver la carte consultée sans bloquer la réception des alertes.
+  if(started&&!home&&(panel.open||window.scrollY>100||root.contains(document.activeElement)&&document.activeElement.matches(':focus-visible'))){
+    pending=data;
+    const state=by('work-state');
+    const count=data.rows.filter(r=>!rows.some(old=>old.id===r.id)&&accepts(r)).length;
+    state.textContent=count?count+' nouveauté'+(count>1?'s':'')+' · ':'Mise à jour disponible · ';
+    const b=node('button','Afficher','btn');
+    b.onclick=()=>{window.scrollTo(0,0);if(pending)applyRows(pending)};
+    state.append(b)
+  }else applyRows(data);
+  for(const r of fresh.reverse()){
+    try{signal(r)}catch(err){console.warn('Notification impossible',err)}
+  }
+ }catch{
+  retry=1500;
+  if(!started)root.replaceChildren(node('p','Lecture impossible. Nouvelle tentative en cours…'));
+  else if(!home&&!pending)by('work-state').textContent='Connexion interrompue · résultats précédents conservés'
+ }finally{
+  busy=false;
+  if(!home&&!frozen)timer=setTimeout(refresh,retry)
+ }
 }
-refresh();if(!home)setInterval(refresh,3500);document.addEventListener('visibilitychange',refresh)
+setInterval(updateAges,1000);
+document.addEventListener('visibilitychange',updateAges);
+refresh();document.addEventListener('visibilitychange',()=>{if(!document.hidden){resumeDisplay();refresh()}})
 })();

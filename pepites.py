@@ -708,7 +708,7 @@ def check_items(con, cfg, v, limit):
 
 
 def _check(con, v, item_id):
-    st = T.check_one(v, item_id)
+    st = T.check_one(v, item_id, con)
     STATE["requests"] += 1
     if v.last_status == 429:
         raise RuntimeError("HTTP 429", None)

@@ -7,7 +7,6 @@ import hashlib
 import atelier
 import pilotage
 
-import copilot
 import server
 import centre
 from purchase import protection
@@ -42,6 +41,11 @@ class CopilotHandler(server.Handler):
             return
         if path not in ("/opportunities/marques","/securite","/","/feed","/atelier/flux","/t","/settings","/purchase"):
             return super().do_GET()
+        if path=="/atelier/flux" and q.get("attendre")=="1" and q.get("version"):
+            # Attendre le commit du direct sans garder de connexion SQLite ouverte.
+            import live
+            with live.feed_changed:
+                live.feed_changed.wait_for(lambda: str(live.feed_revision)!=q.get("revision"), timeout=5)
         con = server.T.db()
         try:
             cfg = server.T.load_config()
@@ -54,7 +58,7 @@ class CopilotHandler(server.Handler):
                          cfg.get("frais_protection_pct"), cfg.get("frais_protection_fixe"),
                          cfg.get("alerte_marge_min_eur"), cfg.get("alerte_marge_min_pct"))
                 version = hashlib.sha256(repr(stamp).encode()).hexdigest()[:20]
-                response = dict(version=version, status=server.live_status(), notify=bool(cfg.get("notifications",True)))
+                response = dict(version=version, revision=feed_revision, status=server.live_status(), notify=bool(cfg.get("notifications",True)))
                 if version!=q.get("version"):
                     response["rows"]=pilotage.stream(con,cfg)
                 return self.send_json(response)
@@ -91,7 +95,7 @@ class CopilotHandler(server.Handler):
     def do_POST(self):
         if not self.local():
             return self.send_json({"error": "Hôte non autorisé"}, 403)
-        if self.path.startswith(("/securite/", "/atelier/", "/purchase/", "/filters/", "/carnet/")) or self.path == "/api/copilot":
+        if self.path.startswith(("/securite/", "/atelier/", "/purchase/", "/filters/", "/carnet/")) or self.path in ("/api/copilot","/api/copilot/filter"):
             if self.headers.get_all("Origin", []) != ["http://" + self.headers["Host"]]:
                 return self.send_json({"error": "Origine refusée"}, 403)
         if self.path == "/atelier/preferences":
@@ -121,7 +125,7 @@ class CopilotHandler(server.Handler):
                 return super().do_POST()
             self.close_connection = True
             return self.redirect("/securite")
-        if self.path != "/api/copilot":
+        if self.path not in ("/api/copilot","/api/copilot/filter"):
             return super().do_POST()
         origin = self.headers.get("Origin")
         if origin not in (f"http://localhost:{server.PORT}", f"http://127.0.0.1:{server.PORT}") or self.headers.get_content_type() != "application/json":
@@ -133,6 +137,16 @@ class CopilotHandler(server.Handler):
             payload = json.loads(self.rfile.read(size))
             if not isinstance(payload, dict):
                 raise ValueError()
+            if self.path == "/api/copilot/filter":
+                import copilot_controls
+                con=server.T.db()
+                try:
+                    message,status=copilot_controls.apply_filter(con,server.T.load_config(),payload)
+                    if status==200:
+                        server.WAKE.set()
+                    return self.send_json({"message":message},status)
+                finally:
+                    con.close()
             question = payload["question"]
             if not isinstance(question, str) or not 0 < len(question.strip()) <= 300:
                 raise ValueError()

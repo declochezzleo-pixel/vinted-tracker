@@ -41,6 +41,8 @@ _est_cache = {}
 
 feed_changed = threading.Condition()
 feed_revision = 0
+# Diagnostic borné, sans nouvelle requête ni écriture dans la base.
+feed_timings = collections.OrderedDict()
 
 
 def signal_feed():
@@ -547,6 +549,7 @@ class Feed:
             # Le catalogue peut afficher la même page des centaines de fois.
             # Aucun nouvel INSERT ni recalcul des prix pour une liste identique.
             if page == 1:
+                previous_read = w.last_read
                 read_at = self.clock()
                 if w.last_read is not None and read_at > w.last_read:
                     self.intervals.append(read_at - w.last_read)
@@ -573,6 +576,12 @@ class Feed:
             self.con.commit()
             if page_fresh:
                 fresh.extend(page_fresh)
+                if page==1 and previous_read is not None and not deep:
+                    with feed_changed:
+                        for d in page_fresh:
+                            feed_timings[d["id"]] = (read_at, round(read_at-previous_read,2))
+                        while len(feed_timings)>500:
+                            feed_timings.popitem(last=False)
                 signal_feed()
             if not all_new or len(items) < 96:
                 break  # on a rejoint des annonces connues : rien d'autre à rattraper

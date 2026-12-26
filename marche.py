@@ -317,7 +317,7 @@ def next_sample(con, cfg):
 
 
 def check_sample(con, cfg, v, item_id, stage):
-    st = T.check_one(v, item_id)
+    st = T.check_one(v, item_id, con)
     STATE["requests"] += 1
     if v.last_status == 429:
         con.rollback()

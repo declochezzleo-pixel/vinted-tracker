@@ -10,6 +10,9 @@ import threading
 SOURCE = Path(__file__).with_name("CopiloteLocal.swift")
 _LOCK = threading.Lock()
 _ROUTES = {
+    "pistes": "choisir concrètement des pièces à acheter pour les revendre, définir une stratégie de sourcing, investir son budget, obtenir un plafond par pièce",
+    "vendeurs": "repérer les profils de vendeurs à étudier dans le tracker",
+    "pilotage": "comprendre les possibilités du Copilote et les actions dans le tracker",
     "simulation": "calcul hypothétique pour une pièce, achat et revente, seuil ou marge selon les prix fournis",
     "objectif": "atteindre une somme, objectif de revenu ou de bénéfice",
     "bilan": "résultats du carnet, revenus passés, ventes personnelles, frais",
@@ -69,7 +72,14 @@ def plan(prompt):
 Interprète les fautes, le langage oral et les relances. Ne réponds pas à la question.
 Les demandes de classement utilisent les données marché, sauf si l'utilisateur parle de ses propres ventes.
 Choisis seulement les sources nécessaires. Si la question est ambiguë même avec le contexte, choisis preciser.
-Exemple : Où est bloqué mon argent et combien ai-je vendu ? → stock + bilan.
+Une demande d’achat pour revendre relève de pistes. Une recherche d’annonces déjà disponibles relève de flux.
+Distingue dépenses futures (pistes) et bénéfice à atteindre (objectif). Une question sur les bénéfices passés relève de bilan.
+Utilise conseil uniquement pour une technique de vente ou de rédaction, jamais pour inventer des tendances.
+Exemples :
+Où est bloqué mon argent et combien ai-je vendu ? → stock + bilan.
+Dans quoi placer mes cinquante balles cette semaine ? → pistes.
+Quelles sont les fringues à dénicher maintenant ? → pistes.
+Quel est mon meilleur mois ? → bilan.
 Outils disponibles :
 """ + "\n".join(f"{key} = {value}" for key,value in _ROUTES.items())
     raw=generate(instructions,prompt,"plan")
@@ -84,4 +94,6 @@ Outils disponibles :
         return {}
     if result.get("complement") not in _ROUTES or result["complement"]==result["source"]:
         result.pop("complement",None)
+    if result.get("angle") not in {"sourcing","rotation","petit_budget","forte_marge","capital_immobilise","meilleur_mois","pertes","plan_objectif","autre_piste","expliquer_piste"}:
+        result.pop("angle",None)
     return result
