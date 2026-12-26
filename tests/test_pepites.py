@@ -701,7 +701,7 @@ class Page(Base):
         self.m.sold |= set(range(1000, 1012))
         self.age(1.1)
         self.verify_all()
-        self.age(7)
+        self.age(6.9)  # pas 7 pile : les ventes sortiraient de la fenêtre de 7 jours sur une machine lente
         base = self.serve()
         P.ranking(self.con, T.load_config())  # désormais en tâche de fond
         self.con.execute("UPDATE pep_items SET title='Veste Fulsap ' || id,checked_at=? WHERE brand_key='fulsap'",
