@@ -275,6 +275,28 @@ class Comprehension(Base):
         self.assertEqual(G.sans_banalite(t, []), "Tu gagnes plus. Les vestes portent le mois.")
         self.assertEqual(G.sans_banalite(t, [dict(nom="voir_filtres")]), t)
 
+    def test_choix_d_outil_corrige(self):
+        self.filtre()
+        r = lambda q, o, **a: G._rediriger(self.cadre(), q, o, a)
+        self.assertEqual(r("mets barbour homme a 50", "creer_filtre", marques="Barbour", prix_max=50, nom="B"), ("modifier_filtre", dict(prix_max=50, filtre="Barbour homme")))
+        self.assertEqual(r("crée un filtre barbour homme a 50", "creer_filtre", prix_max=50)[0], "creer_filtre")
+        self.assertEqual(r("ok et si jen avais 1000", "priorites"), ("repartir_budget", dict(budget=1000)))
+        self.assertEqual(r("je fais quoi aujourd'hui", "priorites"), ("priorites", {}))
+        self.assertEqual(r("remets la livraison estimée a 4 euros", "reglages", cle="niche_livraison_eur", valeur="},{")[1]["valeur"], "4")
+        self.assertEqual(r("active l'achat automatique", "reglages", cle="scans_actifs", valeur="vrai"), ("reglages", {}))
+
+    def test_prix_max_oral_retabli(self):
+        a = G.ancrer(self.cadre(), "ok met en surveillance les vestes a 30 max en M", "creer_filtre", dict(type="veste"))
+        self.assertEqual(a["prix_max"], 30)
+
+    def test_reperes_de_prix_du_stock(self):
+        for k in range(3):
+            self.article("Veste Schott", achat=20, vente=60 + k * 10)
+        self.article("Veste Trussardi", achat=30)
+        t = O.executer(self.cadre(), "chercher_article", dict(texte="Trussardi"))["texte"]
+        self.assertIn("Fourchette conseillée : 60 € pour partir vite, 70 €", t)
+        self.assertIn("+30 €", t)
+
     def test_non_abandonne_oui_multiple_refuse(self):
         self.dire("crée", decision(("creer_filtre", dict(marques="Barbour", prix_max=45)), ("creer_filtre", dict(marques="Schott", prix_max=45))), reponse("Voici."))
         self.assertIn("Plusieurs", self.dire("oui")["texte"])

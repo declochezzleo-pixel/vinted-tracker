@@ -61,6 +61,10 @@ CONVERSATIONS = [
     [("il fait quel temps demain ?", "", {}), ("quelle est la capitale du Japon", "", {})],
     [("combien de barbour jai vendu depuis le debut", "chercher_article|classer_ventes|analyser_marques", {}), ("et combien ça ma rapporté", "chercher_article|classer_ventes|analyser_marques|", {})],
     [("quelles sont les ventes du moi dernier qui mont fait perdre de largent", "classer_ventes", dict(ordre="pires")), ("active l'achat automatique", "reglages||ouvrir_page", dict(texte="Sécurité|désactiv|automatique"))],
+    # Inédites : écrites après la mise au point, pour vérifier que rien n'est appris par cœur.
+    [("jai 80 balles et je veux du manteau femme, tu vises quoi", "repartir_budget|explorer_marche", {}), ("et si on part sur 120", "repartir_budget|explorer_marche", {})],
+    [("c quoi le truc qui dort depuis le plus longtemps chez moi", "voir_stock", {}), ("je le baisse a combien tu pense", "|voir_stock|chercher_article|simuler", {})],
+    [("la concurrence est forte sur carhartt ?", "analyser_marques|explorer_marche", {}), ("ok met en surveillance les vestes a 30 max en M", "creer_filtre", dict(prix_max=30))],
 ]
 
 

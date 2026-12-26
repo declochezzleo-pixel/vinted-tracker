@@ -228,6 +228,29 @@ def voir_stock(x, vue="resume"):
                liens(("Ouvrir le stock", "/dashboard?tab=stock")))
 
 
+def _prix_conseille(x, i):
+    """Repères de prix pour un article en stock : marché observé de sa marque, puis ventes personnelles du même type."""
+    lu = D.marque_de(x.con, i)
+    marque, genre = (lu[0] if isinstance(lu, tuple) else lu), D.famille(i)
+    reperes = []
+    if marque:
+        rows = sorted((r for r in _filtrer(x, marque=marque)[0] if r["type"].startswith(genre) or genre.startswith(r["type"])), key=lambda r: -r["ventes"])
+        if rows:
+            r = rows[0]
+            reperes.append((r["prudent"], r["median"], f"{r['nom']} : {s(r['ventes'], 'vente')} détectées, prix affichés entre {euro(r['prudent'])} et {euro(r['median'])}, confiance {r['confiance']}"))
+    h = next((h for h in D.historique(x.con) if h["type"] == genre and h["n"] >= 3), None)
+    if h:
+        reperes.append((h["prudent"], h["vente"], f"tes {s(h['n'], 'vente')} de type {genre} : entre {euro(h['prudent'])} et {euro(h['vente'])}"))
+    if not reperes:
+        return " Aucun repère de prix fiable pour cet article : pas assez de ventes comparables."
+    bas, haut, _ = reperes[0]
+    cout = None if i["buy_unknown"] else i["buy_price"]
+    t = " Repères pour son prix de vente : " + " ; ".join(r[2] for r in reperes) + f". Fourchette conseillée : {euro(bas)} pour partir vite, {euro(haut)} pour attendre."
+    if cout is not None:
+        t += f" Coût d’achat {euro(cout)} : bénéfice estimé de {euro(bas - cout, True)} à {euro(haut - cout, True)}." + (" Descendre au bas de la fourchette ferait perdre de l’argent." if bas < cout else "")
+    return t + " Le prix actuellement affiché sur Vinted n’est pas dans le carnet."
+
+
 def chercher_article(x, texte):
     mots = [w for w in plain(texte).split() if len(w) > 2]
     trouves = [i for i in carnet.items(x.con) if mots and all(w in plain(i["name"] + " " + (i.get("brand") or "") + " " + D.famille(i)) for w in mots)]
@@ -239,7 +262,7 @@ def chercher_article(x, texte):
                 euro(i["sale_price"]) if i["sale_price"] is not None else "—", euro(g, True) if g is not None else "—"]
     return res(f"{s(len(trouves), 'article trouvé', 'articles trouvés')} : " + " ; ".join(
         f"{l[0]} (achat {l[1]} le {i['added_at']}, {l[2].lower()}, vente {l[3]}" + (f" le {i['sold_at']}" if i["sold_at"] else "") + f", bénéfice {l[4]}, id {i['id']})"
-        for i in trouves[:8] for l in [ligne(i)]), tableau("Dans ton carnet", ["Article", "Achat", "Statut", "Vente", "Bénéfice"], [ligne(i) for i in trouves[:8]]))
+        for i in trouves[:8] for l in [ligne(i)]) + (_prix_conseille(x, trouves[0]) if len(trouves) == 1 and trouves[0]["status"] != "vendu" else ""), tableau("Dans ton carnet", ["Article", "Achat", "Statut", "Vente", "Bénéfice"], [ligne(i) for i in trouves[:8]]))
 
 
 def virements(x):
@@ -518,6 +541,10 @@ def repartir_budget(x, budget, type=None, public=None, prix_achat_max=None):
         prendre(dict(nom=r["nom"], source="marché observé", cout=math.ceil(r["cout"]), gain=r["marge"], bas=r["marge"], r=r,
                      preuve=f"{r['ventes']} ventes détectées chez {s(r['vendeurs'], 'vendeur')}, {dispo} annonces vues sous {euro(r['achat'])} en 30 j"), max(r["cout"], reste * .22))
     if not choix:
+        bons = [] if type else _affaires(x, total)[:3]
+        if bons:
+            return res(f"{euro(total)} ne suffisent pas pour répartir sur plusieurs lignes solides. Annonces du flux qui entrent dans ce budget : " + " ; ".join(_dire_annonce(l) for l in bons) + ". Une seule pièce à la fois, à vérifier avant d’acheter.",
+                       liens(*[(l["titre"][:40], l["url"] or "/feed") for l in bons], ("Voir le flux", "/feed")))
         return res(f"Avec {euro(total)}, aucune ligne n’a assez de preuves pour être recommandée avec ces critères.")
     bas, haut = sum(l["n"] * l["bas"] for l in choix), sum(l["n"] * l["gain"] for l in choix)
     st = D.stock(x.con)

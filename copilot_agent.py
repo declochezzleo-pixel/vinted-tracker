@@ -41,6 +41,7 @@ Règles :
 - Correction d'une proposition affichée (« plutôt 45 », « que homme ») : modifier_filtre, modifier_article ou vendre_article avec seulement ce qui change.
 - « je peux me payer combien », « sortir combien » : bilan ce_mois et virements, sans objectif.
 - « tu sais quoi sur moi ? », « mes préférences » : memoire avec lire. « j'ai aucune notif », « rien n'arrive » : etat_tracker.
+- « je le mets à combien ? », « je le baisse à combien ? » pour un article du stock : chercher_article avec son nom.
 - memoire avec retenir : uniquement s'il le demande (« retiens que ») ou énonce une règle durable (« je ne fais que du homme »).
 Exemples :
 « trouve une marque peu connue de pulls pour l'hiver » → {"intention": "Trouver une marque confidentielle de pulls qui se vend en hiver", "actions": [{"outil": "explorer_marche", "parametres": {"type": "pull", "saison": "hiver", "notoriete": "confidentielle"}}], "encore": false}
@@ -162,6 +163,7 @@ def nettoyer(texte):
     t = re.sub(r"\s*—\s*", ", ", t)
     t = re.sub(r"\$?\s*\\(?:leq?|geq?|approx|times|rightarrow)\b\s*", lambda m: " " + {"l": "≤", "g": "≥", "a": "environ", "t": "×", "r": "puis"}[m[0].strip(" $")[1]] + " ", t)
     t = re.sub(r"(?<=[\d€%])\s*\$(?=[\s,.;:!?)]|$)", "", t)
+    t = re.sub(r"\$\s*(?=\d)", "", t)
     t = re.sub(r"^#+\s*", "", t, flags=re.M)
     t = "\n".join(l for l in t.splitlines() if not re.match(r"\s*\|.*\|\s*$", l))
     t = re.sub(r"\b(" + "|".join(O.OUTILS) + r")\b", lambda m: m[0] if "_" not in m[0] else m[0].replace("_", " "), t)
@@ -286,6 +288,10 @@ def completer(question, outil, args, fil):
             args.pop("public")
     if outil == "noter_virement" and re.search(r"\b(ajoute|rajoute|nouveau|cree|note) .*\bvirement", q) and "recu" not in q.split():
         args["action"] = "ajouter"
+    if "prix_max" in params and not args.get("prix_max"):
+        m = re.search(r"\b(\d+(?:[.,]\d+)?) ?(?:€|euros?|balles|e)? ?max|\bmax(?:imum)? ?(?:a |de )?(\d+)", question.lower())
+        if m:
+            args["prix_max"] = float((m[1] or m[2]).replace(",", "."))
     if "public" in params and not args.get("public"):
         vus = {A.PUBLICS[w] for w in q.split() if w in ("homme", "hommes", "femme", "femmes", "enfant", "enfants")}
         if len(vus) == 1 and not re.search(r"\b(pas|sauf|sans)( de| d| pour| l| les)* (homme|femme|enfant)", q):
@@ -342,6 +348,39 @@ def _article_en_cours(x, question, texte, outil):
     return texte
 
 
+def _rediriger(x, question, outil, args):
+    """Corriger un choix d'outil contredit par la demande ou par les données."""
+    q = plain(question)
+    nombres = re.findall(r"\d+(?:[.,]\d+)?", question)
+    if outil == "creer_filtre" and not re.search(r"\b(cree\w*|nouveau|nouvelle|ajoute\w*|fais|faire|autre)\b", q):
+        noms = [r[0] for r in x.con.execute("SELECT name FROM trackers WHERE " + T.FILTER_SQL)]
+        cites = [n for n in noms if re.search(r"\b" + re.escape(plain(n)) + r"\b", q)]
+        if cites:
+            nom = max(cites, key=len)
+            return "modifier_filtre", dict({k: v for k, v in args.items() if k in O.OUTILS["modifier_filtre"][2] and k not in ("marques", "type", "nom")}, filtre=nom)
+    if outil == "analyser_annonces" and args.get("annonces") and not re.search(r"\d{6}", str(args["annonces"])):
+        try:  # un nom d'article du carnet, pas une annonce du flux
+            return "chercher_article", dict(texte=A.article(x.con, str(args["annonces"]), "stock")["name"])
+        except A.Refus:
+            pass
+    if outil == "chercher_article" and args.get("texte") and "?" not in question and re.search(r"\b(est|sont|mis\w*|mets|passe\w*) en ligne\b", q):
+        try:
+            return "modifier_article", dict(article=A.article(x.con, args["texte"], "stock")["name"], statut="en_ligne")
+        except A.Refus:
+            pass
+    if outil == "priorites" and len(nombres) == 1 and float(nombres[0].replace(",", ".")) >= 20 and re.search(r"\b(j ?ai|j ?avais|jen avais|j en avais|avec|budget|investir)\b", q):
+        return "repartir_budget", dict(budget=float(nombres[0].replace(",", ".")))
+    if outil == "reglages" and re.search(r"\bachat\w* auto", q):
+        return outil, {}
+    if outil == "reglages" and args.get("cle") and args.get("valeur") is not None and len(nombres) == 1 and not re.search(r"\d", str(args["valeur"])) and A.REGLAGES.get(args["cle"], (0, None))[1] is not bool:
+        args["valeur"] = nombres[0]
+    if outil == "classer_ventes" and re.match(r"et\b", q) and len(q.split()) < 8 and not re.search(r"\b(article|piece|type|categorie|marque|mois|jour)s?\b", q):
+        dernier = next((o["args"] for r in reversed(M.messages(x.m, x.cid, 4)) if r["role"] == "assistant" for o in r["donnees"].get("outils", []) if o["nom"] == outil), None)
+        if dernier:
+            args = dict(args, **{k: v for k, v in dernier.items() if k in ("par", "ordre")})
+    return outil, args
+
+
 def _toleres(x, question, actions):
     """Actions retenues, avec leurs paramètres vérifiés."""
     out = []
@@ -349,6 +388,9 @@ def _toleres(x, question, actions):
         outil, args = a.get("outil", ""), a.get("parametres") or {}
         if outil == "memoire" and args.get("action") == "retenir" and not DURABLE.search(plain(question)):
             continue
+        if outil == "reglages" and any(o == "reglages" for o, _ in out) and len(re.findall(r"\d+", question)) < 2:
+            continue  # un seul réglage par valeur donnée
+        outil, args = _rediriger(x, question, outil, dict(args))
         args = ancrer(x, question, outil, args)
         if outil == "ajouter_article" and args.get("prix_achat") is None and args.get("nom"):
             try:  # « les lunettes sont en ligne » : l'article est déjà dans le stock
@@ -423,6 +465,10 @@ def repondre(x, question, evenement=lambda genre, valeur: None, arret=None, nom=
         texte = nettoyer(r["content"])
     sources = [question] + [f["texte"] for f in faits] + [h["content"] for h in messages[1:] if h.get("content")]
     if texte and not (arret is not None and arret.is_set()):
+        if redaction:
+            texte = re.sub(r"^\s*\[à compléter\]\s*|\s*\[à compléter\]\s*$", "", texte, flags=re.I)
+            if re.search(r"\benvoi\w*\b", plain(question)):
+                texte = "Je ne peux pas l’envoyer à ta place. Voici un message à copier :\n\n" + texte
         # Un texte à envoyer peut proposer un prix nouveau : ce n'est pas une donnée du tracker.
         texte = texte if redaction else sans_banalite(_verifier(x, texte, sources, messages, evenement, arret, nom, mesures), faits)
         if x.propositions or not any(f["nom"] in ("memoire", "exporter", "ouvrir_page") and not f["erreur"] for f in faits):
