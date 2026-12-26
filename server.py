@@ -1403,6 +1403,7 @@ main .daily-links .day-photo strong{color:var(--acc2);display:block}
 def nav_icon(key):
     paths = {
         "Accueil":"M3 10 12 3l9 7v11h-7v-7h-4v7H3Z",
+        "Copilote":"M4 5h16v11H11l-5 4v-4H4ZM9 10v1m6-1v1",
         "Flux direct":"M2 12h5l3-9 4 18 3-9h5",
         "Filtres":"M3 5h18l-7 8v6l-4 2v-8Z",
         "Marques de niche":"M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3Z",

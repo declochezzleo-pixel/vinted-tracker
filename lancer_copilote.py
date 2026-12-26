@@ -5,6 +5,7 @@ import math
 from urllib.parse import parse_qs
 import hashlib
 import atelier
+import copilot_service
 import pilotage
 
 import server
@@ -31,7 +32,7 @@ class CopilotHandler(server.Handler):
         if not self.local():
             return self.send_json({"error": "Hôte non autorisé"}, 403)
         path,q = atelier.view(self.path)
-        if path in ("/atelier.css", "/atelier.js"):
+        if path in ("/atelier.css", "/atelier.js", "/copilote.css", "/copilote.js"):
             data = (atelier.ROOT / path[1:]).read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", ("text/css" if path.endswith("css") else "text/javascript")+"; charset=utf-8")
@@ -39,7 +40,9 @@ class CopilotHandler(server.Handler):
             self.end_headers()
             self.wfile.write(data)
             return
-        if path not in ("/opportunities/marques","/securite","/","/feed","/atelier/flux","/t","/settings","/purchase"):
+        if copilot_service.get(self, self.path):
+            return
+        if path not in ("/copilote","/opportunities/marques","/securite","/","/feed","/atelier/flux","/t","/settings","/purchase"):
             return super().do_GET()
         if path=="/atelier/flux" and q.get("attendre")=="1" and q.get("version"):
             # Attendre le commit du direct sans garder de connexion SQLite ouverte.
@@ -67,7 +70,9 @@ class CopilotHandler(server.Handler):
                 if not content:
                     return self.redirect("/filters")
             else:
-                if path=="/securite":
+                if path=="/copilote":
+                    key,title,body="__copilote","Copilote",copilot_service.page()
+                elif path=="/securite":
                     key,title,body="__guard","Centre de sécurité",centre.page(con,cfg)
                 elif path=="/opportunities/marques":
                     key,title,body="__market","Explorer",atelier.brands(con,cfg,q)
@@ -95,9 +100,12 @@ class CopilotHandler(server.Handler):
     def do_POST(self):
         if not self.local():
             return self.send_json({"error": "Hôte non autorisé"}, 403)
-        if self.path.startswith(("/securite/", "/atelier/", "/purchase/", "/filters/", "/carnet/")) or self.path in ("/api/copilot","/api/copilot/filter"):
+        if self.path.startswith(("/securite/", "/atelier/", "/purchase/", "/filters/", "/carnet/", "/api/copilote/")) or self.path in ("/api/copilot","/api/copilot/filter"):
             if self.headers.get_all("Origin", []) != ["http://" + self.headers["Host"]]:
                 return self.send_json({"error": "Origine refusée"}, 403)
+        if self.path.startswith("/api/copilote/"):
+            copilot_service.post(self, self.path)
+            return
         if self.path == "/atelier/preferences":
             try:
                 n=int(self.headers.get("Content-Length","0"))

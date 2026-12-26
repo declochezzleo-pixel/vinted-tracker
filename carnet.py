@@ -63,7 +63,7 @@ def ensure(con):
 
 
 def today():
-    return T.iso(T.now())[:10]
+    return T.now().astimezone().date().isoformat()  # date du Mac : après minuit, UTC est encore la veille
 
 
 def num(v):

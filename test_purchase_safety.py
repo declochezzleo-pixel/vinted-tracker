@@ -32,8 +32,12 @@ class PurchaseSafetyTests(unittest.TestCase):
         key = Path(tmp.name) / "key"
         key.write_bytes(b"x" * 32)
         key.chmod(0o600)
-        self.enterContext(patch.object(protection, "KEY", key))
-        self.enterContext(patch("purchase.analysis.veto", return_value=""))
+        p = patch.object(protection, "KEY", key)
+        p.start()
+        self.addCleanup(p.stop)
+        p = patch("purchase.analysis.veto", return_value="")
+        p.start()
+        self.addCleanup(p.stop)
         now = int(protection.time.time())
         with patch.object(protection.time, "time", return_value=now-1):
             code = protection.otp(protection.seed(key.read_bytes()), now-1)

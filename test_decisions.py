@@ -1,6 +1,6 @@
 import sqlite3
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 from types import SimpleNamespace
 import centre
@@ -17,7 +17,7 @@ class Decisions(unittest.TestCase):
         self.item = dict(id=14, seller_id=99, price=60, title="Veste Test", brand="Test", size="M",
             catalog_id=44, condition="Bon état", status="active", tracker="Test",
             currency="EUR",url="https://www.vinted.fr/items/14-veste")
-        self.sales = [dict(self.item,id=i,seller_id=i,price=price,sold_at=date.today().isoformat())
+        self.sales = [dict(self.item,id=i,seller_id=i,price=price,sold_at=datetime.now(timezone.utc).date().isoformat())
             for i,price in enumerate([99,100,105,110,115],1)]
         self.stock = analysis.stock_report([])
 

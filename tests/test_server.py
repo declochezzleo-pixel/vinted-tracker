@@ -70,9 +70,9 @@ class ServerCase(unittest.TestCase):
         for path, marker in (("/", "Accueil"), ("/feed", "Flux direct"), ("/filters", "Carhartt homme"),
                              ("/new", "Ce filtre suivra"), ("/t?name=Carhartt%20homme", "Prix qui se vendent"),
                              ("/opportunities/niches", "Marques proches"), ("/opportunities/scan", "Lancer le scan"),
-                             ("/opportunities/traces", "Poser une trace"), ("/opportunities/sellers", "compteur de ventes"),
+                             ("/opportunities/traces", "Poser la trace"), ("/opportunities/sellers", "compteur de ventes"),
                              ("/opportunities/categories", "se vendent le mieux"),
-                             ("/opportunities/categories?kind=veste", "Autres marques peu connues"),
+                             ("/opportunities/categories?kind=veste", "Marques à découvrir"),
                              ("/opportunities/favorites", "Dossiers")):
             code, html, _ = self.get(path)
             self.assertEqual(code, 200, path)

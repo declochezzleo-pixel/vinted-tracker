@@ -11,7 +11,7 @@ import centre
 from purchase.analysis import stock_report
 
 ROOT = Path(__file__).parent
-NAV = [("Accueil","/","Accueil"),("Flux direct","/feed","Flux direct"),
+NAV = [("Accueil","/","Accueil"),("Copilote","/copilote","Copilote"),("Flux direct","/feed","Flux direct"),
        ("Mes filtres","/filters","Filtres"),("Explorer","/opportunities/marques","Marques de niche"),
        ("Mon activité","/dashboard","Carnet de revente"),("Auto Buy","/purchase","Achat automatique"),
        ("Sécurité","/securite","Opportunités"),("Réglages","/settings","Réglages")]
@@ -35,8 +35,8 @@ def navigation(url):
     active = ("/filters" if path in ("/t","/new") or path.startswith("/filters/") else
               "/opportunities/marques" if path.startswith("/opportunities") else path)
     links = []
-    for i,(name,href,icon) in enumerate(NAV):
-        if i==6:
+    for name,href,icon in NAV:
+        if href=="/securite":
             links.append('<div class="navg">Préférences</div>')
         cur = 'aria-current="page"' if href==active else ""
         links.append(f'<a class="nav {"on" if cur else ""}" {cur} href="{href}"><span class="t">{server.nav_icon(icon)}{name}</span></a>')
@@ -55,7 +55,7 @@ def explorer(path,q):
 
 
 def decorate(body,url):
-    import copilot
+    import copilot_service
     path,q = view(url)
     marker = '<nav id="primary"'
     if marker in body:
@@ -72,7 +72,7 @@ def decorate(body,url):
     body = body.replace('<form method="post" action="/run">','<form method="post" action="/run" hidden>',1)
     body = body.replace("</head>",'<link rel="stylesheet" href="/atelier.css"></head>',1)
     lock = '<form id="lock-now" action="/securite/stop" method="post"><button id="panic">Verrouiller les achats</button></form>'
-    return body.replace("</body>",lock+copilot.WIDGET+'<script src="/atelier.js"></script></body>',1)
+    return body.replace("</body>",lock+copilot_service.WIDGET+'<script src="/atelier.js"></script></body>',1)
 
 
 def home(con,cfg):

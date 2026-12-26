@@ -80,7 +80,7 @@ class Api(unittest.TestCase):
         code, html, _ = self.req("GET", "/filters")
         self.assertEqual(code, 200)
         for marker in ("<h1>Filtres</h1>", "Importer", "+ Nouveau filtre", "Workwear",
-                       "Marque : Carhartt", "Tous", "Actifs", "Inactifs", "Tout replier", "Tombées 7 j",
+                       "Marque : Carhartt", "Tous", "Actifs", "Inactifs", "Tout replier", "Annonces sur 7 j",
                        "data-toggle=\"active\""):
             self.assertIn(marker, html, marker)
         self.assertIn("↑ 75 €", html)                               # recommandation : 45 -> 75 €
