@@ -306,6 +306,9 @@ def completer(question, outil, args, fil):
             args["periode"] = cites[0]
             if plain(str(args.get("comparer_a", ""))).startswith(cites[0]):
                 args.pop("comparer_a")
+    dite = periode_dite(question)[0] if "periode" in params and outil != "plan_objectif" else None
+    if dite and not re.search(r"\b(par rapport|vs|contre|compar\w*|diff\w*|entre)\b|\b(moins|plus|autant|mieux|pire|meilleure?) (?:\w+ ){0,4}qu?e?\b", q):
+        args["periode"] = dite
     if outil == "classer_ventes" and re.search(r"\b(pire|meilleure?|plus grosse|plus belle|moins bonne) vente\b", q):
         args["par"] = "article"
     if outil in ("creer_filtre", "lancer_scan") and not args.get("marques") and re.search(r"\b(dessus|celle|celui|elle|cette marque|pour ca|la dessus|avec ca)\b", q):
@@ -358,6 +361,10 @@ def _rediriger(x, question, outil, args):
         if cites:
             nom = max(cites, key=len)
             return "modifier_filtre", dict({k: v for k, v in args.items() if k in O.OUTILS["modifier_filtre"][2] and k not in ("marques", "type", "nom")}, filtre=nom)
+    if outil == "explorer_marche" and args.get("type") and not args.get("marque") and not A.type_piece(args["type"]):
+        marque = A.trouver_marque(x.con, args["type"])  # « et chevignon ? » : une marque, pas un type de pièce
+        if marque:
+            return "analyser_marques", dict(marques=marque[1], **({"public": args["public"]} if args.get("public") else {}))
     if outil == "analyser_annonces" and args.get("annonces") and not re.search(r"\d{6}", str(args["annonces"])):
         try:  # un nom d'article du carnet, pas une annonce du flux
             return "chercher_article", dict(texte=A.article(x.con, str(args["annonces"]), "stock")["name"])
@@ -379,6 +386,107 @@ def _rediriger(x, question, outil, args):
         if dernier:
             args = dict(args, **{k: v for k, v in dernier.items() if k in ("par", "ordre")})
     return outil, args
+
+
+# ---------------------------------------------------------------- relances
+
+_MOIS_NOMS = "|".join(MONTHS)
+_PERIODES = [
+    ("cette_annee", r"depuis le debut de (?:l |cette )?annee|cette annee|l annee en cours"),
+    ("ce_mois", r"depuis le debut (?:du|de ce) mois|(?:sur |pour )?(?:ce mois(?: ci)?|le mois en cours|mois ci)"),
+    ("cette_semaine", r"depuis le debut de (?:la |cette )?semaine|cette semaine(?: ci)?|la semaine en cours"),
+    ("mois_dernier", r"(?:le |du |au )?mois (?:dernier|passe|precedent|d avant)"),
+    ("semaine_derniere", r"(?:la |de la )?semaine (?:derniere|passee|precedente|d avant)"),
+    ("duree", r"(?:les |ces |des )?(\d+) (?:derniere?s? )?(jours?|semaines?|mois)(?: derniere?s?)?"),
+    ("mois_nomme", r"(?:depuis )?\b(?:" + _MOIS_NOMS + r")\b(?: 20\d\d)?"),
+    ("tout", r"depuis (?:le |mon |tout )?(?:tout )?debut|depuis toujours|(?:sur |au |en |dans |pour )(?:le |la )?tout(?:e la periode)?(?= |$)|(?:sur |au |pour )(?:le )?total|"
+             r"toute la periode|tout confondu|toutes? periodes?(?: confondues?)?|tous les mois|depuis que j ai commence|(?:au |en )?global(?:ement)?"),
+    ("aujourd'hui", r"aujourd ?hui"), ("hier", r"\bhier\b"),
+]
+_VIDES = set("""et ok non oui mais nan stp svp alors sur pour de du des d en la le les l je j veux voulais parle parlais parler dis donne moi montre plutot pas que qu
+    seulement juste uniquement pareil meme meme chose ca c ce cest est cetait etait fait faire a au avec refais calcule si on prend regarde voir tu peux me coup donc bah ben
+    plus maintenant y compris ci periode avant entier entiere complet combien quoi alors enfin""".split())
+
+
+def periode_dite(question):
+    """(période, reste de la phrase). Tolère « ce moi ci » et retire ce qui est écarté : « depuis le début, pas que ce mois-ci »."""
+    q = re.sub(r"\b(ce|le|du|au|\d+|derniers?) moi\b(?! (?:je|j)\b)", r"\1 mois", plain(question))
+    q = re.sub(r"\bmoi (ci|dernier|passe|d avant)\b", r"mois \1", q)
+    motif = "|".join(f"(?:{m})" for _, m in _PERIODES)
+    q = re.sub(r"\b(?:et )?pas(?: (?:que|qu|seulement|juste|uniquement|sur|pour|de|en))* (?:" + motif + r")", " ", q)
+    trouvees, reste = [], q
+    for nom, m in _PERIODES:
+        for v in list(re.finditer(r"(?<![a-z0-9])(?:" + m + r")(?![a-z0-9])", reste)):
+            trouvees.append((nom, v[0].strip()))
+        reste = re.sub(r"(?<![a-z0-9])(?:" + m + r")(?![a-z0-9])", " ", reste)
+    reste = " ".join(reste.split())
+    if len(trouvees) == 2 and trouvees[1][0] == "tout" and re.match(r"(au|en) ", trouvees[1][1]):
+        trouvees.pop()  # « au total en novembre » : la période nommée l'emporte
+    if len(trouvees) != 1:
+        return None, reste
+    nom, dit = trouvees[0]
+    if nom == "duree":
+        n = re.search(r"(\d+) .*?(jour|semaine|mois)", dit)
+        return f"{int(n[1]) * dict(jour=1, semaine=7, mois=30)[n[2]]}j", reste
+    if nom == "mois_nomme":
+        return (None if dit.startswith("depuis") else dit), reste
+    return nom, reste
+
+
+def _pure_relance(question):
+    """Période d'une phrase qui ne dit rien d'autre : « et sur le total ? », « depuis le debut pas que ce moi ci »."""
+    p, reste = periode_dite(question)
+    return p if p and all(w in _VIDES for w in reste.split()) else None
+
+
+def _relance_periode(x, question):
+    """La demande change seulement la période : reprendre la même question et le même outil, sans laisser le modèle en changer."""
+    p = _pure_relance(question)
+    if not p:
+        return None
+    sujet = outils = faits = None
+    for r in reversed(M.messages(x.m, x.cid, 10)):
+        if r["role"] == "user":
+            if outils is not None and sujet is None and not _pure_relance(r["contenu"]):
+                sujet = r["contenu"]
+            if sujet and outils:
+                return sujet, [(o["nom"], dict({k: v for k, v in o["args"].items() if k != "comparer_a"}, periode=p)) for o in outils[:2]]
+            if sujet and faits:
+                return None  # la question d'avant portait sur autre chose que des résultats datés
+        elif r["role"] == "assistant":
+            faits = [o for o in r["donnees"].get("outils", []) if not o.get("erreur")]
+            outils = [o for o in faits if o["nom"] in ("bilan", "classer_ventes")]
+    return None
+
+
+def _filtres_pour_tout(x, question):
+    """« crée un filtre pour tout » après une liste de pistes : une proposition par piste montrée."""
+    q = plain(question)
+    if not re.search(r"\bfiltres?\b", q) or not re.search(r"\b(cree\w*|creer|fais|fait|faire|mets?|ajoute\w*|prepare\w*)\b", q) or not re.search(
+            r"\b(tout|tous|toutes|chacune?|chaque marque|les (?:deux|trois|quatre|cinq|\d))\b(?: (?:ca|ces?|ceux|celles?|la|les|marques?|pistes?|niches?|d entre|elles|eux|stp|svp))*$", q):
+        return None
+    for r in reversed(M.messages(x.m, x.cid, 4)):
+        if r["role"] != "assistant":
+            continue
+        actions, deja = [], 0
+        for c in (c for b in r["donnees"].get("blocs", []) if b["type"] == "cartes" for c in b["cartes"]):
+            envoi = next((a["envoi"] for a in c.get("actions", []) if str(a.get("envoi", "")).startswith("Crée un filtre")), None)
+            prix = re.search(r"à (\d+) € maximum", envoi or "")
+            if not envoi:
+                deja += 1  # la carte ne propose pas de filtre quand un filtre existe déjà
+                continue
+            args = dict(marques=c["titre"], **(dict(prix_max=float(prix[1])) if prix else {}))
+            for morceau in c.get("sous", "").split(" · "):
+                if A.public(morceau):
+                    args.setdefault("public", morceau)
+                elif A.type_piece(morceau):
+                    args.setdefault("type", morceau)
+            actions.append(("creer_filtre", args))
+        if actions:
+            return question, actions[:8], deja
+        if deja:
+            return question, [], deja
+    return None
 
 
 def _toleres(x, question, actions):
@@ -415,13 +523,21 @@ def repondre(x, question, evenement=lambda genre, valeur: None, arret=None, nom=
     direct = _confirmation(x, question)
     if direct:
         return dict(texte=direct["texte"], blocs=direct["blocs"], outils=[], navigation=None, mesures=[])
+    if '"articles"' in question or '"items"' in question:
+        return dict(texte="C’est une sauvegarde du carnet. Je ne l’enregistre pas depuis la conversation : le texte collé est souvent coupé avant la fin. "
+                          "Enregistre-la dans un fichier .json, puis utilise l’import du Carnet (onglet Sauvegardes), qui lit tous les articles.",
+                    blocs=[O.liens(("Importer dans le Carnet", "/dashboard?tab=sauvegardes"))], outils=[], navigation=None, mesures=[])
+    force = _relance_periode(x, question) or _filtres_pour_tout(x, question)
     messages = [dict(role="system", content=CONSIGNES)] + historique(x.m, x.cid) + [
         dict(role="user", content=contexte(x, question) + "\n\n[Temps 1 : décide, en JSON]")]
     faits, blocs, mesures, navigation, vus = [], [], [], None, set()
     evenement("etape", "Je lis ta demande")
     for tour in range(TOURS):
-        r = moteur.discuter(messages, None, x.cfg, None, arret, nom, temperature=0, max_jetons=420, schema=SCHEMA)
-        mesures.append(r["mesures"])
+        if force:
+            r = dict(content=_decision([dict(nom=o, args=a) for o, a in force[1]], "Même question, autre période" if force[0] != question else ""))
+        else:
+            r = moteur.discuter(messages, None, x.cfg, None, arret, nom, temperature=0, max_jetons=420, schema=SCHEMA)
+            mesures.append(r["mesures"])
         if arret is not None and arret.is_set():
             break
         try:
@@ -429,7 +545,7 @@ def repondre(x, question, evenement=lambda genre, valeur: None, arret=None, nom=
         except ValueError:
             decision = dict(intention="", actions=[], encore=False)
         neufs = []
-        for outil, args in _toleres(x, question, decision.get("actions", [])):
+        for outil, args in force[1] if force else _toleres(x, question, decision.get("actions", [])):
             cle = outil + json.dumps(args, sort_keys=True, ensure_ascii=False)
             if cle in vus:
                 continue
@@ -450,9 +566,12 @@ def repondre(x, question, evenement=lambda genre, valeur: None, arret=None, nom=
         if not reprise:
             break
     texte, redaction = "", False
-    if not (arret is not None and arret.is_set()):
+    if not (arret is not None and arret.is_set()) and not (force and force[0] == question):
         evenement("etape", "Je rédige la réponse")
         consigne = "[Temps 2 : réponds à « " + question[:300] + " »]"
+        if force and force[0] != question:
+            consigne = (f"[Temps 2 : la personne redemande « {force[0][:300]} », cette fois pour la période du dernier résultat ({question[:120]}). "
+                        "Commence par le chiffre demandé sur cette période, et ne parle pas d'autre chose.]")
         redaction = not faits and bool(REDIGER.search(plain(str(decision.get("intention", "")) + " " + question)))
         if redaction:
             consigne += REDACTION
@@ -473,6 +592,13 @@ def repondre(x, question, evenement=lambda genre, valeur: None, arret=None, nom=
         texte = texte if redaction else sans_banalite(_verifier(x, texte, sources, messages, evenement, arret, nom, mesures), faits)
         if x.propositions or not any(f["nom"] in ("memoire", "exporter", "ouvrir_page") and not f["erreur"] for f in faits):
             texte = corriger_promesse(texte, x.propositions)
+    if force and force[0] == question and not (arret is not None and arret.is_set()):
+        prets = sum(not f["erreur"] for f in faits)
+        texte = (f"{O.s(prets, 'filtre est prêt', 'filtres sont prêts')}. Vérifie le prix maximum, puis confirme ce que tu veux garder."
+                 if prets else "Je n’ai rien à créer pour cette liste.")
+        if force[2]:
+            texte += " " + O.s(force[2], "autre piste est déjà couverte", "autres pistes sont déjà couvertes") + " par tes filtres."
+        texte += "".join(" " + f["texte"] for f in faits if f["erreur"])
     if not texte:
         texte = "Voici ce que disent tes données." if blocs else "Je n’ai pas réussi à répondre. Reformule ta demande en une phrase."
     return dict(texte=texte, blocs=_ranger(x, blocs), outils=faits, navigation=navigation, mesures=mesures)

@@ -297,6 +297,55 @@ class Comprehension(Base):
         self.assertIn("Fourchette conseillée : 60 € pour partir vite, 70 €", t)
         self.assertIn("+30 €", t)
 
+    def test_periode_dite(self):
+        for q, attendu in (("depuis le debut pas que ce moi ci", "tout"), ("sur le total", "tout"), ("et en tout ?", "tout"), ("nan depuis toujours stp", "tout"),
+                           ("et le moi dernier", "mois_dernier"), ("non cette année", "cette_annee"), ("sur les 90 derniers jours", "90j"), ("et en novembre", "novembre"),
+                           ("juste la semaine derniere", "semaine_derniere"), ("depuis le debut du mois", "ce_mois"), ("ce moi ci", "ce_mois"), ("et sur 3 mois ?", "90j")):
+            self.assertEqual(G._pure_relance(q), attendu, q)
+        for q in ("et les barbour ?", "et par rapport au mois dernier ?", "un filtre pour tout", "surtout les vestes", "combien moi je gagne", "et la marge ?",
+                  "je vends quoi depuis novembre", "mon stock total"):
+            self.assertIsNone(G._pure_relance(q), q)
+        self.assertEqual(G.periode_dite("combien au total en novembre")[0], "novembre")
+
+    def test_relance_de_periode_garde_la_question(self):
+        """Cas réel : « panier moyen ? » puis « sur le total » donnait les priorités du jour."""
+        self.article(vente=100)
+        self.article("Pull ancien", vente=50, jours=200, vendu=150)
+        self.dire("panier moyen ?", decision(("bilan", dict(periode="ce_mois", comparer_a="mois_dernier"))), reponse("Panier moyen : 100 €."))
+        r = self.dire("sur le total", reponse("Depuis le début, ton panier moyen est de 75 €."))
+        self.assertEqual([(o["nom"], o["args"]) for o in r["outils"]], [("bilan", dict(periode="tout"))])
+        self.assertIn("panier moyen ?", self.appels[0][0][0][-1]["content"])
+        self.assertIn("75 €", r["texte"])
+        # Une réponse ratée entre les deux ne fait pas perdre le fil.
+        G.enregistrer(self.m, self.cid, "sur le total", dict(texte="Tes priorités.", blocs=[], outils=[dict(nom="priorites", args={}, texte="x", erreur=False)]))
+        r = self.dire("depuis le debut pas que ce moi ci", reponse("Panier moyen : 75 €."))
+        self.assertEqual(r["outils"][0]["args"], dict(periode="tout"))
+
+    def test_relance_sans_resultat_date(self):
+        G.enregistrer(self.m, self.cid, "trouve une marque", dict(texte="Schott.", blocs=[], outils=[dict(nom="explorer_marche", args={}, texte="x", erreur=False)]))
+        self.assertIsNone(G._relance_periode(self.cadre(), "ce mois ci"))
+
+    def test_periode_oubliee_retablie(self):
+        a = G.ancrer(self.cadre(), "mon benef depuis le debut pas que ce moi ci", "bilan", dict(periode="ce_mois"))
+        self.assertEqual(a["periode"], "tout")
+        a = G.ancrer(self.cadre(), "pourquoi je gagne moins que le mois dernier", "bilan", dict(periode="ce_mois", comparer_a="mois_dernier"))
+        self.assertEqual(a["periode"], "ce_mois")
+
+    def test_un_filtre_pour_chaque_piste(self):
+        cartes = [dict(titre=n, sous="jean · homme", actions=[dict(libelle="Créer un filtre", envoi=f"Crée un filtre {n} jean homme à {p} € maximum")]) for n, p in (("Iron Heart", 70), ("Momotaro", 37))]
+        G.enregistrer(self.m, self.cid, "marques peu connues", dict(texte="Voici.", blocs=[dict(type="cartes", titre="", cartes=cartes)], outils=[]))
+        actions = G._filtres_pour_tout(self.cadre(), "créé un filtre pour tout")[1]
+        self.assertEqual([(a["marques"], a["prix_max"], a["public"]) for _, a in actions], [("Iron Heart", 70, "homme"), ("Momotaro", 37, "homme")])
+        self.assertIsNone(G._filtres_pour_tout(self.cadre(), "crée un filtre pour toutes les vestes barbour"))
+        r = self.dire("fais un filtre pour chacune")
+        self.assertIn("2 filtres sont prêts", r["texte"])
+        self.assertEqual(sum(b["type"] == "action" for b in r["blocs"]), 2)
+
+    def test_sauvegarde_collee_orientee_vers_l_import(self):
+        r = self.dire('met à jour { "version": 1, "articles": [ { "name": "Sweat')
+        self.assertIn("import du Carnet", r["texte"])
+        self.assertEqual(r["outils"], [])
+
     def test_non_abandonne_oui_multiple_refuse(self):
         self.dire("crée", decision(("creer_filtre", dict(marques="Barbour", prix_max=45)), ("creer_filtre", dict(marques="Schott", prix_max=45))), reponse("Voici."))
         self.assertIn("Plusieurs", self.dire("oui")["texte"])

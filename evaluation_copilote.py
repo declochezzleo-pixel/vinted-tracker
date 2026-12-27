@@ -65,6 +65,12 @@ CONVERSATIONS = [
     [("jai 80 balles et je veux du manteau femme, tu vises quoi", "repartir_budget|explorer_marche", {}), ("et si on part sur 120", "repartir_budget|explorer_marche", {})],
     [("c quoi le truc qui dort depuis le plus longtemps chez moi", "voir_stock", {}), ("je le baisse a combien tu pense", "|voir_stock|chercher_article|simuler", {})],
     [("la concurrence est forte sur carhartt ?", "analyser_marques|explorer_marche", {}), ("ok met en surveillance les vestes a 30 max en M", "creer_filtre", dict(prix_max=30))],
+    # Relances qui changent seulement la période, tirées d'un essai réel raté, puis variantes.
+    [("panier moyen ?", "bilan", {}), ("sur le total", "bilan", dict(periode="tout", texte="panier moyen")), ("depuis le debut pas que ce moi ci", "bilan", dict(periode="tout", texte="panier moyen")), ("et le moi dernier", "bilan", dict(periode="mois_dernier"))],
+    [("cb de benef ce mois", "bilan", {}), ("nan en tout", "bilan", dict(periode="tout")), ("et sur les 90 derniers jours", "bilan", dict(periode="90j")), ("et le panier moyen ?", "bilan|", {}), ("depuis toujours", "bilan", dict(periode="tout", texte="panier moyen"))],
+    [("quelles marques me raportent le plus ce mois", "classer_ventes", dict(par="marque")), ("depuis le debut", "classer_ventes", dict(par="marque", periode="tout"))],
+    [("jai gagné combien depuis le debut pas que ce moi ci", "bilan", dict(periode="tout"))],
+    [("trouve moi de nouveaux filtres niches et opportunités, je veux des marques peu connus", "explorer_marche|voir_filtres", {}), ("créé un filtre pour tout", "creer_filtre", {})],
 ]
 
 
