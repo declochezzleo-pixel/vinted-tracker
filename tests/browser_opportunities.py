@@ -85,7 +85,7 @@ def main():
         page.wait_for_load_state()
         tags=page.eval_on_selector_all(".tagbox[data-name=brand] .tag", "t=>t.map(x=>x.dataset.v)")
         check("marque stricte",tags==["Fulsap #4242"],str(tags))
-        check("mots-clés et plafond conservés",page.input_value("#fs")=="veste" and bool(page.input_value("#fmax")))
+        check("catégories de la pièce et plafond conservés", "Vestes" in page.inner_text("#cat-picks") and bool(page.input_value("#fmax")))
         check("nom de la niche", "Fulsap" in page.input_value("#fn"))
         mctx = run.new_context(b, viewport={"width": 390, "height": 844})
         mobile = mctx.new_page()

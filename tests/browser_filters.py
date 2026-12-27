@@ -114,6 +114,7 @@ def main():
 
         # création depuis une URL importée
         page.goto(base + "/filters/new")
+        page.click("summary:has-text('Importer une recherche Vinted')")
         page.fill("#impurl", "https://www.vinted.fr/catalog?search_text=detroit&brand_ids[]=362&catalog[]=5&size_ids[]=207"
                              "&material_ids[]=44&price_to=40")
         page.click("#impbtn")

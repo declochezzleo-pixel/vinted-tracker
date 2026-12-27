@@ -150,8 +150,10 @@ def main():
         page.click("#latest")
         check("reprise dans l’ordre", page.locator("#feed article").first.get_attribute("data-id") == "521")
         page.fill("#feed-search", "article 519")
+        page.wait_for_timeout(300)  # la saisie est regroupée avant de filtrer
         check("recherche instantanée", page.locator("#feed article").count() == 1)
         page.fill("#feed-max", "10")
+        page.wait_for_timeout(300)
         check("plafond de prix", page.locator("#feed article").count() == 0)
         page.fill("#feed-max", "")
         page.fill("#feed-search", "")

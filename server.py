@@ -2030,16 +2030,17 @@ function drain(){{if(draining||!Q.length)return;draining=true;const c=Q.shift();
   else draining=false;
  }}
 }}
-let polling=false;
+let polling=false,first=true;
 async function tick(){{
  if(polling)return;
  polling=true;
  let retry=0;
  try{{
  // bn=1 : cette page se charge des notifications ; le serveur évite alors le doublon macOS.
- const response=await fetch('/api/feed?wait=1&after='+last+'&bn='+(browserReady()?1:0)+'&_='+Date.now(),{{cache:'no-store',signal:AbortSignal.timeout(60000)}});
+ const response=await fetch('/api/feed?'+(first?'':'wait=1&')+'after='+last+'&bn='+(browserReady()?1:0)+'&_='+Date.now(),{{cache:'no-store',signal:AbortSignal.timeout(60000)}});
  if(!response.ok)throw Error();
  const r=await response.json();
+ first=false;  // premier appel sans attente : l'état des sites s'affiche dès l'ouverture
  $('lstat').textContent=r.status;
  $('hpill').className='hpill '+r.health;$('hpill').textContent={{ok:'OK',degrade:'Dégradé',pause:'Pause',demarrage:'Démarrage',inactif:'Inactif'}}[r.health]||r.health;
  if(typeof r.notifications==='boolean'&&r.notifications!==notificationsOn&&!NT.disabled){{notificationsOn=r.notifications;paint();}}

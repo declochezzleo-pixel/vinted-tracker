@@ -47,7 +47,7 @@ def main():
 
         set_domains(be_paused=True)
         page.goto(base + "/feed")
-        page.wait_for_timeout(1500)
+        page.wait_for_timeout(1000)  # affichées dès l'ouverture
         pills = page.eval_on_selector_all(".dpill", "ps=>ps.map(p=>p.className+' '+p.textContent)")
         check("une pastille par site", len(pills) == 2, str(pills))
         check("vinted.be en pause", any("pause" in x and "vinted.be" in x for x in pills), str(pills))
@@ -57,7 +57,7 @@ def main():
         run.snap("flux-be-en-pause", full_page=False)
 
         set_domains(be_paused=False)
-        page.wait_for_timeout(1500)
+        page.wait_for_timeout(2800)  # le serveur garde la requête jusqu'à 2 s
         check("retour à la normale sans recharger", page.get_attribute("#hpill", "class") == "hpill ok",
               page.inner_text("#lstat"))
         pills = page.eval_on_selector_all(".dpill", "ps=>ps.map(p=>p.className)")
@@ -65,7 +65,7 @@ def main():
 
         L.STATE["domains"].pop("www.vinted.be")
         L.STATE["active_domains"] = ["www.vinted.fr"]
-        page.wait_for_timeout(1500)
+        page.wait_for_timeout(2800)  # le serveur garde la requête jusqu'à 2 s
         check("un seul site : pastilles masquées", page.is_hidden("#dpills"))
         check("aucune erreur JavaScript", not run.js_errors(), str(run.js_errors()))
         srv.shutdown()
