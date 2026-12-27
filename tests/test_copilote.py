@@ -347,7 +347,7 @@ class Comprehension(Base):
         self.assertEqual(r["outils"], [])
 
     def test_sens_de_l_evolution(self):
-        self.assertIn("EN BAISSE de 53", O._sens(66, 139))
+        self.assertIn("EN BAISSE de 52,5", O._sens(66, 139))
         self.assertIn("EN HAUSSE", O._sens(139, 66))
         self.assertEqual(O._sens(100, 98), "stable")
         self.assertIn("trop peu", O._sens(3, 1))
