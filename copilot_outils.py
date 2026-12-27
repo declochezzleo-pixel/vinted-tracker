@@ -279,6 +279,14 @@ def virements(x):
 
 # ---------------------------------------------------------------- marché
 
+def _sens(recent, avant):
+    """Dire le sens de l'évolution : le petit modèle inverse parfois « 66 contre 139 »."""
+    if recent + avant < 10 or not avant:
+        return "trop peu de ventes pour parler de tendance"
+    v = (recent - avant) / avant
+    return "stable" if abs(v) < .1 else f"{'EN HAUSSE' if v > 0 else 'EN BAISSE'} de {pct(abs(v))}, la collecte a pu varier aussi"
+
+
 def _filtrer(x, marque=None, type=None, public=None, saison=None, prix_achat_max=None, notoriete=None, nouvelles=False):
     rows = [r for r in D.marche(x.con, x.cfg)]
     ecartees = sum(r["suspecte"] for r in rows)
@@ -425,7 +433,7 @@ def explorer_categories(x, tri="vitesse", type=None):
         if m:
             rec, av = sum(r["recentes"] for r in m), sum(r["avant"] for r in m)
             demande = (f"Demande pour {kind} sur 30 jours : {sum(r['ventes'] for r in m)} ventes détectées sur {len({r['marque'] for r in m})} marques, "
-                       f"{rec} sur les 7 derniers jours contre {av} les 7 jours d’avant. Marques les plus vendues : "
+                       f"{rec} sur les 7 derniers jours contre {av} les 7 jours d’avant ({_sens(rec, av)}). Marques les plus vendues : "
                        + ", ".join(f"{r['nom']} ({r['ventes']} ventes, médiane {euro(r['median'])})" for r in sorted(m, key=lambda r: -r["ventes"])[:4])
                        + ". C’est ce chiffre qui compte pour juger si le type marche. ")
     if not rows and demande:

@@ -346,6 +346,12 @@ class Comprehension(Base):
         self.assertIn("import du Carnet", r["texte"])
         self.assertEqual(r["outils"], [])
 
+    def test_sens_de_l_evolution(self):
+        self.assertIn("EN BAISSE de 53", O._sens(66, 139))
+        self.assertIn("EN HAUSSE", O._sens(139, 66))
+        self.assertEqual(O._sens(100, 98), "stable")
+        self.assertIn("trop peu", O._sens(3, 1))
+
     def test_non_abandonne_oui_multiple_refuse(self):
         self.dire("crée", decision(("creer_filtre", dict(marques="Barbour", prix_max=45)), ("creer_filtre", dict(marques="Schott", prix_max=45))), reponse("Voici."))
         self.assertIn("Plusieurs", self.dire("oui")["texte"])
